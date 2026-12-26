@@ -459,4 +459,31 @@ mod tests {
         assert_eq!(recent[1], "C:\\Projects\\Beta");
         let _ = fs::remove_dir_all(&state);
     }
+
+    #[test]
+    fn test_fs_direct_at_mention_expansion_and_path_traversal_guard() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-at-{}", Uuid::new_v4()));
+        let state = std::env::temp_dir().join(format!("focusdeck-at-state-{}", Uuid::new_v4()));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/hello.rs"), "pub fn greet() -> &'static str { \"hi\" }\n").unwrap();
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        // Path traversal must be blocked!
+        assert!(orch.read_workspace_file_fs_direct("../secret.txt", 100).is_err());
+
+        // Valid @mention expands via L0 FS-Direct and records fs_direct telemetry
+        let (expanded, files) = orch.expand_at_mentions_fs_direct("请审查 @src/hello.rs 中的函数签名");
+        assert_eq!(files, vec!["src/hello.rs"]);
+        assert!(expanded.contains("pub fn greet()"));
+        let tel = orch.get_decoupled_telemetry();
+        assert_eq!(tel.fs_direct_calls, 1);
+        assert_eq!(tel.fs_direct_ratio_pct, 100);
+
+        // Flat file list ignores nothing in src/hello.rs
+        let flat = orch.list_workspace_files_flat(20);
+        assert!(flat.iter().any(|p| p == "src/hello.rs"));
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
 }

@@ -11,6 +11,7 @@
 
 use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
+use focusdeck_core::git::list_git_worktrees;
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::types::COORDINATOR_SESSION_ID;
 
@@ -120,9 +121,26 @@ async fn main() -> Result<()> {
             let rpt = orch.run_checkpoint_flat_gc(keep, true);
             println!("{}", rpt.summary);
         }
+        "doctor" => {
+            let cwd = orch.workspace_dir();
+            let wts = list_git_worktrees(&cwd);
+            let provs = orch.store.list_providers();
+            let drivers = discover_cli_drivers();
+            let installed_clis = drivers.iter().filter(|d| d.installed).count();
+            let decay = orch.run_decay_audit();
+            let tel = orch.get_decoupled_telemetry();
+            let ckpts = orch.store.list_checkpoints(None);
+            println!("=== FocusDeck Studio 全链路健康体检 (Pure Rust v1.1.0) ===");
+            println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
+            println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
+            println!("[OK] 本机外部 CLI 驱动: {} / {} 已就绪", installed_clis, drivers.len());
+            println!("[{}] 规则防腐减法体检: {} 条待精简规则", if decay.is_empty() { "OK" } else { "WARN" }, decay.len());
+            println!("[OK] 隐式检查点总数: {} (其中钉选 {} 枚)", ckpts.len(), ckpts.iter().filter(|c| c.pinned).count());
+            println!("[OK] 存算分离遥测: FS-Direct {}% | Attach {}ms | Handoff {}ms", tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms);
+        }
         _ => {
             println!("FocusDeck Studio CLI (100% Pure Rust)");
-            println!("子命令: status | chat <msg> | recall <query> | decay | evolve | digest | drivers | telemetry | fork <turn> | gc-checkpoints [keep]");
+            println!("子命令: status | doctor | chat <msg> | recall <query> | decay | evolve | digest | drivers | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }
     Ok(())

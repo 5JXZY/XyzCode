@@ -913,17 +913,26 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Lightweight 100% Pure-Rust syntax highlighter for Orca Diff Viewer (Rust / TS / JS / Python / TOML / JSON).
-pub fn syntax_highlight_code_job(p: &Palette, code: &str, fallback_color: Color32) -> egui::text::LayoutJob {
+/// Extension-aware 100% Pure-Rust syntax highlighter for Orca Diff Viewer (Rust / TS / JS / Python / TOML / JSON / Markdown).
+pub fn syntax_highlight_code_job(
+    p: &Palette,
+    file_path: &str,
+    code: &str,
+    fallback_color: Color32,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font = egui::FontId::monospace(11.2);
 
+    let ext = file_path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let hash_is_comment = matches!(ext.as_str(), "py" | "toml" | "sh" | "bash" | "yml" | "yaml" | "env");
+    let is_markdown = matches!(ext.as_str(), "md" | "markdown");
+
     let (kw_col, str_col, num_col, type_col, cmt_col) = if p.is_dark {
         (
-            Color32::from_rgb(192, 132, 252), // violet keywords (Orca dark syntax)
-            Color32::from_rgb(251, 191, 118), // warm string literals
+            Color32::from_rgb(192, 132, 252), // violet keywords
+            Color32::from_rgb(251, 191, 118), // warm strings & inline code
             Color32::from_rgb(125, 211, 252), // sky numbers
-            Color32::from_rgb(147, 197, 253), // blue types
+            Color32::from_rgb(147, 197, 253), // blue types / headings
             p.fg_subtle,
         )
     } else {
@@ -950,20 +959,31 @@ pub fn syntax_highlight_code_job(p: &Palette, code: &str, fallback_color: Color3
         }
     };
 
+    // Markdown headings stay bright accent blue instead of grey comments!
+    if is_markdown && code.trim_start().starts_with('#') {
+        push(&mut job, code, type_col);
+        return job;
+    }
+
     let bytes = code.as_bytes();
     let len = bytes.len();
     let mut i = 0;
 
     while i < len {
-        // Line comment: // or # (at start or after whitespace)
+        // Rust attribute `#[...]` / `#![...]`
+        if !hash_is_comment && !is_markdown && bytes[i] == b'#' && i + 1 < len && (bytes[i + 1] == b'[' || bytes[i + 1] == b'!') {
+            push(&mut job, &code[i..], kw_col);
+            break;
+        }
+        // Line comment: // or (language-appropriate) #
         if (bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/')
-            || (bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()))
+            || (hash_is_comment && bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()))
         {
             push(&mut job, &code[i..], cmt_col);
             break;
         }
-        // Quoted string
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
+        // Quoted string or Markdown backtick code span
+        if bytes[i] == b'"' || bytes[i] == b'\'' || (is_markdown && bytes[i] == b'`') {
             let q = bytes[i];
             let start = i;
             i += 1;
@@ -1014,7 +1034,6 @@ pub fn syntax_highlight_code_job(p: &Palette, code: &str, fallback_color: Color3
             push(&mut job, word, col);
             continue;
         }
-        // Single UTF-8 char punctuation/whitespace
         let ch = code[i..].chars().next().unwrap();
         let next = i + ch.len_utf8();
         push(&mut job, &code[i..next], fallback_color);

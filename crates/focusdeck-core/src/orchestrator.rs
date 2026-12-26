@@ -256,6 +256,79 @@ impl FocusOrchestrator {
         self.store.compute_decoupled_telemetry()
     }
 
+    /// F3/F4: First-class Pure Rust L0 FS-Direct file reader (0 shell / 0 VM wake + path traversal guard).
+    pub fn read_workspace_file_fs_direct(&self, rel_path: &str, max_chars: usize) -> Result<String, String> {
+        let cwd = self.workspace_dir();
+        let clean = rel_path.trim().trim_matches('"').trim_start_matches("./").trim_start_matches(".\\");
+        if clean.is_empty() || clean.contains("..") {
+            return Err("非法路径：禁止目录穿越 (..)".into());
+        }
+        let target = cwd.join(clean);
+        let canon_root = std::fs::canonicalize(&cwd).map_err(|e| format!("工作区不可访问: {}", e))?;
+        let canon_target = std::fs::canonicalize(&target).map_err(|e| format!("文件不存在: {}", e))?;
+        if !canon_target.starts_with(&canon_root) {
+            return Err("安全拦截：禁止读取工作区之外的文件".into());
+        }
+        let txt = std::fs::read_to_string(&canon_target).map_err(|e| format!("读取失败: {}", e))?;
+        self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+        Ok(txt.chars().take(max_chars).collect())
+    }
+
+    /// Expands `@path/to/file` mentions in a prompt using L0 FS-Direct zero-shell reads.
+    pub fn expand_at_mentions_fs_direct(&self, text: &str) -> (String, Vec<String>) {
+        let mut attached = Vec::new();
+        let mut blocks = Vec::new();
+        for tok in text.split_whitespace() {
+            if let Some(raw) = tok.strip_prefix('@') {
+                let candidate = raw.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | ')' | ']' | '，' | '。'));
+                if candidate.is_empty() || attached.contains(&candidate.to_string()) || attached.len() >= 4 {
+                    continue;
+                }
+                if let Ok(body) = self.read_workspace_file_fs_direct(candidate, 4000) {
+                    attached.push(candidate.to_string());
+                    blocks.push(format!("### @{} (FS-Direct)\n```\n{}\n```", candidate, body));
+                }
+            }
+        }
+        if blocks.is_empty() {
+            (text.to_string(), attached)
+        } else {
+            (format!("{}\n\n---\n[FS-Direct 引用文件上下文]\n{}", text, blocks.join("\n\n")), attached)
+        }
+    }
+
+    /// Fast bounded workspace file list (for Orca `@` autocomplete popup).
+    pub fn list_workspace_files_flat(&self, max_files: usize) -> Vec<String> {
+        let cwd = self.workspace_dir();
+        let mut out = Vec::new();
+        fn walk(root: &Path, dir: &Path, depth: usize, max_files: usize, out: &mut Vec<String>) {
+            if depth > 4 || out.len() >= max_files {
+                return;
+            }
+            let ignored = [".git", "target", "node_modules", "dist", ".focusdeck-worktrees"];
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                if out.len() >= max_files {
+                    break;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                if ignored.contains(&name.as_str()) {
+                    continue;
+                }
+                let p = e.path();
+                if p.is_dir() {
+                    walk(root, &p, depth + 1, max_files, out);
+                } else if let Ok(rel) = p.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        walk(&cwd, &cwd, 0, max_files, &mut out);
+        out
+    }
+
     pub fn run_terminal(&self, command: &str) -> (i32, String) {
         self.run_terminal_with_spec(command, &self.default_compute_spec())
     }
@@ -370,8 +443,11 @@ impl FocusOrchestrator {
             sp.clear();
         }
 
+        // L0 FS-Direct: expand any `@path/to/file` mentions with zero shell wake
+        let (enriched_prompt, _attached_files) = self.expand_at_mentions_fs_direct(content);
+
         let result_msg = if let Some(cli_id) = external_cli.filter(|s| !s.is_empty()) {
-            let res = run_external_cli(cli_id, &cwd, content);
+            let res = run_external_cli(cli_id, &cwd, &enriched_prompt);
             ChatMessage {
                 id: format!("msg_{}", &Uuid::new_v4().to_string()[..8]),
                 session_id: COORDINATOR_SESSION_ID.into(),
@@ -398,13 +474,18 @@ impl FocusOrchestrator {
             let dead_ends = self.store.list_dead_ends();
             let sys_prompt = build_coordinator_system_prompt(mode, &cwd, prof.name, prof.hard_constraints, &ledger, &dead_ends, &recall_hits);
 
-            let history: Vec<(String, String)> = self
+            let mut history: Vec<(String, String)> = self
                 .store
                 .list_messages(COORDINATOR_SESSION_ID, true, 24)
                 .into_iter()
                 .filter(|m| m.id != "msg_welcome_0")
                 .map(|m| (m.role, m.content))
                 .collect();
+            if let Some(last) = history.last_mut() {
+                if last.0 == "user" && enriched_prompt.len() > content.len() {
+                    last.1 = enriched_prompt.clone();
+                }
+            }
 
             let model_name = provider.default_model.clone();
             let label = format!("{}/{}", provider.name, model_name);
