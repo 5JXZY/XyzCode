@@ -73,7 +73,12 @@ pub fn run_external_cli(driver_id: &str, cwd: &Path, prompt: &str) -> Result<Str
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if err.is_empty() {
+            Err(format!("{} 退出码 {}", drv.command, out.status.code().unwrap_or(-1)))
+        } else {
+            Err(err)
+        }
     }
 }
 

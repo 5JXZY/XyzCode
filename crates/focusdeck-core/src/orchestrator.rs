@@ -524,10 +524,15 @@ impl FocusOrchestrator {
 
             // F4: Record FS-Direct vs Compute-Exec decoupled telemetry for every tool call
             for tc in &res.tool_calls {
-                if matches!(tc.name.as_str(), "read_file" | "write_file" | "list_dir" | "search_files") {
+                if matches!(
+                    tc.name.as_str(),
+                    "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files"
+                ) {
                     self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
-                } else if tc.name == "run_command" {
-                    self.store.record_telemetry("compute_exec", "L1 Local", 12, 4);
+                } else if tc.name == "run_shell" {
+                    let attach = (tc.duration_ms / 4).clamp(1, 50);
+                    let handoff = (tc.duration_ms / 10).clamp(1, 20);
+                    self.store.record_telemetry("compute_exec", "L1 Local", attach, handoff);
                 }
             }
 
@@ -883,10 +888,15 @@ impl FocusOrchestrator {
 
             // F4: Record FS-Direct vs Compute-Exec decoupled telemetry for every tool call
             for tc in &res.tool_calls {
-                if matches!(tc.name.as_str(), "read_file" | "write_file" | "list_dir" | "search_files") {
+                if matches!(
+                    tc.name.as_str(),
+                    "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files"
+                ) {
                     self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
-                } else if tc.name == "run_command" {
-                    self.store.record_telemetry("compute_exec", "L1 Local", 12, 4);
+                } else if tc.name == "run_shell" {
+                    let attach = (tc.duration_ms / 4).clamp(1, 50);
+                    let handoff = (tc.duration_ms / 10).clamp(1, 20);
+                    self.store.record_telemetry("compute_exec", "L1 Local", attach, handoff);
                 }
             }
         } else {

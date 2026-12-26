@@ -89,11 +89,12 @@ pub fn create_hidden_checkpoint(
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
             .collect();
-        let ref_name = format!("refs/focusdeck/checkpoints/{}/t{}", safe_task, turn);
+        let ckpt_id = format!("ckpt_{}", &Uuid::new_v4().to_string()[..8]);
+        let ref_name = format!("refs/focusdeck/checkpoints/{}/t{}-{}", safe_task, turn, &ckpt_id[5..]);
         run_git(cwd, &["update-ref", &ref_name, &commit_hash]).ok()?;
 
         Some(GitCheckpoint {
-            id: format!("ckpt_{}", &Uuid::new_v4().to_string()[..8]),
+            id: ckpt_id,
             task_id: task_id.to_string(),
             turn,
             repo_cwd: cwd.to_string_lossy().to_string(),

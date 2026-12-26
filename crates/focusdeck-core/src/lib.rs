@@ -22,7 +22,7 @@ mod tests {
         PipelineStage,
     };
     use crate::orchestrator::FocusOrchestrator;
-    use crate::tools::{build_sanitized_shell_env, detect_high_stakes};
+    use crate::tools::{build_sanitized_shell_env, confine_path, detect_high_stakes};
     use crate::types::{
         AgentLayer, ChatMessage, ComputeProfile, ComputeSpec, ContinueMode, HonestExitKind,
         InteractionMode, LedgerEntry, TaskTrace, COORDINATOR_SESSION_ID,
@@ -482,6 +482,73 @@ mod tests {
         // Flat file list ignores nothing in src/hello.rs
         let flat = orch.list_workspace_files_flat(20);
         assert!(flat.iter().any(|p| p == "src/hello.rs"));
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_ssd_windows_abs_path_confinement_and_traversal_block() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-confine-{}", Uuid::new_v4()));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let file = repo.join("src/ok.rs");
+        fs::write(&file, "fn main() {}\n").unwrap();
+
+        // Both relative and standard absolute paths inside workspace must succeed
+        let (_, rel1) = confine_path(&repo, "src/ok.rs").expect("relative path inside workspace");
+        assert_eq!(rel1, "src/ok.rs");
+        let abs_str = file.to_string_lossy().to_string();
+        let (_, rel2) = confine_path(&repo, &abs_str).expect("absolute path inside workspace");
+        assert_eq!(rel2, "src/ok.rs");
+
+        // Escaping paths must be rejected
+        assert!(confine_path(&repo, "../outside.rs").is_err());
+        let outside = std::env::temp_dir().join("outside-file.txt");
+        assert!(confine_path(&repo, &outside.to_string_lossy()).is_err());
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn test_ssd_unique_checkpoint_refs_survive_flat_gc() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-uniqref-{}", Uuid::new_v4()));
+        let state = std::env::temp_dir().join(format!("focusdeck-uniqref-state-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@focusdeck.dev"]);
+        git(&["config", "user.name", "FocusDeck Test"]);
+        fs::write(repo.join("f.txt"), "v0\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        fs::write(repo.join("f.txt"), "v1\n").unwrap();
+        let cp1 = create_hidden_checkpoint(&repo, "manual", 0, "snap 1").unwrap();
+        orch.store.add_checkpoint(&cp1).unwrap();
+
+        fs::write(repo.join("f.txt"), "v2\n").unwrap();
+        let cp2 = create_hidden_checkpoint(&repo, "manual", 0, "snap 2").unwrap();
+        orch.store.add_checkpoint(&cp2).unwrap();
+
+        // Must have distinct ref_names even for same task_id="manual" & turn=0!
+        assert_ne!(cp1.ref_name, cp2.ref_name);
+        orch.toggle_checkpoint_pin(&cp2.id).unwrap();
+
+        // Flat GC deletes cp1 ref while cp2 pinned ref stays intact & restorable!
+        let gc = orch.run_checkpoint_flat_gc(0, false);
+        assert_eq!(gc.pruned_refs, 1);
+        assert_eq!(gc.pinned_kept, 1);
+
+        fs::write(repo.join("f.txt"), "corrupted\n").unwrap();
+        orch.rollback_checkpoint(&cp2.id).unwrap();
+        assert_eq!(fs::read_to_string(repo.join("f.txt")).unwrap().trim(), "v2");
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);

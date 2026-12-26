@@ -155,52 +155,109 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
         }
         "wecom" => {
             let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            if url.trim().is_empty() {
+                return Err("缺少企业微信 webhookUrl".into());
+            }
             client
-                .post(&url)
+                .post(url.trim())
                 .json(&json!({ "msgtype": "markdown", "markdown": { "content": text } }))
                 .send()
                 .await
         }
         "dingtalk" => {
             let mut url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            if url.trim().is_empty() {
+                return Err("缺少钉钉 webhookUrl".into());
+            }
             if let Some(sec) = ch.config.get("secret").filter(|s| !s.trim().is_empty()) {
                 let ts = Utc::now().timestamp_millis();
                 let to_sign = format!("{}\n{}", ts, sec.trim());
                 let sign = hmac_sha256_b64(sec.trim().as_bytes(), to_sign.as_bytes());
+                let encoded = sign
+                    .replace('+', "%2B")
+                    .replace('/', "%2F")
+                    .replace('=', "%3D");
                 let sep = if url.contains('?') { '&' } else { '?' };
-                url = format!("{}{}timestamp={}&sign={}", url, sep, ts, sign.replace('+', "%2B").replace('/', "%2F"));
+                url = format!("{}{}timestamp={}&sign={}", url.trim(), sep, ts, encoded);
             }
             client
-                .post(&url)
+                .post(url.trim())
                 .json(&json!({ "msgtype": "text", "text": { "content": text } }))
+                .send()
+                .await
+        }
+        "qq_official" => {
+            let app_id = ch.config.get("appId").cloned().unwrap_or_default();
+            let secret = ch.config.get("clientSecret").cloned().unwrap_or_default();
+            let target = ch.config.get("targetId").cloned().unwrap_or_default();
+            if app_id.trim().is_empty() || secret.trim().is_empty() || target.trim().is_empty() {
+                return Err("缺少 QQ 官方机器人 appId / clientSecret / targetId".into());
+            }
+            let tok_resp = client
+                .post("https://bots.qq.com/app/getAppAccessToken")
+                .json(&json!({ "appId": app_id.trim(), "clientSecret": secret.trim() }))
+                .send()
+                .await
+                .map_err(|e| format!("获取 QQ AccessToken 失败: {}", e))?;
+            let tok_json: serde_json::Value = tok_resp.json().await.unwrap_or_default();
+            let access_token = tok_json
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if access_token.is_empty() {
+                return Err("QQ AccessToken 返回为空，请检查 AppID 与 ClientSecret".into());
+            }
+            let url = format!("https://api.sgroup.qq.com/v2/users/{}/messages", target.trim());
+            client
+                .post(&url)
+                .header("Authorization", format!("QQBot {}", access_token))
+                .json(&json!({ "content": text, "msg_type": 0 }))
                 .send()
                 .await
         }
         "telegram" => {
             let tok = ch.config.get("botToken").cloned().unwrap_or_default();
             let cid = ch.config.get("chatId").cloned().unwrap_or_default();
+            if tok.trim().is_empty() || cid.trim().is_empty() {
+                return Err("缺少 Telegram botToken 或 chatId".into());
+            }
             let url = format!("https://api.telegram.org/bot{}/sendMessage", tok.trim());
             client.post(&url).json(&json!({ "chat_id": cid.trim(), "text": text })).send().await
         }
         "discord" => {
             let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
-            client.post(&url).json(&json!({ "content": text })).send().await
+            if url.trim().is_empty() {
+                return Err("缺少 Discord webhookUrl".into());
+            }
+            client.post(url.trim()).json(&json!({ "content": text })).send().await
         }
         "slack" => {
             let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
-            client.post(&url).json(&json!({ "text": text })).send().await
+            if url.trim().is_empty() {
+                return Err("缺少 Slack webhookUrl".into());
+            }
+            client.post(url.trim()).json(&json!({ "text": text })).send().await
         }
         "bark" => {
             let url = ch.config.get("serverUrl").cloned().unwrap_or_default();
-            client.post(&url).json(&json!({ "title": title, "body": body })).send().await
+            if url.trim().is_empty() {
+                return Err("缺少 Bark serverUrl".into());
+            }
+            client.post(url.trim()).json(&json!({ "title": title, "body": body })).send().await
         }
         "serverchan" => {
             let key = ch.config.get("sendKey").cloned().unwrap_or_default();
+            if key.trim().is_empty() {
+                return Err("缺少 Server酱 sendKey".into());
+            }
             let url = format!("https://sctapi.ftqq.com/{}.send", key.trim());
             client.post(&url).json(&json!({ "title": title, "desp": body })).send().await
         }
         "pushplus" => {
             let tok = ch.config.get("token").cloned().unwrap_or_default();
+            if tok.trim().is_empty() {
+                return Err("缺少 PushPlus token".into());
+            }
             client
                 .post("https://www.pushplus.plus/send")
                 .json(&json!({ "token": tok.trim(), "title": title, "content": body }))
@@ -209,7 +266,10 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
         }
         "ntfy" => {
             let url = ch.config.get("topicUrl").cloned().unwrap_or_default();
-            let mut r = client.post(&url).header("Title", title).body(body.to_string());
+            if url.trim().is_empty() {
+                return Err("缺少 ntfy topicUrl".into());
+            }
+            let mut r = client.post(url.trim()).header("Title", title).body(body.to_string());
             if let Some(tok) = ch.config.get("token").filter(|s| !s.trim().is_empty()) {
                 r = r.bearer_auth(tok.trim());
             }
@@ -218,8 +278,11 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
         "qq_onebot" => {
             let base = ch.config.get("httpUrl").cloned().unwrap_or_default();
             let target = ch.config.get("targetId").cloned().unwrap_or_default();
-            let url = format!("{}/send_private_msg", base.trim_end_matches('/'));
-            let mut r = client.post(&url).json(&json!({ "user_id": target, "message": text }));
+            if base.trim().is_empty() || target.trim().is_empty() {
+                return Err("缺少 QQ OneBot httpUrl 或 targetId".into());
+            }
+            let url = format!("{}/send_private_msg", base.trim().trim_end_matches('/'));
+            let mut r = client.post(&url).json(&json!({ "user_id": target.trim(), "message": text }));
             if let Some(tok) = ch.config.get("accessToken").filter(|s| !s.trim().is_empty()) {
                 r = r.bearer_auth(tok.trim());
             }
@@ -252,10 +315,19 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
     }
 }
 
-/// Zero-dependency native OS desktop popup notification.
+/// Zero-dependency native OS desktop popup notification (strictly sanitized against shell/XML injection).
 pub fn send_desktop_popup(title: &str, body: &str) -> Result<(), String> {
-    let clean_t = title.replace('\'', " ").replace('"', " ");
-    let clean_b = body.replace('\'', " ").replace('"', " ").chars().take(160).collect::<String>();
+    let sanitize = |s: &str, max_len: usize| -> String {
+        s.chars()
+            .map(|c| match c {
+                '\'' | '"' | '`' | '$' | ';' | '<' | '>' | '\r' | '\n' | '\\' => ' ',
+                _ => c,
+            })
+            .take(max_len)
+            .collect()
+    };
+    let clean_t = sanitize(title, 80);
+    let clean_b = sanitize(body, 160);
 
     #[cfg(target_os = "windows")]
     {

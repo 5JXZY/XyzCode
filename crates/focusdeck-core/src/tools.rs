@@ -55,19 +55,35 @@ pub fn detect_high_stakes(text: &str) -> Option<String> {
     None
 }
 
-fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String> {
-    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
+fn strip_win_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
     } else {
-        canonical_root.join(raw)
-    };
-    // Reject `..` path traversal
+        p.to_path_buf()
+    }
+}
+
+pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String> {
+    // Reject `..` path traversal before touching filesystem
     if raw.contains("..") {
         return Err(format!("路径越界拦截：禁止使用 `..` 逃逸工作区 ({})", raw));
     }
+    let clean_root = strip_win_verbatim(&fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+    let raw_trimmed = raw.trim();
+    let candidate = if Path::new(raw_trimmed).is_absolute() {
+        let abs = PathBuf::from(raw_trimmed);
+        strip_win_verbatim(&fs::canonicalize(&abs).unwrap_or(abs))
+    } else {
+        let joined = clean_root.join(raw_trimmed);
+        if joined.exists() {
+            strip_win_verbatim(&fs::canonicalize(&joined).unwrap_or(joined))
+        } else {
+            joined
+        }
+    };
     let rel = candidate
-        .strip_prefix(&canonical_root)
+        .strip_prefix(&clean_root)
         .map_err(|_| format!("路径越界拦截：{} 超出工作区边界", raw))?
         .to_string_lossy()
         .replace('\\', "/");
