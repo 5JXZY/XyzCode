@@ -81,6 +81,7 @@ struct FocusDeckApp {
     worktrees: Vec<LiveWorktree>,
     flat_files: Vec<String>,
     collapsed_diff_files: HashSet<String>,
+    diff_filter: String,
     show_cmd_palette: bool,
     cmd_palette_query: String,
     cmd_palette_idx: usize,
@@ -153,7 +154,33 @@ struct FocusDeckApp {
 impl FocusDeckApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_studio_fonts(&cc.egui_ctx);
-        let dark_mode = std::env::var("FOCUSDECK_SNAPSHOT_LIGHT").ok().as_deref() != Some("1");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let orch = FocusOrchestrator::open(None, None).expect("open focusdeck store");
+
+        // Load persisted UI preferences from SQLite meta (env override still wins for snapshot tests)
+        let saved_dark = orch
+            .store
+            .get_meta("ui_dark_mode")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let dark_mode = match std::env::var("FOCUSDECK_SNAPSHOT_LIGHT").ok().as_deref() {
+            Some("1") => false,
+            Some("0") => true,
+            _ => saved_dark,
+        };
+        let saved_split_ratio = orch
+            .store
+            .get_meta("ui_split_ratio")
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|r| r.clamp(0.28, 0.76))
+            .unwrap_or(0.51);
+        let saved_sidebar = orch.store.get_meta("ui_sidebar_open").map(|v| v != "0").unwrap_or(true);
+        let saved_diff = orch.store.get_meta("ui_split_diff_open").map(|v| v != "0").unwrap_or(true);
+        let saved_insp = orch.store.get_meta("ui_inspector_open").map(|v| v != "0").unwrap_or(true);
+
         let palette = Palette::from_dark(dark_mode);
         apply_studio_theme(&cc.egui_ctx, &palette);
         let logo_tex = load_brand_logo_texture(&cc.egui_ctx);
@@ -168,11 +195,6 @@ impl FocusDeckApp {
         };
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
 
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
-        let orch = FocusOrchestrator::open(None, None).expect("open focusdeck store");
         let cwd = orch.workspace_dir();
         let diff_cache = get_workspace_diff(&cwd);
         let file_entries = list_workspace_entries(&cwd, "");
@@ -197,16 +219,17 @@ impl FocusDeckApp {
             palette,
             tab: initial_tab,
             left_pane_mode,
-            sidebar_open: true,
-            split_diff_open: true,
-            split_ratio: 0.51,
-            inspector_open: true,
+            sidebar_open: saved_sidebar,
+            split_diff_open: saved_diff,
+            split_ratio: saved_split_ratio,
+            inspector_open: saved_insp,
             inspector_tab: InspectorTab::Changes,
             selected_diff_file: None,
             sidebar_search: String::new(),
             worktrees,
             flat_files,
             collapsed_diff_files: HashSet::new(),
+            diff_filter: String::new(),
             show_cmd_palette,
             cmd_palette_query: String::new(),
             cmd_palette_idx: 0,
@@ -263,10 +286,19 @@ impl FocusDeckApp {
         }
     }
 
+    fn save_ui_prefs(&self) {
+        let _ = self.orch.store.set_meta("ui_dark_mode", if self.dark_mode { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_split_ratio", &format!("{:.3}", self.split_ratio));
+        let _ = self.orch.store.set_meta("ui_sidebar_open", if self.sidebar_open { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_split_diff_open", if self.split_diff_open { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_inspector_open", if self.inspector_open { "1" } else { "0" });
+    }
+
     fn toggle_theme(&mut self, ctx: &egui::Context) {
         self.dark_mode = !self.dark_mode;
         self.palette = Palette::from_dark(self.dark_mode);
         apply_studio_theme(ctx, &self.palette);
+        self.save_ui_prefs();
     }
 
     fn refresh_workspace_views(&mut self) {
@@ -383,6 +415,32 @@ impl eframe::App for FocusDeckApp {
             self.cmd_palette_idx = 0;
             self.cmd_palette_just_opened = self.show_cmd_palette;
         }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
+            self.sidebar_open = !self.sidebar_open;
+            self.save_ui_prefs();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Backslash)) {
+            self.tab = MainTab::Chat;
+            self.split_diff_open = !self.split_diff_open;
+            self.save_ui_prefs();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::J)) {
+            self.tab = MainTab::Chat;
+            self.left_pane_mode = if self.left_pane_mode == LeftPaneMode::Chat {
+                LeftPaneMode::Terminal
+            } else {
+                LeftPaneMode::Chat
+            };
+        }
+        if ctx.input(|i| i.modifiers.command) {
+            if ctx.input(|i| i.key_pressed(egui::Key::Num1)) { self.tab = MainTab::Chat; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num2)) { self.tab = MainTab::Cockpit; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num3)) { self.tab = MainTab::Workers; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num4)) { self.tab = MainTab::Goldmines; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num5)) { self.tab = MainTab::Workflows; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num6)) { self.tab = MainTab::Notify; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num7)) { self.tab = MainTab::Providers; }
+        }
         if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_cmd_palette = false;
         }
@@ -444,34 +502,34 @@ impl eframe::App for FocusDeckApp {
                     }
                     ui.add_space(10.0);
 
-                    if app_rail_icon_btn(ui, &p, NavIcon::Layers, "工作台 (对话 + Diff 分屏)", self.tab == MainTab::Chat, None) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::Layers, "工作台 (Ctrl+1)", self.tab == MainTab::Chat, None) {
                         self.tab = MainTab::Chat;
                     }
                     ui.add_space(4.0);
                     let l2_dot = if !unread_l2.is_empty() { Some(p.orange) } else { None };
-                    if app_rail_icon_btn(ui, &p, NavIcon::Bell, "专注拍板台 (L2 金字塔门禁)", self.tab == MainTab::Cockpit, l2_dot) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::Bell, "专注拍板台 L2 (Ctrl+2)", self.tab == MainTab::Cockpit, l2_dot) {
                         self.tab = MainTab::Cockpit;
                     }
                     ui.add_space(4.0);
                     let w_dot = if active_workers > 0 { Some(p.warning) } else { None };
-                    if app_rail_icon_btn(ui, &p, NavIcon::List, "受管会话池 (隔离 Workers)", self.tab == MainTab::Workers, w_dot) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::List, "受管会话池 (Ctrl+3)", self.tab == MainTab::Workers, w_dot) {
                         self.tab = MainTab::Workers;
                     }
                     ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, &p, NavIcon::Shield, "7 大金矿 · 故障归因与规则防腐", self.tab == MainTab::Goldmines, None) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::Shield, "7 大金矿 & 存算遥测 (Ctrl+4)", self.tab == MainTab::Goldmines, None) {
                         self.tab = MainTab::Goldmines;
                     }
                     ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, &p, NavIcon::Grid, "14 现实职业场景包 & 工作流", self.tab == MainTab::Workflows, None) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::Grid, "14 现实职业包 & 工作流 (Ctrl+5)", self.tab == MainTab::Workflows, None) {
                         self.tab = MainTab::Workflows;
                     }
                     ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, &p, NavIcon::Broadcast, "14 渠道提醒 & 桌面弹窗", self.tab == MainTab::Notify, None) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::Broadcast, "14 渠道提醒 & 桌面弹窗 (Ctrl+6)", self.tab == MainTab::Notify, None) {
                         self.tab = MainTab::Notify;
                     }
                     ui.add_space(4.0);
                     let prov_dot = if providers.is_empty() { Some(p.warning) } else { None };
-                    if app_rail_icon_btn(ui, &p, NavIcon::Sliders, "模型 BYOK · CLI 驱动 · 护栏策略", self.tab == MainTab::Providers, prov_dot) {
+                    if app_rail_icon_btn(ui, &p, NavIcon::Sliders, "模型 BYOK · CLI · 护栏 (Ctrl+7)", self.tab == MainTab::Providers, prov_dot) {
                         self.tab = MainTab::Providers;
                     }
                 });
@@ -1040,6 +1098,9 @@ impl FocusDeckApp {
                 let dx = seam_resp.drag_delta().x;
                 self.split_ratio = (self.split_ratio + dx / total_w).clamp(0.28, 0.76);
             }
+            if seam_resp.drag_stopped() {
+                self.save_ui_prefs();
+            }
             let seam_col = if seam_resp.hovered() || seam_resp.dragged() {
                 p.fg_subtle
             } else {
@@ -1556,11 +1617,16 @@ impl FocusDeckApp {
                                         .map(|x| x.default_model)
                                         .unwrap_or_else(|| "BYOK".into());
                                     egui::ComboBox::from_id_salt("orca_model_combo")
-                                        .selected_text(if self.selected_cli.is_empty() {
-                                            active_model
-                                        } else {
-                                            format!("CLI: {}", self.selected_cli)
-                                        })
+                                        .width(92.0)
+                                        .selected_text(
+                                            RichText::new(if self.selected_cli.is_empty() {
+                                                active_model
+                                            } else {
+                                                format!("CLI:{}", self.selected_cli)
+                                            })
+                                            .color(p.fg_muted)
+                                            .size(11.4),
+                                        )
                                         .show_ui(ui, |ui| {
                                             ui.selectable_value(&mut self.selected_cli, String::new(), "内置纯 Rust BYOK");
                                             for d in drivers.iter().filter(|d| d.installed) {
@@ -1613,20 +1679,27 @@ impl FocusDeckApp {
             });
         hairline_divider(ui, p);
 
-        // Sub-header: `N changed files vs main` + Orca `Collapse All` button
+        // Sub-header: `N changed files vs main  +X -Y  [Collapse All]  [Filter]`
         let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+        let sum_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
+        let sum_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
         let all_collapsed = !self.diff_cache.2.is_empty()
             && self.diff_cache.2.iter().all(|f| self.collapsed_diff_files.contains(&f.path));
         Frame::NONE
             .fill(p.canvas)
-            .inner_margin(Margin::symmetric(12, 7))
+            .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(
-                        RichText::new(format!("{} changed files vs {}", self.diff_cache.2.len(), branch))
+                        RichText::new(format!("{} files vs {}", self.diff_cache.2.len(), branch))
                             .color(p.fg_muted)
-                            .size(11.8),
+                            .size(11.5),
                     );
+                    if sum_add > 0 || sum_del > 0 {
+                        ui.label(RichText::new(format!("+{}", sum_add)).monospace().color(p.success_fg).size(11.0));
+                        ui.label(RichText::new(format!("-{}", sum_del)).monospace().color(p.danger_fg).size(11.0));
+                    }
                     if !self.diff_cache.2.is_empty() {
                         if btn_ghost(ui, p, if all_collapsed { "Expand All" } else { "Collapse All" }).clicked() {
                             if all_collapsed {
@@ -1639,7 +1712,21 @@ impl FocusDeckApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("点击行写批注 · 支持横向滚动").color(p.fg_subtle).size(10.5));
+                        Frame::NONE
+                            .fill(p.input_bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.diff_filter)
+                                        .hint_text(RichText::new("过滤文件...").color(p.fg_subtle).size(11.2))
+                                        .font(egui::FontId::proportional(11.4))
+                                        .text_color(p.fg)
+                                        .frame(false)
+                                        .desired_width(104.0),
+                                );
+                            });
                     });
                 });
             });
@@ -1664,13 +1751,26 @@ impl FocusDeckApp {
                     return;
                 }
 
+                let fq = self.diff_filter.trim().to_lowercase();
                 let files: Vec<FileDiff> = self
                     .diff_cache
                     .2
                     .iter()
                     .filter(|f| self.selected_diff_file.as_ref().map(|s| s == &f.path).unwrap_or(true))
+                    .filter(|f| fq.is_empty() || f.path.to_lowercase().contains(&fq))
                     .cloned()
                     .collect();
+
+                if files.is_empty() && !fq.is_empty() {
+                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("未找到匹配「{}」的变更文件。", self.diff_filter.trim()))
+                                .color(p.fg_subtle)
+                                .size(12.0),
+                        );
+                    });
+                    return;
+                }
 
                 for f in files {
                     let is_collapsed = self.collapsed_diff_files.contains(&f.path);
@@ -1681,6 +1781,7 @@ impl FocusDeckApp {
                         .show(ui, |ui| {
                             ui.allocate_ui(Vec2::new((pane_w - 24.0).max(140.0), 22.0), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     if btn_ghost(ui, p, "撤销").on_hover_text("撤销此文件未提交修改").clicked() {
                                         match revert_single_file(&self.orch.workspace_dir(), &f.path) {
                                             Ok(m) => {
@@ -1950,14 +2051,20 @@ impl FocusDeckApp {
                                 pnt.rect_filled(rect, CornerRadius::same(6), bg);
                                 paint_icon(pnt, egui::pos2(rect.left() + 10.0, rect.center().y), NavIcon::File, p.fg_subtle);
 
-                                // Right stats: separate emerald +N, crimson -M, amber status (1:1 Orca!)
+                                // Right stats: separate emerald +N, crimson -M, real Git status badge (A/M/D/R)!
+                                let (st_code, st_col) = match f.status.as_str() {
+                                    "??" | "A" => ("A", p.success_fg),
+                                    "D" => ("D", p.danger_fg),
+                                    "R" => ("R", p.accent_fg),
+                                    _ => ("M", p.warning_fg),
+                                };
                                 let m_x = rect.right() - 6.0;
                                 pnt.text(
                                     egui::pos2(m_x, rect.center().y),
                                     egui::Align2::RIGHT_CENTER,
-                                    "M",
+                                    st_code,
                                     egui::FontId::monospace(10.0),
-                                    p.warning_fg,
+                                    st_col,
                                 );
                                 let del_s = format!("-{}", f.deletions);
                                 let del_g = pnt.layout_no_wrap(del_s, egui::FontId::monospace(10.2), p.danger_fg);
@@ -3026,17 +3133,18 @@ impl FocusDeckApp {
                 let q = self.cmd_palette_query.trim().to_lowercase();
                 let all_commands: Vec<(&str, &str, &str)> = vec![
                     ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K"),
-                    ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Orca"),
-                    ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Split"),
-                    ("fork_latest", "F1 原子分叉当前 Turn + 隔离 Worktree", "Turn+FS"),
-                    ("flat_gc", "F5 执行隐式检查点扁平 GC 瘦身", "GlideFS"),
-                    ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "0.6E"),
-                    ("l5_evolve", "运行 L5 护栏自进化分析", "Goldmine"),
-                    ("digest", "生成零 Token 工作日报", "0-Token"),
-                    ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "Mode"),
-                    ("toggle_theme", "切换明暗主题：Orca Carbon ↔ Paper", "Theme"),
-                    ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "L2"),
-                    ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Telemetry"),
+                    ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Ctrl J"),
+                    ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Ctrl \\"),
+                    ("toggle_sidebar", "展开 / 收起左侧 Agents & Projects 边栏", "Ctrl B"),
+                    ("fork_latest", "F1 原子分叉当前 Turn + 隔离 Worktree", "/fork"),
+                    ("flat_gc", "F5 执行隐式检查点扁平 GC 瘦身", "/gc"),
+                    ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "/compact"),
+                    ("l5_evolve", "运行 L5 护栏自进化分析", "/evolve"),
+                    ("digest", "生成零 Token 工作日报", "/digest"),
+                    ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
+                    ("toggle_theme", "切换明暗主题：Orca Carbon ↔ Paper", "/theme"),
+                    ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "Ctrl 2"),
+                    ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Ctrl 4"),
                 ];
 
                 let filtered: Vec<(&str, &str, &str)> = all_commands
@@ -3126,6 +3234,11 @@ impl FocusDeckApp {
                         "toggle_diff" => {
                             self.tab = MainTab::Chat;
                             self.split_diff_open = !self.split_diff_open;
+                            self.save_ui_prefs();
+                        }
+                        "toggle_sidebar" => {
+                            self.sidebar_open = !self.sidebar_open;
+                            self.save_ui_prefs();
                         }
                         "fork_latest" => {
                             let turn = self.orch.store.next_turn(COORDINATOR_SESSION_ID).saturating_sub(1).max(1);

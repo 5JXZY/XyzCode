@@ -284,11 +284,8 @@ pub fn orca_bot_row(
             );
         }
         if let Some(dot) = status_dot {
-            pnt.circle_stroke(
-                egui::pos2(rect.right() - 12.0, rect.top() + 30.0),
-                3.5,
-                Stroke::new(1.5_f32, dot),
-            );
+            let c = egui::pos2(rect.right() - 12.0, rect.top() + 30.0);
+            paint_orca_spinner(pnt, c, 3.8, dot, ui.ctx().input(|i| i.time));
         }
     }
     resp.clicked()
@@ -971,6 +968,19 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Paints a smooth 60fps Orca-style open spinning progress arc (driven by `time_secs`).
+pub fn paint_orca_spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, time_secs: f64) {
+    let start = (time_secs as f32) * 4.5;
+    let sweep = std::f32::consts::PI * 1.45;
+    let steps = 12;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for k in 0..=steps {
+        let a = start + sweep * (k as f32 / steps as f32);
+        pts.push(egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
 }
 
 /// Extension-aware 100% Pure-Rust syntax highlighter for Orca Diff Viewer (Rust / TS / JS / Python / TOML / JSON / Markdown).

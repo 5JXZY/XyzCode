@@ -553,4 +553,21 @@ mod tests {
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);
     }
+
+    #[test]
+    fn test_ui_preferences_meta_roundtrip() {
+        let state = std::env::temp_dir().join(format!("focusdeck-prefs-{}", Uuid::new_v4()));
+        {
+            let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+            orch.store.set_meta("ui_dark_mode", "0").unwrap();
+            orch.store.set_meta("ui_split_ratio", "0.625").unwrap();
+            orch.store.set_meta("ui_sidebar_open", "0").unwrap();
+        }
+        // Re-open fresh handle from SQLite WAL to verify persistence across restarts
+        let orch2 = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+        assert_eq!(orch2.store.get_meta("ui_dark_mode").as_deref(), Some("0"));
+        assert_eq!(orch2.store.get_meta("ui_split_ratio").as_deref(), Some("0.625"));
+        assert_eq!(orch2.store.get_meta("ui_sidebar_open").as_deref(), Some("0"));
+        let _ = fs::remove_dir_all(&state);
+    }
 }
