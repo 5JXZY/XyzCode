@@ -26,13 +26,14 @@ pub struct Palette {
     // Hairline Borders
     pub border: Color32,
     pub border_strong: Color32,
+    pub divider: Color32,
 
     // Typography Hierarchy
     pub fg: Color32,
     pub fg_muted: Color32,
     pub fg_subtle: Color32,
 
-    // Semantic Accents (surface + border + high-contrast fg)
+    // Semantic Accents (solid calibrated surface + border + >=4.5:1 fg)
     pub brand: Color32,
     pub brand_hover: Color32,
     pub brand_surface: Color32,
@@ -47,7 +48,6 @@ pub struct Palette {
     pub warning_surface: Color32,
     pub warning_fg: Color32,
 
-    #[allow(dead_code)]
     pub danger: Color32,
     pub danger_surface: Color32,
     pub danger_fg: Color32,
@@ -55,7 +55,7 @@ pub struct Palette {
     pub purple_surface: Color32,
     pub purple_fg: Color32,
 
-    // Diff Gutters
+    // Diff Gutters (calibrated Linear/Zed/GitHub tones)
     pub diff_add_bg: Color32,
     pub diff_add_fg: Color32,
     pub diff_del_bg: Color32,
@@ -68,48 +68,49 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            canvas: Color32::from_rgb(10, 12, 16),         // #0A0C10
-            sidebar: Color32::from_rgb(14, 17, 23),        // #0E1117
-            topbar: Color32::from_rgb(13, 16, 22),         // #0D1016
-            card: Color32::from_rgb(20, 24, 33),           // #141821
-            card_elevated: Color32::from_rgb(26, 31, 44),  // #1A1F2C
-            card_selected: Color32::from_rgb(28, 37, 56),  // #1C2538
-            input_bg: Color32::from_rgb(15, 19, 27),       // #0F131B
-            hover_bg: Color32::from_rgb(28, 34, 47),       // #1C222F
+            canvas: Color32::from_rgb(11, 13, 18),         // #0B0D12 deep obsidian canvas
+            sidebar: Color32::from_rgb(15, 18, 24),        // #0F1218 rail surface
+            topbar: Color32::from_rgb(14, 17, 23),         // #0E1117 chrome bar
+            card: Color32::from_rgb(20, 24, 33),           // #141821 primary card
+            card_elevated: Color32::from_rgb(27, 32, 44),  // #1B202C interactive surface
+            card_selected: Color32::from_rgb(26, 36, 55),  // #1A2437 active selection
+            input_bg: Color32::from_rgb(14, 17, 24),       // #0E1118 recessed well
+            hover_bg: Color32::from_rgb(29, 35, 48),       // #1D2330 hover elevation
 
-            border: Color32::from_rgba_unmultiplied(255, 255, 255, 20),
-            border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+            border: Color32::from_rgb(34, 41, 56),         // #222938 crisp 1px hairline
+            border_strong: Color32::from_rgb(52, 62, 84),  // #343E54 interactive border
+            divider: Color32::from_rgb(28, 34, 46),        // #1C222E subtle pane divider
 
-            fg: Color32::from_rgb(241, 245, 249),          // #F1F5F9
-            fg_muted: Color32::from_rgb(163, 174, 194),    // #A3AEC2
-            fg_subtle: Color32::from_rgb(112, 125, 149),   // #707D95
+            fg: Color32::from_rgb(241, 245, 249),          // #F1F5F9 primary ink
+            fg_muted: Color32::from_rgb(156, 168, 189),    // #9CA8BD secondary ink
+            fg_subtle: Color32::from_rgb(107, 120, 145),   // #6B7891 tertiary metadata
 
-            brand: Color32::from_rgb(59, 130, 246),        // #3B82F6
-            brand_hover: Color32::from_rgb(37, 99, 235),
-            brand_surface: Color32::from_rgba_unmultiplied(59, 130, 246, 36),
-            brand_border: Color32::from_rgba_unmultiplied(96, 165, 250, 75),
-            brand_fg: Color32::from_rgb(147, 197, 253),
+            brand: Color32::from_rgb(59, 130, 246),        // #3B82F6 Apple/Linear blue
+            brand_hover: Color32::from_rgb(79, 146, 255),  // #4F92FF specular highlight
+            brand_surface: Color32::from_rgb(21, 33, 56),  // #152138 calm obsidian tint
+            brand_border: Color32::from_rgb(47, 83, 146),  // #2F5392 refined accent stroke
+            brand_fg: Color32::from_rgb(147, 197, 253),    // #93C5FD crisp readable accent
 
-            success: Color32::from_rgb(34, 197, 94),
-            success_surface: Color32::from_rgba_unmultiplied(34, 197, 94, 32),
-            success_fg: Color32::from_rgb(134, 239, 172),
+            success: Color32::from_rgb(34, 197, 94),       // #22C55E
+            success_surface: Color32::from_rgb(19, 39, 30),// #13271E calm emerald tint
+            success_fg: Color32::from_rgb(110, 231, 164),  // #6EE7A4
 
-            warning: Color32::from_rgb(245, 158, 11),
-            warning_surface: Color32::from_rgba_unmultiplied(245, 158, 11, 34),
-            warning_fg: Color32::from_rgb(252, 211, 77),
+            warning: Color32::from_rgb(245, 158, 11),      // #F59E0B
+            warning_surface: Color32::from_rgb(42, 33, 18),// #2A2112 calm amber tint
+            warning_fg: Color32::from_rgb(252, 211, 77),   // #FCD34D
 
-            danger: Color32::from_rgb(239, 68, 68),
-            danger_surface: Color32::from_rgba_unmultiplied(239, 68, 68, 34),
-            danger_fg: Color32::from_rgb(252, 165, 165),
+            danger: Color32::from_rgb(239, 68, 68),        // #EF4444
+            danger_surface: Color32::from_rgb(44, 22, 27), // #2C161B calm crimson tint
+            danger_fg: Color32::from_rgb(252, 165, 165),   // #FCA5A5
 
-            purple_surface: Color32::from_rgba_unmultiplied(139, 92, 246, 34),
-            purple_fg: Color32::from_rgb(196, 181, 253),
+            purple_surface: Color32::from_rgb(33, 25, 54), // #211936 calm violet tint
+            purple_fg: Color32::from_rgb(196, 181, 253),   // #C4B5FD
 
-            diff_add_bg: Color32::from_rgba_unmultiplied(34, 197, 94, 28),
+            diff_add_bg: Color32::from_rgb(17, 36, 27),    // #11241B Zed-grade subtle green
             diff_add_fg: Color32::from_rgb(134, 239, 172),
-            diff_del_bg: Color32::from_rgba_unmultiplied(239, 68, 68, 30),
+            diff_del_bg: Color32::from_rgb(42, 20, 24),    // #2A1418 Zed-grade subtle red
             diff_del_fg: Color32::from_rgb(252, 165, 165),
-            diff_hunk_bg: Color32::from_rgba_unmultiplied(59, 130, 246, 22),
+            diff_hunk_bg: Color32::from_rgb(20, 31, 51),   // #141F33 Zed-grade subtle hunk
             diff_hunk_fg: Color32::from_rgb(147, 197, 253),
         }
     }
@@ -117,48 +118,49 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            canvas: Color32::from_rgb(246, 247, 249),       // #F6F7F9
-            sidebar: Color32::from_rgb(239, 241, 245),      // #EFF1F5
-            topbar: Color32::from_rgb(250, 251, 252),       // #FAFBFC
-            card: Color32::from_rgb(255, 255, 255),         // #FFFFFF
-            card_elevated: Color32::from_rgb(248, 250, 252),
-            card_selected: Color32::from_rgb(235, 242, 255),
+            canvas: Color32::from_rgb(246, 247, 250),       // #F6F7FA Apple Sequoia alabaster
+            sidebar: Color32::from_rgb(239, 241, 246),      // #EFF1F6 sidebar chrome
+            topbar: Color32::from_rgb(250, 251, 253),       // #FAFBFD topbar chrome
+            card: Color32::from_rgb(255, 255, 255),         // #FFFFFF pure elevated card
+            card_elevated: Color32::from_rgb(244, 246, 250),// #F4F6FA subtle button surface
+            card_selected: Color32::from_rgb(234, 242, 255),// #EAF2FF active nav tint
             input_bg: Color32::from_rgb(255, 255, 255),
-            hover_bg: Color32::from_rgb(232, 236, 243),
+            hover_bg: Color32::from_rgb(232, 236, 244),
 
-            border: Color32::from_rgba_unmultiplied(15, 23, 42, 22),
-            border_strong: Color32::from_rgba_unmultiplied(15, 23, 42, 42),
+            border: Color32::from_rgb(224, 229, 238),       // #E0E5EE crisp hairline
+            border_strong: Color32::from_rgb(198, 206, 220),// #C6CEDC interactive stroke
+            divider: Color32::from_rgb(228, 232, 240),
 
             fg: Color32::from_rgb(15, 23, 42),              // #0F172A
             fg_muted: Color32::from_rgb(71, 85, 105),       // #475569
-            fg_subtle: Color32::from_rgb(100, 116, 139),    // #64748B
+            fg_subtle: Color32::from_rgb(112, 126, 148),    // #707E94
 
-            brand: Color32::from_rgb(37, 99, 235),
-            brand_hover: Color32::from_rgb(29, 78, 216),
-            brand_surface: Color32::from_rgba_unmultiplied(37, 99, 235, 24),
-            brand_border: Color32::from_rgba_unmultiplied(37, 99, 235, 65),
+            brand: Color32::from_rgb(37, 99, 235),          // #2563EB
+            brand_hover: Color32::from_rgb(59, 130, 246),
+            brand_surface: Color32::from_rgb(238, 244, 255),// #EEF4FF soft sky tint
+            brand_border: Color32::from_rgb(168, 199, 250), // #A8C7FA
             brand_fg: Color32::from_rgb(29, 78, 216),
 
             success: Color32::from_rgb(22, 163, 74),
-            success_surface: Color32::from_rgba_unmultiplied(22, 163, 74, 24),
+            success_surface: Color32::from_rgb(236, 252, 243),
             success_fg: Color32::from_rgb(21, 128, 61),
 
             warning: Color32::from_rgb(217, 119, 6),
-            warning_surface: Color32::from_rgba_unmultiplied(217, 119, 6, 26),
+            warning_surface: Color32::from_rgb(254, 247, 232),
             warning_fg: Color32::from_rgb(180, 83, 9),
 
             danger: Color32::from_rgb(220, 38, 38),
-            danger_surface: Color32::from_rgba_unmultiplied(220, 38, 38, 24),
+            danger_surface: Color32::from_rgb(254, 240, 241),
             danger_fg: Color32::from_rgb(185, 28, 28),
 
-            purple_surface: Color32::from_rgba_unmultiplied(124, 58, 237, 24),
+            purple_surface: Color32::from_rgb(244, 239, 255),
             purple_fg: Color32::from_rgb(109, 40, 217),
 
-            diff_add_bg: Color32::from_rgba_unmultiplied(22, 163, 74, 22),
-            diff_add_fg: Color32::from_rgb(22, 101, 52),
-            diff_del_bg: Color32::from_rgba_unmultiplied(220, 38, 38, 22),
+            diff_add_bg: Color32::from_rgb(234, 251, 240),
+            diff_add_fg: Color32::from_rgb(21, 101, 52),
+            diff_del_bg: Color32::from_rgb(254, 238, 240),
             diff_del_fg: Color32::from_rgb(153, 27, 27),
-            diff_hunk_bg: Color32::from_rgba_unmultiplied(37, 99, 235, 18),
+            diff_hunk_bg: Color32::from_rgb(238, 245, 255),
             diff_hunk_fg: Color32::from_rgb(29, 78, 216),
         }
     }

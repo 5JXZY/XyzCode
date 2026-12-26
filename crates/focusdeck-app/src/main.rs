@@ -12,9 +12,11 @@ use crate::theme::{
     Palette,
 };
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_secondary, btn_tone, centered_column, empty_state, floating_toast,
-    kpi_tile, nav_rail_item, page_header, pill_badge, rich_markdown_block, segmented_pill,
-    surface_card, tinted_card, NavIcon, Tone,
+    accent_card, assistant_avatar, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary,
+    btn_tone, centered_column, empty_state, floating_toast, hairline_divider, kpi_tile,
+    nav_rail_item, page_header, pill_badge, rich_markdown_block, segmented_pill,
+    starter_prompt_chip, studio_multiline_input, studio_text_input, studio_toggle_row,
+    surface_card, theme_toggle_pill, tinted_card, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::agent::{discover_cli_drivers, test_provider_connectivity};
@@ -315,40 +317,44 @@ impl eframe::App for FocusDeckApp {
                 Frame::NONE
                     .fill(p.sidebar)
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(12, 14)),
+                    .inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 12 }),
             )
             .show(ctx, |ui| {
-                // Brand Identity Row
-                ui.horizontal(|ui| {
-                    if let Some(ref tex) = self.logo_tex {
-                        ui.add(
-                            egui::Image::new(tex)
-                                .fit_to_exact_size(Vec2::splat(30.0))
-                                .corner_radius(CornerRadius::same(7)),
-                        );
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new("FocusDeck Studio").color(p.fg).strong().size(15.0));
-                        let (dot_col, status_txt) = if !is_busy && active_workers == 0 {
-                            (p.success, "休眠待命 · 0 Token")
-                        } else {
-                            (p.warning, "后台推进中")
-                        };
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            ui.label(RichText::new("●").color(dot_col).size(8.5));
-                            ui.label(RichText::new(status_txt).color(p.fg_subtle).size(11.0));
-                        });
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, &p, if self.dark_mode { "浅色" } else { "深色" }).clicked() {
-                            self.toggle_theme(ctx);
+                // Brand Identity Row (aligned 52px header band matching TopBar & Right Drawer)
+                ui.allocate_ui(Vec2::new(ui.available_width(), 34.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if let Some(ref tex) = self.logo_tex {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(Vec2::splat(30.0))
+                                    .corner_radius(CornerRadius::same(7)),
+                            );
                         }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new("FocusDeck Studio").color(p.fg).strong().size(14.5));
+                            let (dot_col, status_txt) = if !is_busy && active_workers == 0 {
+                                (p.success, "休眠待命 · 0 Token")
+                            } else {
+                                (p.warning, "后台推进中")
+                            };
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(RichText::new("●").color(dot_col).size(8.5));
+                                ui.label(RichText::new(status_txt).color(p.fg_subtle).size(10.8));
+                            });
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if theme_toggle_pill(ui, &p, self.dark_mode).clicked() {
+                                self.toggle_theme(ctx);
+                            }
+                        });
                     });
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(7.0);
+                hairline_divider(ui, &p);
+                ui.add_space(10.0);
 
                 // Section 1: Workspace Core
                 ui.label(RichText::new("  核心工作台").color(p.fg_subtle).strong().size(11.0));
@@ -418,13 +424,21 @@ impl eframe::App for FocusDeckApp {
                 };
                 Frame::NONE
                     .fill(p.card)
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(9))
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(10, 7))
+                    .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(&ws_short).monospace().color(p.fg_muted).size(11.5))
-                            .on_hover_text(&ws_str);
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(&ws_short).monospace().color(p.fg).size(11.5))
+                                .on_hover_text(&ws_str);
+                            ui.add_space(4.0);
+                            let prof = get_profession(&self.orch.profession_id());
+                            ui.horizontal(|ui| {
+                                pill_badge(ui, &p, prof.name, Tone::Brand);
+                                ui.label(RichText::new("红线生效").color(p.fg_subtle).size(10.5));
+                            });
+                        });
                     });
 
                 // Bottom Operational Telemetry Footer
@@ -471,37 +485,44 @@ impl eframe::App for FocusDeckApp {
                     Frame::NONE
                         .fill(p.sidebar)
                         .stroke(Stroke::new(1.0_f32, p.border))
-                        .inner_margin(Margin::symmetric(12, 10)),
+                        .inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }),
                 )
                 .show(ctx, |ui| {
-                    segmented_pill(
-                        ui,
-                        &p,
-                        &mut self.drawer_tab,
-                        &[
-                            (DrawerTab::Diff, "Diff 批注"),
-                            (DrawerTab::FilesAndCkpt, "文件/快照"),
-                            (DrawerTab::Terminal, "终端"),
-                            (DrawerTab::Memory, "记忆/墓碑"),
-                        ],
-                    );
+                    ui.allocate_ui(Vec2::new(ui.available_width(), 34.0), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            segmented_pill(
+                                ui,
+                                &p,
+                                &mut self.drawer_tab,
+                                &[
+                                    (DrawerTab::Diff, "Diff 批注"),
+                                    (DrawerTab::FilesAndCkpt, "文件/快照"),
+                                    (DrawerTab::Terminal, "终端"),
+                                    (DrawerTab::Memory, "记忆/墓碑"),
+                                ],
+                            );
+                        });
+                    });
+                    ui.add_space(7.0);
+                    hairline_divider(ui, &p);
                     ui.add_space(10.0);
                     self.render_right_drawer(ui, ctx, &p);
                 });
         }
 
         // ====================================================================
-        // 3. TOP COMMAND HEADER BAR (Clean, Non-Overflowing, Apple Sequoia)
+        // 3. TOP COMMAND HEADER BAR (Aligned 52px Chrome Bar, Apple Sequoia)
         // ====================================================================
         egui::TopBottomPanel::top("fd_topbar")
+            .exact_height(52.0)
             .frame(
                 Frame::NONE
                     .fill(p.topbar)
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(16, 9)),
+                    .inner_margin(Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
 
                     let mut cur_mode = self.orch.mode();
@@ -531,7 +552,7 @@ impl eframe::App for FocusDeckApp {
                         if btn_secondary(ui, &p, if self.drawer_open { "收起右栏 >" } else { "< 工程抽屉" }).clicked() {
                             self.drawer_open = !self.drawer_open;
                         }
-                        if btn_primary(ui, &p, "+ 派发 Ctrl+K").clicked() {
+                        if btn_primary_kbd(ui, &p, "+ 派发", Some("Ctrl K"), true).clicked() {
                             self.show_dispatch_modal = true;
                         }
                         if btn_secondary(ui, &p, "零 Token 日报").clicked() {
@@ -610,99 +631,103 @@ impl FocusDeckApp {
     ) {
         let msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
 
-        // Quick 60-second inline onboarding banner when no provider key is set yet
-        if no_providers && !self.onboarding_dismissed {
-            centered_column(ui, 860.0, |ui, col_w| {
-                tinted_card(ui, p, Tone::Brand, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("60 秒快速激活 FocusDeck Studio").color(p.fg).strong().size(14.5));
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if btn_ghost(ui, p, "稍后再配 ×").clicked() {
-                                self.onboarding_dismissed = true;
-                            }
-                        });
-                    });
-                    ui.label(RichText::new("无需安装任何第三方插件或 CLI，选一家主流模型填入 1 个 API Key 即刻开跑（本地密钥隔离保护）：").color(p.fg_muted).size(12.2));
-                    ui.add_space(6.0);
-                    let presets = provider_presets();
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, pr) in presets.iter().take(8).enumerate() {
-                            let active = self.ob_preset_idx == i;
-                            let resp = if active {
-                                btn_primary(ui, p, pr.name)
-                            } else {
-                                btn_secondary(ui, p, pr.name)
-                            };
-                            if resp.clicked() {
-                                self.ob_preset_idx = i;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        let pr = &presets[self.ob_preset_idx];
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ob_api_key)
-                                .password(true)
-                                .desired_width((col_w - 180.0).max(200.0))
-                                .hint_text(if pr.requires_key {
+        // Reserve exact bottom height so the full composer card sits cleanly with zero bottom clipping
+        let composer_h = 162.0;
+        let feed_h = (ui.available_height() - composer_h).max(180.0);
+
+        // Scrollable Permanent Continuous Thread (expands to fill remaining vertical space)
+        egui::ScrollArea::vertical()
+            .id_salt("fd_chat_scroll")
+            .auto_shrink([false, false])
+            .min_scrolled_height(feed_h)
+            .max_height(feed_h)
+            .stick_to_bottom(msgs.len() > 1 || is_busy)
+            .show(ui, |ui| {
+                // Quick 60-second inline onboarding card (restrained Linear/Apple obsidian card + 3px brand stripe)
+                if no_providers && !self.onboarding_dismissed {
+                    centered_column(ui, 860.0, |ui, col_w| {
+                        accent_card(ui, p, Tone::Brand, |ui| {
+                            ui.horizontal(|ui| {
+                                pill_badge(ui, p, "快速激活", Tone::Brand);
+                                ui.label(RichText::new("60 秒连接你的主力大模型").color(p.fg).strong().size(14.0));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_ghost(ui, p, "稍后再配 ×").clicked() {
+                                        self.onboarding_dismissed = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                            ui.label(RichText::new("零外部依赖，填入 1 个 API Key 即刻开跑（本地密钥隔离代理保护，永不进入模型上下文）：").color(p.fg_muted).size(11.8));
+                            ui.add_space(6.0);
+                            let presets = provider_presets();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                for (i, pr) in presets.iter().take(7).enumerate() {
+                                    let active = self.ob_preset_idx == i;
+                                    let resp = if active {
+                                        btn_tone(ui, p, pr.name, Tone::Brand)
+                                    } else {
+                                        btn_secondary(ui, p, pr.name)
+                                    };
+                                    if resp.clicked() {
+                                        self.ob_preset_idx = i;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let pr = &presets[self.ob_preset_idx];
+                                let hint = if pr.requires_key {
                                     "粘贴你的 API Key (sk-...)"
                                 } else {
                                     "Ollama 本地离线模型可直接留空"
-                                }),
-                        );
-                        let can_save = !pr.requires_key || !self.ob_api_key.trim().is_empty();
-                        if ui.add_enabled(can_save, egui::Button::new(RichText::new("立即激活 ->").color(Color32::WHITE).strong()).fill(p.brand).corner_radius(CornerRadius::same(8)).min_size(Vec2::new(110.0, 30.0))).clicked() {
-                            let _ = self.orch.save_provider(
-                                pr.kind,
-                                pr.name.into(),
-                                pr.base_url.into(),
-                                self.ob_api_key.clone(),
-                                pr.default_model.into(),
-                                pr.fast_model.into(),
-                                true,
-                            );
-                            self.ob_api_key.clear();
-                            self.onboarding_dismissed = true;
-                            self.set_toast(format!("已激活 {} ({})，随时开跑！", pr.name, pr.default_model));
-                        }
+                                };
+                                studio_text_input(ui, p, &mut self.ob_api_key, hint, true, (col_w - 178.0).max(200.0));
+                                let can_save = !pr.requires_key || !self.ob_api_key.trim().is_empty();
+                                if btn_primary_kbd(ui, p, "立即激活", None, can_save).clicked() && can_save {
+                                    let _ = self.orch.save_provider(
+                                        pr.kind,
+                                        pr.name.into(),
+                                        pr.base_url.into(),
+                                        self.ob_api_key.clone(),
+                                        pr.default_model.into(),
+                                        pr.fast_model.into(),
+                                        true,
+                                    );
+                                    self.ob_api_key.clear();
+                                    self.onboarding_dismissed = true;
+                                    self.set_toast(format!("已激活 {} ({})，随时开跑！", pr.name, pr.default_model));
+                                }
+                            });
+                        });
                     });
-                });
-            });
-            ui.add_space(10.0);
-        }
-
-        let composer_h = 136.0;
-        let feed_h = (ui.available_height() - composer_h).max(160.0);
-
-        // Scrollable Permanent Continuous Thread
-        egui::ScrollArea::vertical()
-            .id_salt("fd_chat_scroll")
-            .max_height(feed_h)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
+                    ui.add_space(10.0);
+                }
                 for m in &msgs {
                     centered_column(ui, 860.0, |ui, _| {
                         if m.role == "user" {
-                            tinted_card(ui, p, Tone::Brand, |ui| {
+                            accent_card(ui, p, Tone::Brand, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("你").color(p.brand_fg).strong().size(12.2));
-                                    ui.label(RichText::new(format!("· Turn #{}", m.turn)).color(p.fg_subtle).size(11.5));
+                                    pill_badge(ui, p, "你", Tone::Brand);
+                                    ui.label(RichText::new(format!("Turn #{}", m.turn)).color(p.fg_subtle).size(11.3));
                                 });
-                                ui.add_space(4.0);
+                                ui.add_space(5.0);
                                 rich_markdown_block(ui, p, &m.content);
                             });
                         } else {
                             surface_card(ui, p, |ui| {
                                 ui.horizontal(|ui| {
+                                    assistant_avatar(ui, p);
                                     let who = m.model_label.as_deref().unwrap_or("FocusDeck 常驻管家");
-                                    ui.label(RichText::new(who).color(p.fg).strong().size(12.5));
-                                    ui.label(RichText::new(format!("· Turn #{}", m.turn)).color(p.fg_subtle).size(11.5));
+                                    ui.label(RichText::new(who).color(p.fg).strong().size(13.0));
+                                    pill_badge(ui, p, &format!("Turn #{}", m.turn), Tone::Neutral);
                                     if m.compacted {
-                                        pill_badge(ui, p, "0.6E 已软压 · FTS5 可回查", Tone::Neutral);
+                                        pill_badge(ui, p, "0.6E 已软压 · FTS5 可回查", Tone::Brand);
                                     }
                                 });
-                                ui.add_space(6.0);
+                                ui.add_space(7.0);
+                                hairline_divider(ui, p);
+                                ui.add_space(8.0);
                                 rich_markdown_block(ui, p, &m.content);
                                 if !m.tool_calls.is_empty() {
                                     ui.add_space(8.0);
@@ -730,12 +755,66 @@ impl FocusDeckApp {
                     ui.add_space(10.0);
                 }
 
+                // Claude Desktop / Cursor style 2x2 Quick-Start Prompt Cards on welcome stage
+                if msgs.len() <= 1 && !is_busy {
+                    centered_column(ui, 860.0, |ui, _| {
+                        ui.label(RichText::new("快捷起步 · 一键填充常驻主线指令").color(p.fg_subtle).strong().size(11.2));
+                        ui.add_space(6.0);
+                        ui.columns(2, |cols| {
+                            if starter_prompt_chip(
+                                &mut cols[0],
+                                p,
+                                "K≥3 并发拆单",
+                                "把当前需求拆解为独立并行 Worker 任务",
+                                "自动 Worktree 物理隔离 + 独立只读 Verifier 验真",
+                                Tone::Brand,
+                            ) {
+                                self.chat_input = "请分析当前工作区代码，把下一个核心迭代拆解为 2–3 个互不冲突的后台并发子任务，并为每个任务指定允许修改的文件范围和并行校验命令。".into();
+                            }
+                            if starter_prompt_chip(
+                                &mut cols[1],
+                                p,
+                                "Git 契约审计",
+                                "审查当前工作区全部未提交代码变更",
+                                "检查接口契约一致性、边界条件与潜在回归风险",
+                                Tone::Success,
+                            ) {
+                                self.chat_input = "请结合右侧当前工作区的 Git Diff，逐文件做一次生产级代码审查，重点指出潜在逻辑 Bug、边界遗漏和性能隐患。".into();
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.columns(2, |cols| {
+                            if starter_prompt_chip(
+                                &mut cols[0],
+                                p,
+                                "7 大金矿体检",
+                                "执行规则防腐减法体检与 16 故障归因",
+                                "自动清理零命中冗余规则，释放强模型推理带宽",
+                                Tone::Purple,
+                            ) {
+                                self.tab = MainTab::Goldmines;
+                            }
+                            if starter_prompt_chip(
+                                &mut cols[1],
+                                p,
+                                "职业红线评审",
+                                "按当前职业场景规范做架构与安全验收",
+                                "自动注入专属领域红线，输出 <=450 字金字塔结论",
+                                Tone::Warning,
+                            ) {
+                                self.chat_input = "请严格依据当前职业场景包的领域红线，对本项目架构与核心模块进行一次验收评估，按结论先行输出 3 条最高优先级改进项。".into();
+                            }
+                        });
+                    });
+                }
+
                 if is_busy {
                     let preview = self.orch.streaming_preview.lock().map(|s| s.clone()).unwrap_or_default();
                     let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
                     centered_column(ui, 860.0, |ui, _| {
                         surface_card(ui, p, |ui| {
                             ui.horizontal(|ui| {
+                                assistant_avatar(ui, p);
                                 pill_badge(ui, p, "实时流式生成中", Tone::Warning);
                                 ui.label(RichText::new(&beat).color(p.fg_muted).size(12.0));
                             });
@@ -752,33 +831,43 @@ impl FocusDeckApp {
 
         ui.add_space(8.0);
 
-        // Unified Mainstream Floating Rounded Composer Card (Cursor / Claude Desktop / ZCode style)
+        // Unified Mainstream Bottom-Docked Rounded Composer Card (Cursor / Claude Desktop / ZCode style)
         centered_column(ui, 860.0, |ui, _| {
+            let comp_id = ui.make_persistent_id("fd_main_composer");
+            let focused = ctx.memory(|m| m.has_focus(comp_id));
+            let comp_stroke = if focused {
+                Stroke::new(1.5_f32, p.brand)
+            } else {
+                Stroke::new(1.0_f32, p.border_strong)
+            };
             Frame::NONE
                 .fill(p.card)
-                .corner_radius(CornerRadius::same(12))
-                .stroke(Stroke::new(1.0_f32, p.border_strong))
-                .inner_margin(Margin::symmetric(14, 10))
+                .corner_radius(CornerRadius::same(13))
+                .stroke(comp_stroke)
+                .inner_margin(Margin::symmetric(15, 11))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
                         let hint = if self.orch.mode() == InteractionMode::Direct {
                             "单线直聊模式 (K=1 · 零协调税)：直接描述你想改的文件或问题，Ctrl+Enter 立即发送..."
                         } else {
-                            "永久连续主线（无新建对话按钮 · FTS5 跨月记忆）：交代目标、并发拆单或追问历史决策，Ctrl+Enter 发送..."
+                            "永久连续主线（无新建对话按钮 · FTS5 跨月记忆）：交代目标、并发拆单或追问历史决策..."
                         };
                         let te = ui.add(
                             egui::TextEdit::multiline(&mut self.chat_input)
+                                .id(comp_id)
                                 .frame(false)
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY)
-                                .hint_text(hint),
+                                .hint_text(RichText::new(hint).color(p.fg_subtle)),
                         );
 
                         let ctrl_enter = te.has_focus()
                             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
 
                         ui.add_space(6.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(7.0);
                         ui.horizontal(|ui| {
                             let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
                             egui::ComboBox::from_id_salt("fd_engine_selector")
@@ -794,19 +883,11 @@ impl FocusDeckApp {
                                     }
                                 });
 
-                            ui.label(RichText::new("Ctrl+Enter 发送 · 原文永存 FTS5").color(p.fg_subtle).size(11.2));
+                            ui.label(RichText::new("原文永存 SQLite FTS5").color(p.fg_subtle).size(11.2));
 
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 let can_send = !is_busy && !self.chat_input.trim().is_empty();
-                                let send_clicked = ui
-                                    .add_enabled(
-                                        can_send,
-                                        egui::Button::new(RichText::new("发送").color(Color32::WHITE).strong().size(12.5))
-                                            .fill(p.brand)
-                                            .corner_radius(CornerRadius::same(8))
-                                            .min_size(Vec2::new(72.0, 28.0)),
-                                    )
-                                    .clicked();
+                                let send_clicked = btn_primary_kbd(ui, p, "发送", Some("Ctrl ↵"), can_send).clicked();
                                 if can_send && (send_clicked || ctrl_enter) {
                                     let text = std::mem::take(&mut self.chat_input);
                                     self.send_chat_async(text, ctx);
@@ -1233,16 +1314,16 @@ impl FocusDeckApp {
                 });
                 ui.add_space(10.0);
                 let active = get_profession(&active_id);
-                tinted_card(ui, p, Tone::Brand, |ui| {
+                accent_card(ui, p, Tone::Brand, |ui| {
                     ui.label(RichText::new(format!("{} — {}", active.name, active.tagline)).color(p.fg).strong().size(14.5));
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     for c in active.hard_constraints {
                         ui.label(RichText::new(format!("• 红线约束：{}", c)).color(p.fg_muted).size(12.5));
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         for tpl in active.templates {
-                            if btn_primary(ui, p, &format!("一键套用 · {}", tpl.title)).clicked() {
+                            if btn_tone(ui, p, &format!("一键套用 · {}", tpl.title), Tone::Brand).clicked() {
                                 self.d_title = tpl.title.into();
                                 self.d_prompt = tpl.prompt.into();
                                 self.d_criteria = tpl.criteria.into();
@@ -1256,15 +1337,21 @@ impl FocusDeckApp {
             ui.add_space(12.0);
             surface_card(ui, p, |ui| {
                 ui.label(RichText::new("自定义工作流工坊").color(p.fg).strong().size(14.5));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.wf_title).hint_text("工作流标题（如：PR 安全审计）").desired_width(240.0));
-                    ui.add(egui::TextEdit::singleline(&mut self.wf_checks).hint_text("并行校验命令（逗号分隔，如 cargo test, cargo clippy）").desired_width(300.0));
+                ui.add_space(8.0);
+                ui.columns(2, |cols| {
+                    cols[0].label(RichText::new("工作流名称").color(p.fg_muted).size(11.8));
+                    studio_text_input(&mut cols[0], p, &mut self.wf_title, "如：PR 安全审计", false, f32::INFINITY);
+                    cols[1].label(RichText::new("并行校验命令（逗号分隔）").color(p.fg_muted).size(11.8));
+                    studio_text_input(&mut cols[1], p, &mut self.wf_checks, "如：cargo test, cargo clippy", false, f32::INFINITY);
                 });
-                ui.add(egui::TextEdit::multiline(&mut self.wf_prompt).desired_rows(2).desired_width(f32::INFINITY).hint_text("提示词骨架..."));
+                ui.add_space(8.0);
+                ui.label(RichText::new("提示词骨架").color(p.fg_muted).size(11.8));
+                studio_multiline_input(ui, p, &mut self.wf_prompt, "描述执行步骤、关注边界与输出结构...", 2);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.wf_criteria).hint_text("验收标准（可选）").desired_width(360.0));
-                    if btn_primary(ui, p, "保存工作流").clicked() && !self.wf_title.trim().is_empty() && !self.wf_prompt.trim().is_empty() {
+                    studio_text_input(ui, p, &mut self.wf_criteria, "验收标准（可选）", false, (ui.available_width() - 124.0).max(200.0));
+                    let ready = !self.wf_title.trim().is_empty() && !self.wf_prompt.trim().is_empty();
+                    if btn_primary_kbd(ui, p, "保存工作流", None, ready).clicked() && ready {
                         let checks = self.wf_checks.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                         let _ = self.orch.save_custom_workflow(self.wf_title.clone(), self.wf_prompt.clone(), self.wf_criteria.clone(), vec![], checks, false);
                         self.wf_title.clear();
@@ -1440,18 +1527,18 @@ impl FocusDeckApp {
                 ui.add_space(10.0);
                 ui.columns(2, |cols| {
                     cols[0].label(RichText::new("显示名称").color(p.fg_muted).size(12.0));
-                    cols[0].add(egui::TextEdit::singleline(&mut self.prov_name).desired_width(f32::INFINITY));
+                    studio_text_input(&mut cols[0], p, &mut self.prov_name, "DeepSeek / MiniMax", false, f32::INFINITY);
                     cols[1].label(RichText::new("API Key（外部密钥代理隔离存储）").color(p.fg_muted).size(12.0));
-                    cols[1].add(egui::TextEdit::singleline(&mut self.prov_api_key).password(true).desired_width(f32::INFINITY).hint_text("sk-..."));
+                    studio_text_input(&mut cols[1], p, &mut self.prov_api_key, "sk-...", true, f32::INFINITY);
                 });
                 ui.add_space(8.0);
                 ui.columns(2, |cols| {
                     cols[0].label(RichText::new("Base URL").color(p.fg_muted).size(12.0));
-                    cols[0].add(egui::TextEdit::singleline(&mut self.prov_base_url).desired_width(f32::INFINITY));
+                    studio_text_input(&mut cols[0], p, &mut self.prov_base_url, "https://api.deepseek.com/v1", false, f32::INFINITY);
                     cols[1].label(RichText::new("10% 旗舰模型 / 90% 轻量模型").color(p.fg_muted).size(12.0));
                     cols[1].columns(2, |mcols| {
-                        mcols[0].add(egui::TextEdit::singleline(&mut self.prov_model).desired_width(f32::INFINITY));
-                        mcols[1].add(egui::TextEdit::singleline(&mut self.prov_fast_model).desired_width(f32::INFINITY));
+                        studio_text_input(&mut mcols[0], p, &mut self.prov_model, "旗舰模型 ID", false, f32::INFINITY);
+                        studio_text_input(&mut mcols[1], p, &mut self.prov_fast_model, "轻量模型 ID", false, f32::INFINITY);
                     });
                 });
                 ui.add_space(10.0);
@@ -1562,11 +1649,45 @@ impl FocusDeckApp {
             surface_card(ui, p, |ui| {
                 ui.label(RichText::new("3. 核心护栏与金矿开关").color(p.fg).strong().size(14.5));
                 ui.add_space(6.0);
-                changed |= ui.checkbox(&mut g.protect_existing_tests, "金矿 #1 · 既有测试硬锁（禁止修改 Git HEAD 老测试，反 Reward Hacking #10）").changed();
-                changed |= ui.checkbox(&mut g.enforce_contract_files, "金矿 #1 · 契约越界机检（拦截修改预期范围外文件 #01）").changed();
-                changed |= ui.checkbox(&mut g.enforce_high_stakes, "高危操作硬拦截（阻止 rm -rf / force push / publish / 凭据文件读取）").changed();
-                changed |= ui.checkbox(&mut g.auto_worktree_on_overlap, "并发同仓自动 Git Worktree 物理隔离（防 #16 并发踩踏）").changed();
-                changed |= ui.checkbox(&mut g.desktop_popup_enabled, "L2 拍板卡弹出原生 OS 桌面通知").changed();
+                changed |= studio_toggle_row(
+                    ui,
+                    p,
+                    "金矿 #1 · 既有测试防作弊硬锁",
+                    "禁止修改 Git HEAD 已存在的老测试来骗取绿灯（反 Reward Hacking #10）",
+                    &mut g.protect_existing_tests,
+                );
+                hairline_divider(ui, p);
+                changed |= studio_toggle_row(
+                    ui,
+                    p,
+                    "金矿 #1 · 契约越界机检",
+                    "独立 Verifier 校验 Diff 范围，自动拦截修改任务契约之外的文件 (#01)",
+                    &mut g.enforce_contract_files,
+                );
+                hairline_divider(ui, p);
+                changed |= studio_toggle_row(
+                    ui,
+                    p,
+                    "高危操作硬拦截",
+                    "物理阻止 rm -rf / force push / publish 与凭据文件直读，必须 L2 人工拍板",
+                    &mut g.enforce_high_stakes,
+                );
+                hairline_divider(ui, p);
+                changed |= studio_toggle_row(
+                    ui,
+                    p,
+                    "并发同仓自动 Git Worktree 物理隔离",
+                    "多后台任务修改同仓库时自动切分隔离工作树，防止 #16 并发踩踏",
+                    &mut g.auto_worktree_on_overlap,
+                );
+                hairline_divider(ui, p);
+                changed |= studio_toggle_row(
+                    ui,
+                    p,
+                    "L2 拍板卡原生 OS 桌面通知",
+                    "有通过验真的交付、高危红线或停滞诊断时弹出系统级桌面提醒",
+                    &mut g.desktop_popup_enabled,
+                );
             });
             if changed {
                 let _ = self.orch.store.save_guardrails(&g);
@@ -1658,21 +1779,22 @@ impl FocusDeckApp {
                                 ui.add_space(6.0);
                                 Frame::NONE
                                     .fill(p.input_bg)
-                                    .corner_radius(CornerRadius::same(7))
-                                    .inner_margin(Margin::symmetric(6, 6))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.divider))
+                                    .inner_margin(Margin::symmetric(4, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.spacing_mut().item_spacing.y = 1.0;
                                         for dl in f.lines.iter().take(70) {
-                                            let (row_bg, txt_col) = match dl.kind {
-                                                '+' => (p.diff_add_bg, p.diff_add_fg),
-                                                '-' => (p.diff_del_bg, p.diff_del_fg),
-                                                '@' => (p.diff_hunk_bg, p.diff_hunk_fg),
-                                                _ => (Color32::TRANSPARENT, p.fg_muted),
+                                            let (row_bg, txt_col, bar_col) = match dl.kind {
+                                                '+' => (p.diff_add_bg, p.diff_add_fg, Some(p.success)),
+                                                '-' => (p.diff_del_bg, p.diff_del_fg, Some(p.danger)),
+                                                '@' => (p.diff_hunk_bg, p.diff_hunk_fg, Some(p.brand)),
+                                                _ => (Color32::TRANSPARENT, p.fg_muted, None),
                                             };
-                                            let row_resp = Frame::NONE
+                                            let frame_out = Frame::NONE
                                                 .fill(row_bg)
-                                                .inner_margin(Margin::symmetric(4, 1))
+                                                .inner_margin(Margin { left: 8, right: 4, top: 1, bottom: 1 })
                                                 .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
                                                     ui.add(
@@ -1681,9 +1803,13 @@ impl FocusDeckApp {
                                                         )
                                                         .sense(Sense::click()),
                                                     )
-                                                })
-                                                .inner;
-                                            if row_resp.clicked() {
+                                                });
+                                            if let Some(bc) = bar_col {
+                                                let r = frame_out.response.rect;
+                                                let strip = egui::Rect::from_min_size(r.min, Vec2::new(2.0, r.height()));
+                                                ui.painter().rect_filled(strip, CornerRadius::ZERO, bc);
+                                            }
+                                            if frame_out.inner.on_hover_text("点击写行级批注直发 Agent").clicked() {
                                                 self.annotate_target = Some((f.path.clone(), dl.text.clone()));
                                             }
                                         }
