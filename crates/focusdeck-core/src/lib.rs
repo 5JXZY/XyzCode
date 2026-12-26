@@ -12,7 +12,9 @@ pub mod types;
 
 #[cfg(test)]
 mod tests {
-    use crate::git::{create_hidden_checkpoint, restore_hidden_checkpoint};
+    use crate::git::{
+        create_hidden_checkpoint, list_git_worktrees, remove_git_worktree, restore_hidden_checkpoint,
+    };
     use crate::goldmines::{
         audit_git_diff_against_contract, check_existing_test_lock, compress_tool_output_aci,
         compute_real_roi, diagnose_failure_layer, evaluate_honest_exit, generate_l5_proposal,
@@ -403,6 +405,58 @@ mod tests {
         assert_eq!(orch.store.list_checkpoints(None).len(), 3);
 
         let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_live_git_worktree_discovery_and_cleanup() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-wtlist-{}", Uuid::new_v4()));
+        let state = std::env::temp_dir().join(format!("focusdeck-wtlist-state-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@focusdeck.dev"]);
+        git(&["config", "user.name", "FocusDeck Test"]);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        let before = list_git_worktrees(&repo);
+        assert_eq!(before.len(), 1);
+        assert!(before[0].is_primary);
+
+        let fork = orch.atomic_fork_at_turn(1).unwrap();
+        let wt = fork.worktree.expect("worktree created");
+        let after = list_git_worktrees(&repo);
+        assert_eq!(after.len(), 2);
+        assert!(after.iter().any(|w| !w.is_primary && w.branch == wt.branch));
+
+        remove_git_worktree(&repo, &wt.worktree_path).unwrap();
+        assert_eq!(list_git_worktrees(&repo).len(), 1);
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_recent_workspaces_persistence_and_dedup() {
+        let state = std::env::temp_dir().join(format!("focusdeck-recent-{}", Uuid::new_v4()));
+        let ws1 = PathBuf::from("C:\\Projects\\Alpha");
+        let ws2 = PathBuf::from("C:\\Projects\\Beta");
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws1.clone())).unwrap();
+        orch.set_workspace_dir(&ws2).unwrap();
+        orch.set_workspace_dir(&ws1).unwrap();
+        let recent = orch.recent_workspaces();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0], "C:\\Projects\\Alpha");
+        assert_eq!(recent[1], "C:\\Projects\\Beta");
         let _ = fs::remove_dir_all(&state);
     }
 }

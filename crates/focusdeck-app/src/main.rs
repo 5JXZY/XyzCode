@@ -17,13 +17,14 @@ use crate::widgets::{
     btn_tone, empty_state, floating_toast, hairline_divider, kpi_tile, orca_bot_row, orca_pane_tab,
     orca_send_circle_btn, orca_sub_row, orca_user_bubble, orca_worker_update_card, page_header,
     paint_icon, pill_badge, rich_markdown_block, studio_multiline_input, studio_text_input,
-    studio_toggle_row, surface_card, theme_toggle_pill, tinted_card, truncate_chars, NavIcon, Tone,
+    studio_toggle_row, surface_card, syntax_highlight_code_job, theme_toggle_pill, tinted_card,
+    truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::agent::{discover_cli_drivers, test_provider_connectivity};
 use focusdeck_core::git::{
-    create_hidden_checkpoint, get_workspace_diff, list_workspace_entries, revert_single_file,
-    FileDiff, WorkspaceEntry,
+    create_hidden_checkpoint, get_workspace_diff, list_git_worktrees, list_workspace_entries,
+    remove_git_worktree, revert_single_file, FileDiff, LiveWorktree, WorkspaceEntry,
 };
 use focusdeck_core::goldmines::{stage_permission_boundary, PipelineStage};
 use focusdeck_core::notify::{all_channel_specs, send_channel_message, send_desktop_popup};
@@ -56,6 +57,12 @@ enum InspectorTab {
     Memory,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftPaneMode {
+    Chat,
+    Terminal,
+}
+
 struct FocusDeckApp {
     rt: tokio::runtime::Runtime,
     orch: Arc<FocusOrchestrator>,
@@ -63,12 +70,17 @@ struct FocusDeckApp {
     dark_mode: bool,
     palette: Palette,
     tab: MainTab,
+    left_pane_mode: LeftPaneMode,
     sidebar_open: bool,
     split_diff_open: bool,
+    split_ratio: f32,
     inspector_open: bool,
     inspector_tab: InspectorTab,
     selected_diff_file: Option<String>,
     sidebar_search: String,
+    worktrees: Vec<LiveWorktree>,
+    show_cmd_palette: bool,
+    cmd_palette_query: String,
     toast: Arc<Mutex<Option<String>>>,
 
     // Onboarding
@@ -160,6 +172,13 @@ impl FocusDeckApp {
         let cwd = orch.workspace_dir();
         let diff_cache = get_workspace_diff(&cwd);
         let file_entries = list_workspace_entries(&cwd, "");
+        let worktrees = list_git_worktrees(&cwd);
+        let show_cmd_palette = std::env::var("FOCUSDECK_SNAPSHOT_PALETTE").ok().as_deref() == Some("1");
+        let left_pane_mode = if std::env::var("FOCUSDECK_SNAPSHOT_TERM").ok().as_deref() == Some("1") {
+            LeftPaneMode::Terminal
+        } else {
+            LeftPaneMode::Chat
+        };
 
         let presets = provider_presets();
         let first = &presets[0];
@@ -172,12 +191,17 @@ impl FocusDeckApp {
             dark_mode,
             palette,
             tab: initial_tab,
+            left_pane_mode,
             sidebar_open: true,
             split_diff_open: true,
+            split_ratio: 0.51,
             inspector_open: true,
             inspector_tab: InspectorTab::Changes,
             selected_diff_file: None,
             sidebar_search: String::new(),
+            worktrees,
+            show_cmd_palette,
+            cmd_palette_query: String::new(),
             toast: Arc::new(Mutex::new(None)),
             onboarding_dismissed: false,
             ob_preset_idx: 0,
@@ -240,6 +264,7 @@ impl FocusDeckApp {
         let cwd = self.orch.workspace_dir();
         self.diff_cache = get_workspace_diff(&cwd);
         self.file_entries = list_workspace_entries(&cwd, &self.rel_dir);
+        self.worktrees = list_git_worktrees(&cwd);
     }
 
     fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {
@@ -275,6 +300,13 @@ impl eframe::App for FocusDeckApp {
 
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.show_dispatch_modal = !self.show_dispatch_modal;
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
+            self.show_cmd_palette = !self.show_cmd_palette;
+            self.cmd_palette_query.clear();
+        }
+        if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_cmd_palette = false;
         }
         if is_busy || active_workers > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -583,7 +615,11 @@ impl eframe::App for FocusDeckApp {
                                 .file_name()
                                 .map(|s| s.to_string_lossy().to_string())
                                 .unwrap_or_else(|| "workspace".into());
-                            let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+                            let branch = if self.diff_cache.1.is_empty() {
+                                "main".to_string()
+                            } else {
+                                self.diff_cache.1.clone()
+                            };
 
                             ui.horizontal(|ui| {
                                 Frame::NONE
@@ -598,38 +634,136 @@ impl eframe::App for FocusDeckApp {
                             });
                             ui.add_space(5.0);
 
-                            // Active Worktree Card (Orca `eu-promo-vat` card style)
+                            // Active Worktree + Live Worktree List (Orca Multi-Worktree & Multi-Project Switcher!)
                             let total_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
                             let total_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
-                            Frame::NONE
-                                .fill(p.card_selected)
-                                .corner_radius(CornerRadius::same(8))
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .inner_margin(Margin::symmetric(10, 8))
-                                .show(ui, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                            ui.painter().circle_filled(r.center(), 3.5, p.success);
-                                            ui.label(RichText::new(branch).color(p.fg).strong().size(12.2));
-                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                if total_add > 0 || total_del > 0 {
-                                                    ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.5));
-                                                    ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(10.5));
-                                                } else {
-                                                    ui.label(RichText::new("clean").color(p.fg_subtle).size(10.5));
+                            let cur_ws_str = ws.to_string_lossy().to_string();
+
+                            if self.worktrees.is_empty() {
+                                Frame::NONE
+                                    .fill(p.card_selected)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                                ui.painter().circle_filled(r.center(), 3.5, p.success);
+                                                ui.label(RichText::new(branch).color(p.fg).strong().size(12.2));
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    if total_add > 0 || total_del > 0 {
+                                                        ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.5));
+                                                        ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(10.5));
+                                                    } else {
+                                                        ui.label(RichText::new("clean").color(p.fg_subtle).size(10.5));
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(3.0);
+                                            ui.label(
+                                                RichText::new(format!("{} files · Pure Rust Engine", self.diff_cache.2.len()))
+                                                    .color(p.fg_subtle)
+                                                    .size(10.8),
+                                            );
+                                        });
+                                    });
+                            } else {
+                                let wts = self.worktrees.clone();
+                                for wt in wts {
+                                    let is_active_wt = wt.path.eq_ignore_ascii_case(&cur_ws_str)
+                                        || (wt.is_primary && wt.branch == branch);
+                                    let fill = if is_active_wt { p.card_selected } else { Color32::TRANSPARENT };
+                                    let stroke = if is_active_wt {
+                                        Stroke::new(1.0_f32, p.border)
+                                    } else {
+                                        Stroke::NONE
+                                    };
+                                    Frame::NONE
+                                        .fill(fill)
+                                        .corner_radius(CornerRadius::same(8))
+                                        .stroke(stroke)
+                                        .inner_margin(Margin::symmetric(9, 7))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                                    let dot_c = if is_active_wt { p.success } else { p.warning };
+                                                    ui.painter().circle_filled(r.center(), 3.4, dot_c);
+                                                    let lbl = truncate_chars(&wt.branch, 16);
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(lbl)
+                                                                    .color(if is_active_wt { p.fg } else { p.fg_muted })
+                                                                    .strong()
+                                                                    .size(12.0),
+                                                            )
+                                                            .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text(&wt.path)
+                                                        .clicked()
+                                                    {
+                                                        let _ = self.orch.set_workspace_dir(std::path::Path::new(&wt.path));
+                                                        self.rel_dir.clear();
+                                                        self.selected_diff_file = None;
+                                                        self.refresh_workspace_views();
+                                                        self.set_toast(format!("已切换 Worktree: {}", wt.branch));
+                                                    }
+                                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                        if !wt.is_primary && btn_ghost(ui, &p, "×").on_hover_text("清理隔离 Worktree").clicked() {
+                                                            match remove_git_worktree(&ws, &wt.path) {
+                                                                Ok(m) => {
+                                                                    self.set_toast(m);
+                                                                    self.refresh_workspace_views();
+                                                                }
+                                                                Err(e) => self.set_toast(e),
+                                                            }
+                                                        } else if is_active_wt && (total_add > 0 || total_del > 0) {
+                                                            ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.2));
+                                                            ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(10.2));
+                                                        }
+                                                    });
+                                                });
+                                                if is_active_wt {
+                                                    ui.add_space(2.0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} · {} files",
+                                                            if wt.is_primary { "primary" } else { "isolated fork" },
+                                                            self.diff_cache.2.len()
+                                                        ))
+                                                        .color(p.fg_subtle)
+                                                        .size(10.5),
+                                                    );
                                                 }
                                             });
                                         });
-                                        ui.add_space(3.0);
-                                        ui.label(
-                                            RichText::new(format!("{} files · Pure Rust Engine", self.diff_cache.2.len()))
-                                                .color(p.fg_subtle)
-                                                .size(10.8),
-                                        );
-                                    });
-                                });
+                                    ui.add_space(3.0);
+                                }
+                            }
+
+                            // Recent projects quick switcher (if >1 project visited)
+                            let recent_ws = self.orch.recent_workspaces();
+                            if recent_ws.len() > 1 {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("RECENT").color(p.fg_subtle).size(9.8));
+                                for rpath in recent_ws.into_iter().skip(1).take(3) {
+                                    let bname = std::path::Path::new(&rpath)
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| rpath.clone());
+                                    if orca_sub_row(ui, &p, NavIcon::Folder, &bname, "", false) {
+                                        let _ = self.orch.set_workspace_dir(std::path::Path::new(&rpath));
+                                        self.rel_dir.clear();
+                                        self.selected_diff_file = None;
+                                        self.refresh_workspace_views();
+                                        self.set_toast(format!("已切换项目: {}", bname));
+                                    }
+                                }
+                            }
                         });
 
                     // Bottom Orca Used/ROI + F4 FS-Direct Status Strip
@@ -750,6 +884,10 @@ impl eframe::App for FocusDeckApp {
             self.render_dispatch_modal(ctx, &p);
         }
 
+        if self.show_cmd_palette {
+            self.render_command_palette(ctx, &p);
+        }
+
         if let Some(md) = self.digest_modal.clone() {
             egui::Window::new("零 Token 工作日报")
                 .collapsible(false)
@@ -797,13 +935,14 @@ impl FocusDeckApp {
             return;
         }
 
-        let left_w = (total_w * 0.51).floor();
-        let right_w = (total_w - left_w - 1.0).max(260.0);
+        let seam_w = 5.0;
+        let left_w = ((total_w - seam_w) * self.split_ratio.clamp(0.28, 0.76)).floor().max(280.0);
+        let right_w = (total_w - left_w - seam_w).max(240.0);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
 
-            // LEFT PANE: Chat
+            // LEFT PANE: Chat <-> Raw Terminal Dual-Mode
             ui.allocate_ui_with_layout(
                 Vec2::new(left_w, total_h),
                 egui::Layout::top_down(Align::Min),
@@ -814,11 +953,23 @@ impl FocusDeckApp {
                 },
             );
 
-            // Crisp 1px Vertical Split Seam (Orca pane divider)
-            let (seam_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, total_h), Sense::hover());
+            // Draggable 5px Hit-Area Vertical Split Seam (renders crisp 1px hairline + ResizeHorizontal cursor!)
+            let (seam_rect, seam_resp) = ui.allocate_exact_size(Vec2::new(seam_w, total_h), Sense::drag());
+            if seam_resp.hovered() || seam_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if seam_resp.dragged() && total_w > 400.0 {
+                let dx = seam_resp.drag_delta().x;
+                self.split_ratio = (self.split_ratio + dx / total_w).clamp(0.28, 0.76);
+            }
+            let seam_col = if seam_resp.hovered() || seam_resp.dragged() {
+                p.fg_subtle
+            } else {
+                p.divider
+            };
             ui.painter().line_segment(
                 [egui::pos2(seam_rect.center().x, seam_rect.top()), egui::pos2(seam_rect.center().x, seam_rect.bottom())],
-                Stroke::new(1.0_f32, p.divider),
+                Stroke::new(if seam_resp.dragged() { 2.0_f32 } else { 1.0_f32 }, seam_col),
             );
 
             // RIGHT PANE: All Changes Diff Viewer
@@ -846,7 +997,7 @@ impl FocusDeckApp {
         pane_w: f32,
         pane_h: f32,
     ) {
-        // 36px Orca Pane Tab Strip
+        // 36px Orca Pane Tab Strip (`常驻管家主线` | `>_ 终端` | `拍板台`)
         Frame::NONE
             .fill(p.tab_strip)
             .corner_radius(CornerRadius { nw: 10, ne: if self.split_diff_open { 0 } else { 10 }, sw: 0, se: 0 })
@@ -858,7 +1009,18 @@ impl FocusDeckApp {
                         if !self.sidebar_open && btn_ghost(ui, p, "›").on_hover_text("展开侧栏").clicked() {
                             self.sidebar_open = true;
                         }
-                        orca_pane_tab(ui, p, "常驻管家主线", Some(if is_busy { p.warning } else { p.success }), true);
+                        if orca_pane_tab(
+                            ui,
+                            p,
+                            "常驻管家",
+                            Some(if is_busy { p.warning } else { p.success }),
+                            self.left_pane_mode == LeftPaneMode::Chat,
+                        ) {
+                            self.left_pane_mode = LeftPaneMode::Chat;
+                        }
+                        if orca_pane_tab(ui, p, ">_ 终端", None, self.left_pane_mode == LeftPaneMode::Terminal) {
+                            self.left_pane_mode = LeftPaneMode::Terminal;
+                        }
                         let l2_tab = if l2_count > 0 { format!("待拍板 ({})", l2_count) } else { "拍板台".into() };
                         if orca_pane_tab(ui, p, &l2_tab, if l2_count > 0 { Some(p.orange) } else { None }, false) {
                             self.tab = MainTab::Cockpit;
@@ -873,6 +1035,10 @@ impl FocusDeckApp {
                             if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
                                 self.inspector_open = true;
                             }
+                            if btn_ghost(ui, p, "⌘P").on_hover_text("打开全局命令面板 (Ctrl+P)").clicked() {
+                                self.show_cmd_palette = true;
+                                self.cmd_palette_query.clear();
+                            }
                             if btn_ghost(ui, p, "日报").on_hover_text("生成零 Token 工作日报").clicked() {
                                 self.digest_modal = Some(self.orch.generate_zero_token_digest());
                             }
@@ -885,6 +1051,89 @@ impl FocusDeckApp {
                 });
             });
         hairline_divider(ui, p);
+
+        // Orca Feature #2: Raw Terminal Mode inside the exact same Left Pane!
+        if self.left_pane_mode == LeftPaneMode::Terminal {
+            let term_scroll_h = (pane_h - 152.0).max(160.0);
+            Frame::NONE
+                .inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 12 })
+                .show(ui, |ui| {
+                    ui.set_width((pane_w - 32.0).max(180.0));
+                    let cur_spec = self.orch.default_compute_spec();
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(ui, p, cur_spec.profile.label(), Tone::Brand);
+                        for quick in ["git status", "cargo check", "cargo test"] {
+                            if btn_secondary(ui, p, quick).clicked() {
+                                let _ = self.orch.run_terminal(quick);
+                                self.refresh_workspace_views();
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("orca_center_term")
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(term_scroll_h)
+                        .max_height(term_scroll_h)
+                        .show(ui, |ui| {
+                            let hist = self.orch.terminal_history.lock().map(|h| h.clone()).unwrap_or_default();
+                            if hist.is_empty() {
+                                ui.label(
+                                    RichText::new("Orca 原生终端已就绪：共享当前工作区与显式算力档位，输入命令回车执行。")
+                                        .color(p.fg_subtle)
+                                        .size(12.2),
+                                );
+                            }
+                            for (cmd, output, code) in hist {
+                                Frame::NONE
+                                    .fill(p.card)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(format!("$ {}", cmd)).monospace().color(p.fg).strong().size(11.8));
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    pill_badge(
+                                                        ui,
+                                                        p,
+                                                        &format!("exit {}", code),
+                                                        if code == 0 { Tone::Success } else { Tone::Danger },
+                                                    );
+                                                });
+                                            });
+                                            if !output.is_empty() {
+                                                ui.add_space(4.0);
+                                                ui.label(RichText::new(&output).monospace().color(p.fg_muted).size(11.0));
+                                            }
+                                        });
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let te = studio_text_input(
+                            ui,
+                            p,
+                            &mut self.term_cmd,
+                            "输入命令回车执行 (按显式算力档位附着)...",
+                            false,
+                            (ui.available_width() - 74.0).max(160.0),
+                        );
+                        let run_now = (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || btn_primary(ui, p, "运行").clicked();
+                        if run_now && !self.term_cmd.trim().is_empty() {
+                            let cmd = std::mem::take(&mut self.term_cmd);
+                            let _ = self.orch.run_terminal(&cmd);
+                            self.refresh_workspace_views();
+                        }
+                    });
+                });
+            return;
+        }
 
         // Inner padded chat stream + bottom-docked Orca Composer (crisp bottom breathing margin)
         let composer_h = 126.0;
@@ -1350,12 +1599,17 @@ impl FocusDeckApp {
                                     } else {
                                         dl.text.as_str()
                                     };
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(code_str).monospace().color(txt_col).size(11.2),
+                                    if dl.kind == '@' {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(code_str).monospace().color(txt_col).size(11.2),
+                                            )
+                                            .sense(Sense::click()),
                                         )
-                                        .sense(Sense::click()),
-                                    )
+                                    } else {
+                                        let job = syntax_highlight_code_job(p, code_str, txt_col);
+                                        ui.add(egui::Label::new(job).sense(Sense::click()))
+                                    }
                                 })
                                 .inner
                             })
@@ -2502,6 +2756,144 @@ impl FocusDeckApp {
                         }
                     });
                 });
+            });
+    }
+
+    /// Orca / Linear / Zed Style Floating Keyboard Command Palette (`Ctrl+P`).
+    fn render_command_palette(&mut self, ctx: &egui::Context, p: &Palette) {
+        egui::Window::new("FocusDeck Quick Command Palette")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .min_width(480.0)
+            .max_width(480.0)
+            .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 76.0))
+            .frame(
+                Frame::NONE
+                    .fill(p.card)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .inner_margin(Margin::same(12)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    studio_text_input(
+                        ui,
+                        p,
+                        &mut self.cmd_palette_query,
+                        "输入命令或关键词筛选... (Esc 关闭)",
+                        false,
+                        (ui.available_width() - 48.0).max(200.0),
+                    );
+                    if btn_ghost(ui, p, "Esc").clicked() {
+                        self.show_cmd_palette = false;
+                    }
+                });
+                ui.add_space(8.0);
+                hairline_divider(ui, p);
+                ui.add_space(6.0);
+
+                let q = self.cmd_palette_query.trim().to_lowercase();
+                let commands: Vec<(&str, &str, &str)> = vec![
+                    ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K"),
+                    ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Orca"),
+                    ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Split"),
+                    ("fork_latest", "F1 原子分叉当前 Turn + 隔离 Worktree", "Turn+FS"),
+                    ("flat_gc", "F5 执行隐式检查点扁平 GC 瘦身", "GlideFS"),
+                    ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "0.6E"),
+                    ("l5_evolve", "运行 L5 护栏自进化分析", "Goldmine"),
+                    ("digest", "生成零 Token 工作日报", "0-Token"),
+                    ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "Mode"),
+                    ("toggle_theme", "切换明暗主题：Orca Carbon ↔ Paper", "Theme"),
+                    ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "L2"),
+                    ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Telemetry"),
+                ];
+
+                let mut triggered: Option<&str> = None;
+                for (id, label, tag) in commands {
+                    if !q.is_empty() && !label.to_lowercase().contains(&q) && !tag.to_lowercase().contains(&q) && !id.contains(&q) {
+                        continue;
+                    }
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let pnt = ui.painter();
+                        if resp.hovered() {
+                            pnt.rect_filled(rect, CornerRadius::same(7), p.card_selected);
+                        }
+                        pnt.text(
+                            egui::pos2(rect.left() + 10.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(12.4),
+                            p.fg,
+                        );
+                        pnt.text(
+                            egui::pos2(rect.right() - 10.0, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            tag,
+                            egui::FontId::monospace(10.2),
+                            p.fg_subtle,
+                        );
+                    }
+                    if resp.clicked() {
+                        triggered = Some(id);
+                    }
+                }
+
+                if let Some(cmd) = triggered {
+                    self.show_cmd_palette = false;
+                    match cmd {
+                        "dispatch" => self.show_dispatch_modal = true,
+                        "toggle_term" => {
+                            self.tab = MainTab::Chat;
+                            self.left_pane_mode = if self.left_pane_mode == LeftPaneMode::Chat {
+                                LeftPaneMode::Terminal
+                            } else {
+                                LeftPaneMode::Chat
+                            };
+                        }
+                        "toggle_diff" => {
+                            self.tab = MainTab::Chat;
+                            self.split_diff_open = !self.split_diff_open;
+                        }
+                        "fork_latest" => {
+                            let turn = self.orch.store.next_turn(COORDINATOR_SESSION_ID).saturating_sub(1).max(1);
+                            match self.orch.atomic_fork_at_turn(turn) {
+                                Ok(r) => {
+                                    self.set_toast(r.summary);
+                                    self.refresh_workspace_views();
+                                }
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                        "flat_gc" => {
+                            let r = self.orch.run_checkpoint_flat_gc(12, true);
+                            self.set_toast(r.summary);
+                        }
+                        "soft_compact" => {
+                            let n = self.orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
+                            self.set_toast(format!("0.6E 软压完成：折叠 {} 条早期消息", n));
+                        }
+                        "l5_evolve" => match self.orch.trigger_l5_evolution() {
+                            Some(prop) => self.set_toast(format!("已生成 L5 提案「{}」", prop.title)),
+                            None => self.set_toast("当前护栏处于健康状态"),
+                        },
+                        "digest" => self.digest_modal = Some(self.orch.generate_zero_token_digest()),
+                        "toggle_mode" => {
+                            let next = if self.orch.mode() == InteractionMode::Steward {
+                                InteractionMode::Direct
+                            } else {
+                                InteractionMode::Steward
+                            };
+                            let _ = self.orch.set_mode(next);
+                            self.set_toast(format!("已切换模式：{:?}", next));
+                        }
+                        "toggle_theme" => self.toggle_theme(ctx),
+                        "open_cockpit" => self.tab = MainTab::Cockpit,
+                        "open_goldmines" => self.tab = MainTab::Goldmines,
+                        _ => {}
+                    }
+                }
             });
     }
 }

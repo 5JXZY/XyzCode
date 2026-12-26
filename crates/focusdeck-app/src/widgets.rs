@@ -912,3 +912,114 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     out.push('…');
     out
 }
+
+/// Lightweight 100% Pure-Rust syntax highlighter for Orca Diff Viewer (Rust / TS / JS / Python / TOML / JSON).
+pub fn syntax_highlight_code_job(p: &Palette, code: &str, fallback_color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::monospace(11.2);
+
+    let (kw_col, str_col, num_col, type_col, cmt_col) = if p.is_dark {
+        (
+            Color32::from_rgb(192, 132, 252), // violet keywords (Orca dark syntax)
+            Color32::from_rgb(251, 191, 118), // warm string literals
+            Color32::from_rgb(125, 211, 252), // sky numbers
+            Color32::from_rgb(147, 197, 253), // blue types
+            p.fg_subtle,
+        )
+    } else {
+        (
+            Color32::from_rgb(124, 58, 237),
+            Color32::from_rgb(180, 83, 9),
+            Color32::from_rgb(3, 105, 161),
+            Color32::from_rgb(29, 78, 216),
+            p.fg_subtle,
+        )
+    };
+
+    let push = |job: &mut egui::text::LayoutJob, s: &str, color: Color32| {
+        if !s.is_empty() {
+            job.append(
+                s,
+                0.0,
+                egui::TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Line comment: // or # (at start or after whitespace)
+        if (bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/')
+            || (bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()))
+        {
+            push(&mut job, &code[i..], cmt_col);
+            break;
+        }
+        // Quoted string
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            push(&mut job, &code[start..i], str_col);
+            continue;
+        }
+        // Numeric literal
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_') {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                i += 1;
+            }
+            push(&mut job, &code[start..i], num_col);
+            continue;
+        }
+        // Identifier / Keyword / PascalCase Type
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &code[start..i];
+            let col = if matches!(
+                word,
+                "pub" | "fn" | "let" | "mut" | "struct" | "enum" | "impl" | "trait" | "use" | "mod"
+                    | "match" | "if" | "else" | "for" | "while" | "loop" | "return" | "async"
+                    | "await" | "const" | "static" | "type" | "where" | "ref" | "self" | "Self"
+                    | "true" | "false" | "export" | "import" | "from" | "function" | "class"
+                    | "interface" | "def" | "None" | "Some" | "Ok" | "Err"
+            ) {
+                kw_col
+            } else if word.as_bytes()[0].is_ascii_uppercase() && word.len() > 1 {
+                type_col
+            } else {
+                fallback_color
+            };
+            push(&mut job, word, col);
+            continue;
+        }
+        // Single UTF-8 char punctuation/whitespace
+        let ch = code[i..].chars().next().unwrap();
+        let next = i + ch.len_utf8();
+        push(&mut job, &code[i..next], fallback_color);
+        i = next;
+    }
+
+    job
+}

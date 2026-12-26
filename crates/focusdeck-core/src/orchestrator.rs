@@ -117,7 +117,29 @@ impl FocusOrchestrator {
     }
 
     pub fn set_workspace_dir(&self, path: &Path) -> Result<()> {
-        self.store.set_meta("workspace_dir", &path.to_string_lossy())
+        let s = path.to_string_lossy().to_string();
+        self.store.set_meta("workspace_dir", &s)?;
+        let mut recent = self.recent_workspaces();
+        recent.retain(|p| !p.eq_ignore_ascii_case(&s));
+        recent.insert(0, s);
+        recent.truncate(8);
+        let _ = self
+            .store
+            .set_meta("recent_workspaces", &serde_json::to_string(&recent)?);
+        Ok(())
+    }
+
+    pub fn recent_workspaces(&self) -> Vec<String> {
+        let mut list: Vec<String> = self
+            .store
+            .get_meta("recent_workspaces")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let cur = self.workspace_dir().to_string_lossy().to_string();
+        if !list.iter().any(|p| p.eq_ignore_ascii_case(&cur)) {
+            list.insert(0, cur);
+        }
+        list
     }
 
     pub fn mode(&self) -> InteractionMode {

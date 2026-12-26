@@ -441,3 +441,66 @@ pub fn compact_hidden_checkpoints(
         },
     )
 }
+
+#[derive(Debug, Clone)]
+pub struct LiveWorktree {
+    pub path: String,
+    pub branch: String,
+    pub head: String,
+    pub is_primary: bool,
+}
+
+/// Discovers all live Git worktrees (primary + F1 forks + F2 resume-v1 + L2 parallel worker worktrees).
+pub fn list_git_worktrees(cwd: &Path) -> Vec<LiveWorktree> {
+    if !is_git_repo(cwd) {
+        return vec![];
+    }
+    let Ok(raw) = run_git(cwd, &["worktree", "list", "--porcelain"]) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    let mut cur_path = String::new();
+    let mut cur_head = String::new();
+    let mut cur_branch = String::new();
+
+    let flush = |out: &mut Vec<LiveWorktree>, path: &mut String, head: &mut String, branch: &mut String| {
+        if !path.is_empty() {
+            let is_primary = out.is_empty();
+            let b = if branch.is_empty() {
+                format!("detached@{}", &head[..7.min(head.len())])
+            } else {
+                branch.clone()
+            };
+            out.push(LiveWorktree {
+                path: path.clone(),
+                branch: b,
+                head: head.clone(),
+                is_primary,
+            });
+            path.clear();
+            head.clear();
+            branch.clear();
+        }
+    };
+
+    for line in raw.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            flush(&mut out, &mut cur_path, &mut cur_head, &mut cur_branch);
+        } else if let Some(p) = l.strip_prefix("worktree ") {
+            flush(&mut out, &mut cur_path, &mut cur_head, &mut cur_branch);
+            cur_path = p.trim().to_string();
+        } else if let Some(h) = l.strip_prefix("HEAD ") {
+            cur_head = h.trim().to_string();
+        } else if let Some(b) = l.strip_prefix("branch ") {
+            cur_branch = b.trim().strip_prefix("refs/heads/").unwrap_or(b.trim()).to_string();
+        }
+    }
+    flush(&mut out, &mut cur_path, &mut cur_head, &mut cur_branch);
+    out
+}
+
+pub fn remove_git_worktree(repo_cwd: &Path, wt_path: &str) -> Result<String, String> {
+    run_git(repo_cwd, &["worktree", "remove", "--force", wt_path])?;
+    Ok(format!("已清理隔离 Worktree: {}", wt_path))
+}
