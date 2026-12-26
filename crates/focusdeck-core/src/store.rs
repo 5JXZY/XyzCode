@@ -7,9 +7,9 @@
 //! - Durable `command_id` Idempotency Receipts (eliminates duplicate side effects!)
 
 use crate::types::{
-    ChatMessage, CustomWorkflow, DeadEndEntry, GitCheckpoint, GuardrailSettings, L5Proposal,
-    LedgerEntry, NotifyChannelConfig, OutboxItem, OutboxLevel, ProviderConfig, Task, TaskTrace,
-    VerbatimRecallHit,
+    ChatMessage, CustomWorkflow, DeadEndEntry, DecoupledTelemetry, GitCheckpoint,
+    GuardrailSettings, L5Proposal, LedgerEntry, NotifyChannelConfig, OutboxItem, OutboxLevel,
+    ProviderConfig, Task, TaskTrace, VerbatimRecallHit,
 };
 use anyhow::Result;
 use chrono::Utc;
@@ -133,6 +133,15 @@ impl FocusStore {
                 kind TEXT NOT NULL,
                 status TEXT NOT NULL,
                 result_json TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS compute_telemetry (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                profile TEXT NOT NULL,
+                attach_ms INTEGER NOT NULL DEFAULT 0,
+                handoff_ms INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
             ",
@@ -620,6 +629,113 @@ impl FocusStore {
         rows.into_iter()
             .filter_map(|s| serde_json::from_str(&s).ok())
             .collect()
+    }
+
+    pub fn toggle_checkpoint_pin(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let Some(raw) = conn
+            .query_row("SELECT json FROM git_checkpoints WHERE id = ?1", params![id], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        let mut ckpt: GitCheckpoint = serde_json::from_str(&raw)?;
+        ckpt.pinned = !ckpt.pinned;
+        conn.execute(
+            "UPDATE git_checkpoints SET json = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&ckpt)?, id],
+        )?;
+        Ok(ckpt.pinned)
+    }
+
+    pub fn delete_checkpoints_by_ids(&self, ids: &[String]) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut count = 0usize;
+        for id in ids {
+            count += conn.execute("DELETE FROM git_checkpoints WHERE id = ?1", params![id])?;
+        }
+        Ok(count)
+    }
+
+    /// F1: Atomically copies conversation history up to `up_to_turn` into a new forked session.
+    pub fn fork_conversation_as_of(
+        &self,
+        source_session: &str,
+        up_to_turn: u32,
+        new_session_id: &str,
+    ) -> Result<(usize, usize)> {
+        let msgs = self.list_messages(source_session, false, 500);
+        let mut copied = 0usize;
+        for mut m in msgs.into_iter().filter(|m| m.turn <= up_to_turn) {
+            m.id = format!("fork_{}_{}", &new_session_id[..new_session_id.len().min(10)], m.turn);
+            m.session_id = new_session_id.to_string();
+            let _ = self.append_message(&m);
+            copied += 1;
+        }
+        let ledger_count = self.list_ledger(true).len();
+        Ok((copied, ledger_count))
+    }
+
+    // ---- F4: Decoupled Compute Telemetry (FS-Direct ratio + Attach/Handoff latency) ----
+
+    pub fn record_telemetry(&self, kind: &str, profile: &str, attach_ms: u64, handoff_ms: u64) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "INSERT INTO compute_telemetry(kind, profile, attach_ms, handoff_ms, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![kind, profile, attach_ms as i64, handoff_ms as i64, Utc::now().to_rfc3339()],
+            );
+        }
+    }
+
+    pub fn compute_decoupled_telemetry(&self) -> DecoupledTelemetry {
+        let conn = self.conn.lock().unwrap();
+        let fs_direct_calls: u64 = conn
+            .query_row("SELECT COUNT(*) FROM compute_telemetry WHERE kind = 'fs_direct'", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as u64;
+        let compute_exec_calls: u64 = conn
+            .query_row("SELECT COUNT(*) FROM compute_telemetry WHERE kind = 'compute_exec'", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as u64;
+        let total = fs_direct_calls + compute_exec_calls;
+        let fs_direct_ratio_pct = if total == 0 {
+            100
+        } else {
+            ((fs_direct_calls * 100) / total) as u32
+        };
+        let avg_attach_ms: u64 = conn
+            .query_row(
+                "SELECT COALESCE(CAST(AVG(attach_ms) AS INTEGER), 0) FROM compute_telemetry WHERE kind = 'compute_exec'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as u64;
+        let avg_handoff_ms: u64 = conn
+            .query_row(
+                "SELECT COALESCE(CAST(AVG(handoff_ms) AS INTEGER), 0) FROM compute_telemetry WHERE kind = 'compute_exec'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as u64;
+        let (last_attach_ms, last_handoff_ms): (u64, u64) = conn
+            .query_row(
+                "SELECT attach_ms, handoff_ms FROM compute_telemetry WHERE kind = 'compute_exec' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get::<_, i64>(0).unwrap_or(0).max(0) as u64, r.get::<_, i64>(1).unwrap_or(0).max(0) as u64)),
+            )
+            .unwrap_or((0, 0));
+
+        DecoupledTelemetry {
+            fs_direct_calls,
+            compute_exec_calls,
+            fs_direct_ratio_pct,
+            avg_attach_ms,
+            avg_handoff_ms,
+            last_attach_ms,
+            last_handoff_ms,
+        }
     }
 
     // ---- 5-Minute Execution Traces & L5 Proposals ----

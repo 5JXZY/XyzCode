@@ -4,7 +4,7 @@
 //! - Parallel Git Worktree Isolation + Auto-Merge on Approve
 //! - Workspace File Tree + Line-Level Diff Reader (supports Orca-style Line Annotations!)
 
-use crate::types::{GitCheckpoint, WorktreeInfo};
+use crate::types::{CheckpointGcReport, GitCheckpoint, WorktreeInfo};
 use chrono::Utc;
 use std::collections::HashMap;
 use std::fs;
@@ -101,6 +101,7 @@ pub fn create_hidden_checkpoint(
             commit_hash,
             summary: summary.chars().take(140).collect(),
             changed_files,
+            pinned: false,
             created_at: Utc::now().to_rfc3339(),
         })
     })();
@@ -295,4 +296,148 @@ pub fn get_workspace_diff(cwd: &Path) -> (bool, String, Vec<FileDiff>) {
 pub fn revert_single_file(cwd: &Path, rel_path: &str) -> Result<String, String> {
     run_git(cwd, &["checkout", "--", rel_path])?;
     Ok(format!("已撤销 {} 的未提交改动", rel_path))
+}
+
+/// F2: Fast deterministic workspace tree fingerprint (HEAD + status + working diff) for W@v1 -> W@v2 drift detection.
+pub fn compute_workspace_tree_sha(cwd: &Path) -> Option<String> {
+    if !is_git_repo(cwd) {
+        return None;
+    }
+    let head = run_git(cwd, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
+    let status = run_git(cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
+    let diff = run_git(cwd, &["diff", "HEAD"]).unwrap_or_default();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    feed(&mut hash, head.trim().as_bytes());
+    feed(&mut hash, b"|");
+    feed(&mut hash, status.as_bytes());
+    feed(&mut hash, b"|");
+    feed(&mut hash, diff.as_bytes());
+    for line in status.lines().filter(|l| l.starts_with("?? ") && l.len() > 3).take(20) {
+        let rel = line[3..].trim().trim_matches('"');
+        if let Ok(bytes) = fs::read(cwd.join(rel)) {
+            feed(&mut hash, rel.as_bytes());
+            feed(&mut hash, &bytes[..bytes.len().min(32_768)]);
+        }
+    }
+    Some(format!("{:016x}", hash))
+}
+
+/// F2: Computes exact files changed and compact diff summary between a checkpoint commit (W@v1) and current workspace (W@v2).
+pub fn compute_drift_diff_summary(cwd: &Path, from_commit: &str) -> (Vec<String>, String) {
+    if !is_git_repo(cwd) {
+        return (vec![], String::new());
+    }
+    let mut files: Vec<String> = run_git(cwd, &["diff", "--name-only", from_commit])
+        .unwrap_or_default()
+        .lines()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Ok(st) = run_git(cwd, &["status", "--porcelain=v1"]) {
+        for l in st.lines().filter(|l| l.starts_with("?? ") && l.len() > 3) {
+            let p = l[3..].trim().trim_matches('"').to_string();
+            if !files.contains(&p) {
+                files.push(p);
+            }
+        }
+    }
+    let stat = run_git(cwd, &["diff", "--stat", from_commit]).unwrap_or_default();
+    let patch = run_git(cwd, &["diff", "-U2", from_commit]).unwrap_or_default();
+    let snippet: String = patch.chars().take(1200).collect();
+    let summary = if stat.trim().is_empty() && !files.is_empty() {
+        format!("新增未跟踪文件: {}", files.join(", "))
+    } else {
+        format!("{}\n{}", stat.trim(), snippet)
+    };
+    (files, summary.trim().to_string())
+}
+
+/// F1 & F2: Materializes an isolated Git Worktree checked out at a specific Hidden Checkpoint commit (W@v1 / W@Turn#N).
+pub fn fork_worktree_from_commit(
+    repo_cwd: &Path,
+    commit_hash: &str,
+    label: &str,
+) -> Result<WorktreeInfo, String> {
+    if !is_git_repo(repo_cwd) {
+        return Err("当前工作区不是 Git 仓库，无法创建隔离 Worktree 分支".into());
+    }
+    let base_dir = repo_cwd.join(".focusdeck-worktrees");
+    let _ = fs::create_dir_all(&base_dir);
+    let safe: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .take(20)
+        .collect();
+    let tag = format!("{}-{}", safe, &Uuid::new_v4().to_string()[..6]);
+    let wt_path = base_dir.join(&tag);
+    let branch = format!("focusdeck/fork-{}", tag);
+    let wt_str = wt_path.to_string_lossy().to_string();
+    run_git(repo_cwd, &["worktree", "add", "-b", &branch, &wt_str, commit_hash])?;
+    Ok(WorktreeInfo {
+        repo_cwd: repo_cwd.to_string_lossy().to_string(),
+        worktree_path: wt_str,
+        branch,
+        merged: false,
+    })
+}
+
+/// F5 (GlideFS-inspired): Flat Checkpoint GC — preserves pinned milestones + newest `keep_latest`, deletes stale hidden refs.
+pub fn compact_hidden_checkpoints(
+    cwd: &Path,
+    checkpoints: &[GitCheckpoint],
+    keep_latest: usize,
+    run_git_gc: bool,
+) -> (Vec<String>, CheckpointGcReport) {
+    let total_before = checkpoints.len();
+    let mut kept_non_pinned = 0usize;
+    let mut pinned_kept = 0usize;
+    let mut pruned_ids = Vec::new();
+
+    for cp in checkpoints {
+        if cp.pinned {
+            pinned_kept += 1;
+            continue;
+        }
+        if kept_non_pinned < keep_latest {
+            kept_non_pinned += 1;
+        } else {
+            if is_git_repo(cwd) && !cp.ref_name.is_empty() {
+                let _ = run_git(cwd, &["update-ref", "-d", &cp.ref_name]);
+            }
+            pruned_ids.push(cp.id.clone());
+        }
+    }
+
+    let mut git_gc_ran = false;
+    if run_git_gc && !pruned_ids.is_empty() && is_git_repo(cwd) {
+        git_gc_ran = run_git(cwd, &["gc", "--auto"]).is_ok();
+    }
+
+    let kept = pinned_kept + kept_non_pinned;
+    let pruned_refs = pruned_ids.len();
+    let summary = format!(
+        "扁平快照 GC 完成：原有 {} 个，保留 {} 个（含 {} 枚钉选里程碑），清理 {} 个过期隐式引用{}",
+        total_before,
+        kept,
+        pinned_kept,
+        pruned_refs,
+        if git_gc_ran { "，已触发 git gc --auto" } else { "" }
+    );
+    (
+        pruned_ids,
+        CheckpointGcReport {
+            total_before,
+            kept,
+            pinned_kept,
+            pruned_refs,
+            git_gc_ran,
+            summary,
+        },
+    )
 }

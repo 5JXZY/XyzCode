@@ -30,8 +30,8 @@ use focusdeck_core::notify::{all_channel_specs, send_channel_message, send_deskt
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::professions::{all_professions, get_profession};
 use focusdeck_core::types::{
-    provider_presets, InteractionMode, ProviderKind, Task, TaskStatus, VerbatimRecallHit,
-    COORDINATOR_SESSION_ID,
+    provider_presets, ComputeProfile, ComputeSpec, ContinueMode, InteractionMode, ProviderKind,
+    Task, TaskStatus, VerbatimRecallHit, COORDINATOR_SESSION_ID,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -88,6 +88,8 @@ struct FocusDeckApp {
     d_files: String,
     d_checks: String,
     d_flagship: bool,
+    d_compute_profile: ComputeProfile,
+    d_remote_target: String,
 
     // Digest modal
     digest_modal: Option<String>,
@@ -189,6 +191,8 @@ impl FocusDeckApp {
             d_files: String::new(),
             d_checks: String::new(),
             d_flagship: false,
+            d_compute_profile: ComputeProfile::IsolatedWorktree,
+            d_remote_target: String::new(),
             digest_modal: None,
             diff_cache,
             rel_dir: String::new(),
@@ -628,13 +632,18 @@ impl eframe::App for FocusDeckApp {
                                 });
                         });
 
-                    // Bottom Orca Used/ROI Status Strip
+                    // Bottom Orca Used/ROI + F4 FS-Direct Status Strip
+                    let tel = self.orch.get_decoupled_telemetry();
                     ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("ROI").color(p.fg_subtle).size(10.8));
-                            ui.label(RichText::new(format!("{}%", roi.first_pass_rate_pct)).color(p.success_fg).strong().size(10.8));
-                            ui.label(RichText::new(format!("· {}字", roi.aci_chars_saved)).color(p.fg_muted).size(10.8));
-                            ui.label(RichText::new(format!("· {}τ", roi.avg_tau_per_accepted)).color(p.fg_muted).size(10.8));
+                            ui.label(RichText::new("ROI").color(p.fg_subtle).size(10.6));
+                            ui.label(RichText::new(format!("{}%", roi.first_pass_rate_pct)).color(p.success_fg).strong().size(10.6));
+                            ui.label(RichText::new(format!("· FS {}%", tel.fs_direct_ratio_pct)).color(p.accent_fg).size(10.6))
+                                .on_hover_text(format!(
+                                    "FS-Direct 零进程占比 {}% | Attach {}ms | Handoff {}ms",
+                                    tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms
+                                ));
+                            ui.label(RichText::new(format!("· {}ms", tel.avg_attach_ms)).color(p.fg_muted).size(10.6));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, &p, "↻").on_hover_text("刷新工作区 Diff 与状态").clicked() {
                                     self.refresh_workspace_views();
@@ -986,10 +995,22 @@ impl FocusDeckApp {
                                 }
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    ui.spacing_mut().item_spacing.x = 8.0;
                                     if btn_ghost(ui, p, "复制").clicked() {
                                         ctx.copy_text(m.content.clone());
                                         self.set_toast("已复制到剪贴板");
+                                    }
+                                    if btn_ghost(ui, p, "分叉 Turn+FS")
+                                        .on_hover_text("F1 原子状态分叉：同步分叉此轮对话、70/30 账本与 W@Turn 文件视图")
+                                        .clicked()
+                                    {
+                                        match self.orch.atomic_fork_at_turn(m.turn) {
+                                            Ok(res) => {
+                                                self.set_toast(res.summary);
+                                                self.refresh_workspace_views();
+                                            }
+                                            Err(e) => self.set_toast(format!("原子分叉失败: {}", e)),
+                                        }
                                     }
                                     ui.label(
                                         RichText::new(format!(
@@ -1100,6 +1121,28 @@ impl FocusDeckApp {
                                     } else {
                                         "已切换：常驻管家 K≥3（并发拆单隔离）"
                                     });
+                                }
+
+                                // F3: Explicit ComputeProfile cycle toggle (never guessed!)
+                                let cur_spec = self.orch.default_compute_spec();
+                                if ui.add(
+                                    egui::Button::new(RichText::new(format!("{} ▾", cur_spec.profile.short_tag())).color(p.fg_muted).size(11.2))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                ).on_hover_text(format!("显式算力附着档位（当前：{}），点击轮换 L0/L1/L2/L3", cur_spec.profile.label())).clicked() {
+                                    let next_prof = match cur_spec.profile {
+                                        ComputeProfile::FsDirect => ComputeProfile::LocalShell,
+                                        ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
+                                        ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
+                                        ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
+                                    };
+                                    let next_spec = ComputeSpec {
+                                        profile: next_prof,
+                                        remote_target: cur_spec.remote_target,
+                                        gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
+                                    };
+                                    let _ = self.orch.set_default_compute_spec(&next_spec);
+                                    self.set_toast(format!("显式算力档位已切换为：{}", next_prof.label()));
                                 }
 
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1552,10 +1595,29 @@ impl FocusDeckApp {
                     ui.add_space(10.0);
                     hairline_divider(ui, p);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("HIDDEN CHECKPOINTS").color(p.fg_subtle).strong().size(10.5));
-                    for cp in self.orch.store.list_checkpoints(None).into_iter().take(12) {
+                    let ckpts = self.orch.store.list_checkpoints(None);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("CHECKPOINTS ({})", ckpts.len())).color(p.fg_subtle).strong().size(10.4));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "扁平 GC")
+                                .on_hover_text("F5 GlideFS 扁平快照瘦身：保留钉选里程碑 + 最新 10 份并清理死块")
+                                .clicked()
+                            {
+                                let rpt = self.orch.run_checkpoint_flat_gc(10, true);
+                                self.set_toast(rpt.summary);
+                            }
+                        });
+                    });
+                    for cp in ckpts.into_iter().take(12) {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&cp.summary).color(p.fg_muted).size(11.2));
+                            let pin_lbl = if cp.pinned { "★" } else { "☆" };
+                            if btn_ghost(ui, p, pin_lbl).on_hover_text("钉选里程碑（防扁平 GC 清理）").clicked() {
+                                if let Ok(now_pinned) = self.orch.toggle_checkpoint_pin(&cp.id) {
+                                    self.set_toast(if now_pinned { "已钉选此快照里程碑" } else { "已取消快照钉选" });
+                                }
+                            }
+                            ui.label(RichText::new(truncate_chars(&cp.summary, 18)).color(p.fg_muted).size(11.0))
+                                .on_hover_text(&cp.summary);
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "回滚").clicked() {
                                     match self.orch.rollback_checkpoint(&cp.id) {
@@ -1806,6 +1868,50 @@ impl FocusDeckApp {
                     }
                     ui.add_space(8.0);
                     rich_markdown_block(ui, p, &item.summary);
+
+                    // F2 (FIG. 03): Live Workspace Drift Guard (W@v1 -> W@v2) & Dual Continuation Semantics
+                    let drift_opt = self.orch.check_outbox_drift(&item.id);
+                    if let Some(ref dr) = drift_opt {
+                        if dr.drifted {
+                            ui.add_space(8.0);
+                            tinted_card(ui, p, Tone::Orange, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    pill_badge(ui, p, "文件漂移 W@v1 -> W@v2", Tone::Orange);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "暂停期间主干已变更 {} 个文件（{}），请选择诚实续跑语义：",
+                                            dr.changed_files.len(),
+                                            dr.changed_files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                                        ))
+                                        .color(p.fg)
+                                        .size(11.8),
+                                    );
+                                });
+                                ui.add_space(6.0);
+                                let note_c = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
+                                ui.horizontal_wrapped(|ui| {
+                                    if btn_secondary(ui, p, "隔离分支续跑 (W@v1)")
+                                        .on_hover_text("保留旧进程世界观，在 W@v1 隔离 Worktree 跑完再合并，绝不覆盖主干 W@v2 新改动")
+                                        .clicked()
+                                    {
+                                        if let Ok(m) = self.orch.continue_outbox_with_semantics(&item.id, ContinueMode::ResumeIsolatedV1, &note_c) {
+                                            self.set_toast(m);
+                                            self.refresh_workspace_views();
+                                        }
+                                    }
+                                    if btn_primary(ui, p, "重接最新主干 (W@v2)")
+                                        .on_hover_text("基于最新主干 W@v2 启动干净续跑，并自动注入 v1->v2 外部变更摘要")
+                                        .clicked()
+                                    {
+                                        if let Ok(m) = self.orch.continue_outbox_with_semantics(&item.id, ContinueMode::AttachLatestV2, &note_c) {
+                                            self.set_toast(m);
+                                            self.refresh_workspace_views();
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    }
                     ui.add_space(10.0);
 
                     let mut note = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
@@ -1912,6 +2018,55 @@ impl FocusDeckApp {
                     ui.label(RichText::new("隔离流水线 · 打破致命三角").color(p.fg).strong().size(13.0));
                     ui.add_space(4.0);
                     ui.label(RichText::new("• Triage 只读隔离外部输入\n• 持久 commandId 幂等 (#14)\n• Worktree 物理防踩踏 (#16)").color(p.fg_muted).size(11.8));
+                });
+            });
+            ui.add_space(12.0);
+            // F4: Decoupled Storage/Compute North-Star Telemetry (Max Xu @maxxu33)
+            let tel = self.orch.get_decoupled_telemetry();
+            let cur_spec = self.orch.default_compute_spec();
+            surface_card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("存算分离北极星遥测 (Durable FS × On-Demand OS)").color(p.fg).strong().size(14.0));
+                    pill_badge(ui, p, cur_spec.profile.label(), Tone::Brand);
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_secondary(ui, p, "执行隐式快照扁平 GC").clicked() {
+                            let rpt = self.orch.run_checkpoint_flat_gc(12, true);
+                            self.set_toast(rpt.summary);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.columns(3, |tcols| {
+                    kpi_tile(
+                        &mut tcols[0],
+                        p,
+                        "FS-Direct 省算率",
+                        &format!("{} 直连 / {} 计算", tel.fs_direct_calls, tel.compute_exec_calls),
+                        &format!("{}%", tel.fs_direct_ratio_pct),
+                        "文件读写零 Shell / 零 VM 唤醒",
+                        tel.fs_direct_ratio_pct as f32 / 100.0,
+                        Tone::Success,
+                    );
+                    kpi_tile(
+                        &mut tcols[1],
+                        p,
+                        "附着延迟 (Attach)",
+                        &format!("最近 {} ms", tel.last_attach_ms),
+                        &format!("{} ms", tel.avg_attach_ms),
+                        "exec 触发到算力就绪耗时",
+                        if tel.avg_attach_ms > 0 { (1.0 - (tel.avg_attach_ms as f32 / 2000.0)).clamp(0.1, 1.0) } else { 0.95 },
+                        Tone::Brand,
+                    );
+                    kpi_tile(
+                        &mut tcols[2],
+                        p,
+                        "交接延迟 (Handoff)",
+                        &format!("最近 {} ms", tel.last_handoff_ms),
+                        &format!("{} ms", tel.avg_handoff_ms),
+                        "执行完毕到释放算力落盘耗时",
+                        if tel.avg_handoff_ms > 0 { (1.0 - (tel.avg_handoff_ms as f32 / 1000.0)).clamp(0.1, 1.0) } else { 0.95 },
+                        Tone::Purple,
+                    );
                 });
             });
             ui.add_space(12.0);
@@ -2296,6 +2451,27 @@ impl FocusDeckApp {
                 studio_text_input(ui, p, &mut self.d_files, "允许修改文件（逗号分隔）", false, f32::INFINITY);
                 ui.add_space(4.0);
                 studio_text_input(ui, p, &mut self.d_checks, "并行 ALL 校验命令（如 cargo test, cargo clippy）", false, f32::INFINITY);
+                ui.add_space(8.0);
+                // F3: Explicit ComputeProfile Selector in Dispatch Modal
+                ui.label(RichText::new("显式算力附着档位（杜绝隐式猜路由）").color(p.fg_muted).size(11.8));
+                ui.horizontal_wrapped(|ui| {
+                    for prof in [
+                        ComputeProfile::FsDirect,
+                        ComputeProfile::LocalShell,
+                        ComputeProfile::IsolatedWorktree,
+                        ComputeProfile::RemoteSshGpu,
+                    ] {
+                        let active = self.d_compute_profile == prof;
+                        let r = if active { btn_primary(ui, p, prof.short_tag()) } else { btn_secondary(ui, p, prof.short_tag()) };
+                        if r.clicked() {
+                            self.d_compute_profile = prof;
+                        }
+                    }
+                });
+                if self.d_compute_profile == ComputeProfile::RemoteSshGpu {
+                    ui.add_space(4.0);
+                    studio_text_input(ui, p, &mut self.d_remote_target, "远端 SSH/GPU 目标（如 ubuntu@gpu-box）", false, f32::INFINITY);
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.d_flagship, "强制旗舰模型");
@@ -2305,8 +2481,13 @@ impl FocusDeckApp {
                             let files: Vec<String> = self.d_files.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             let checks: Vec<String> = self.d_checks.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             let cli = if self.selected_cli.is_empty() { None } else { Some(self.selected_cli.clone()) };
+                            let spec = ComputeSpec {
+                                profile: self.d_compute_profile,
+                                remote_target: if self.d_remote_target.trim().is_empty() { None } else { Some(self.d_remote_target.trim().to_string()) },
+                                gpu_required: self.d_compute_profile == ComputeProfile::RemoteSshGpu,
+                            };
                             let _guard = self.rt.enter();
-                            match self.orch.dispatch_task(&self.d_title, &self.d_prompt, &self.d_criteria, files, checks, self.d_flagship, cli, None) {
+                            match self.orch.dispatch_task_with_compute(&self.d_title, &self.d_prompt, &self.d_criteria, files, checks, self.d_flagship, cli, spec, None) {
                                 Ok(t) => {
                                     self.set_toast(format!("已派发后台隔离 Worker「{}」(#{})", t.title, t.id));
                                     self.d_title.clear();

@@ -26,13 +26,23 @@ async fn main() -> Result<()> {
             let active = tasks.iter().filter(|t| t.status.is_active()).count();
             let unread_l2 = orch.store.list_outbox(true).len();
             let roi = orch.compute_roi();
+            let tel = orch.get_decoupled_telemetry();
+            let spec = orch.default_compute_spec();
             println!("FocusDeck Studio (Pure Rust v1.1.0 · MITNC-1.0)");
             println!("工作区: {}", orch.workspace_dir().display());
-            println!("模式: {:?} | 职业包: {}", orch.mode(), orch.profession_id());
+            println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
             println!(
                 "真实 ROI: 一次通过率 {}% | 单次成功成本 {} τ | 浪费率 {}% | ACI 节省 {} chars",
                 roi.first_pass_rate_pct, roi.avg_tau_per_accepted, roi.waste_ratio_pct, roi.aci_chars_saved
+            );
+            println!(
+                "存算分离遥测: FS-Direct 零进程占比 {}% ({}/{}) | Attach {}ms | Handoff {}ms",
+                tel.fs_direct_ratio_pct,
+                tel.fs_direct_calls,
+                tel.fs_direct_calls + tel.compute_exec_calls,
+                tel.avg_attach_ms,
+                tel.avg_handoff_ms
             );
         }
         "chat" => {
@@ -90,9 +100,29 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        "telemetry" => {
+            let tel = orch.get_decoupled_telemetry();
+            println!("存算分离双北极星遥测 (Durable FS × On-Demand OS):");
+            println!("- FS-Direct 零进程直连调用: {} 次 (占比 {}%)", tel.fs_direct_calls, tel.fs_direct_ratio_pct);
+            println!("- Compute 按需附着执行:     {} 次", tel.compute_exec_calls);
+            println!("- 平均附着延迟 (Attach):    {} ms (最近 {} ms)", tel.avg_attach_ms, tel.last_attach_ms);
+            println!("- 平均交接延迟 (Handoff):   {} ms (最近 {} ms)", tel.avg_handoff_ms, tel.last_handoff_ms);
+        }
+        "fork" => {
+            let turn: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+            match orch.atomic_fork_at_turn(turn) {
+                Ok(res) => println!("{}", res.summary),
+                Err(e) => eprintln!("原子分叉失败: {}", e),
+            }
+        }
+        "gc-checkpoints" => {
+            let keep: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(12);
+            let rpt = orch.run_checkpoint_flat_gc(keep, true);
+            println!("{}", rpt.summary);
+        }
         _ => {
             println!("FocusDeck Studio CLI (100% Pure Rust)");
-            println!("子命令: status | chat <msg> | recall <query> | decay | evolve | digest | drivers");
+            println!("子命令: status | chat <msg> | recall <query> | decay | evolve | digest | drivers | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }
     Ok(())

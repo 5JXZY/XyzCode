@@ -309,6 +309,56 @@ pub struct FailureDiagnosis {
     pub one_click_cure: String,
 }
 
+/// F3 (Max Xu Durable FS + On-Demand OS): Explicitly declared compute attachment profile (never guessed!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeProfile {
+    /// L0: Pure Rust Workspace State API only (read/write/edit/list/search — 0 shell, 0 VM wake).
+    FsDirect,
+    /// L1: Sandboxed local OS shell attached on-demand per tool call.
+    LocalShell,
+    /// L2: Isolated Git Worktree (physical branch isolation for parallel tasks).
+    IsolatedWorktree,
+    /// L3: Remote SSH / Docker / GPU host explicitly attached for heavy compute (Blender/FFmpeg/CUDA).
+    RemoteSshGpu,
+}
+
+impl Default for ComputeProfile {
+    fn default() -> Self {
+        ComputeProfile::IsolatedWorktree
+    }
+}
+
+impl ComputeProfile {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ComputeProfile::FsDirect => "L0 · FS-Direct (零进程)",
+            ComputeProfile::LocalShell => "L1 · 本机受控 Shell",
+            ComputeProfile::IsolatedWorktree => "L2 · Worktree 物理隔离",
+            ComputeProfile::RemoteSshGpu => "L3 · 远端 SSH / GPU",
+        }
+    }
+
+    pub fn short_tag(&self) -> &'static str {
+        match self {
+            ComputeProfile::FsDirect => "L0 FS",
+            ComputeProfile::LocalShell => "L1 Local",
+            ComputeProfile::IsolatedWorktree => "L2 Worktree",
+            ComputeProfile::RemoteSshGpu => "L3 SSH·GPU",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ComputeSpec {
+    #[serde(default)]
+    pub profile: ComputeProfile,
+    #[serde(default)]
+    pub remote_target: Option<String>, // e.g. "gpu-box@10.0.0.8:/workspace"
+    #[serde(default)]
+    pub gpu_required: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -326,6 +376,8 @@ pub struct Task {
     pub token_ledger: TokenLedger,
     pub token_cap_tau: u64,
     pub routed_model: String,
+    #[serde(default)]
+    pub compute_spec: ComputeSpec,
     pub worktree: Option<WorktreeInfo>,
     pub last_summary: String,
     pub last_diagnosis: Option<FailureDiagnosis>,
@@ -351,6 +403,8 @@ pub struct OutboxItem {
     pub summary: String,
     pub diagnosis: Option<FailureDiagnosis>,
     pub checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub base_tree_sha: Option<String>,
     pub budget_fuse_tripped: bool,
     pub high_stakes_blocked: bool,
     pub status: String, // unread | acted | dismissed
@@ -392,7 +446,64 @@ pub struct GitCheckpoint {
     pub commit_hash: String,
     pub summary: String,
     pub changed_files: usize,
+    #[serde(default)]
+    pub pinned: bool,
     pub created_at: String,
+}
+
+/// F1: Atomic Turn + Workspace Filesystem Fork Result (fixes Pi Durable's conversation/FS split).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AtomicForkResult {
+    pub fork_session_id: String,
+    pub source_turn: u32,
+    pub messages_copied: usize,
+    pub ledger_rules_copied: usize,
+    pub checkpoint_id: Option<String>,
+    pub worktree: Option<WorktreeInfo>,
+    pub summary: String,
+}
+
+/// F2: External File Drift Detection while a task/compute is paused (W@v1 -> W@v2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceDriftReport {
+    pub drifted: bool,
+    pub base_tree_sha: String,
+    pub current_tree_sha: String,
+    pub changed_files: Vec<String>,
+    pub diff_summary: String,
+}
+
+/// F2 (FIG. 03): Two explicit, honest continuation semantics after external workspace drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinueMode {
+    /// resume(A): Resume paused task bound to W@v1 on an isolated branch (never overwrites fresh main edits!).
+    ResumeIsolatedV1,
+    /// attach(W@v2): Start clean continuation attached to latest main W@v2 with injected v1->v2 diff summary.
+    AttachLatestV2,
+}
+
+/// F4: North-Star Decoupled Telemetry (FS-Direct savings + Attach / Handoff latency).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DecoupledTelemetry {
+    pub fs_direct_calls: u64,
+    pub compute_exec_calls: u64,
+    pub fs_direct_ratio_pct: u32,
+    pub avg_attach_ms: u64,
+    pub avg_handoff_ms: u64,
+    pub last_attach_ms: u64,
+    pub last_handoff_ms: u64,
+}
+
+/// F5: GlideFS-inspired Flat Checkpoint GC Report.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CheckpointGcReport {
+    pub total_before: usize,
+    pub kept: usize,
+    pub pinned_kept: usize,
+    pub pruned_refs: usize,
+    pub git_gc_ran: bool,
+    pub summary: String,
 }
 
 /// Goldmine #4: 5-Minute Readable Execution Trace Row (fuels Layer Doctor & L5 Evolution).

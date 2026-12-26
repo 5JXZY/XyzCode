@@ -22,8 +22,8 @@ mod tests {
     use crate::orchestrator::FocusOrchestrator;
     use crate::tools::{build_sanitized_shell_env, detect_high_stakes};
     use crate::types::{
-        AgentLayer, ChatMessage, HonestExitKind, InteractionMode, LedgerEntry, TaskTrace,
-        COORDINATOR_SESSION_ID,
+        AgentLayer, ChatMessage, ComputeProfile, ComputeSpec, ContinueMode, HonestExitKind,
+        InteractionMode, LedgerEntry, TaskTrace, COORDINATOR_SESSION_ID,
     };
     use chrono::{Duration, Utc};
     use std::fs;
@@ -221,6 +221,186 @@ mod tests {
         // Real ROI calculation sanity
         let roi = compute_real_roi(&orch.store.list_tasks(), 0, 12_000);
         assert_eq!(roi.aci_chars_saved, 12_000);
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_f1_atomic_turn_and_fs_fork() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-f1-{}", Uuid::new_v4()));
+        let state = std::env::temp_dir().join(format!("focusdeck-f1-state-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@focusdeck.dev"]);
+        git(&["config", "user.name", "FocusDeck Test"]);
+        fs::write(repo.join("plan.md"), "# v1 plan\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        // Record Turn #2 + checkpoint W@Turn#2
+        orch.store
+            .append_message(&ChatMessage {
+                id: "m_t2".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 2,
+                role: "user".into(),
+                content: "Step 2: write v2 plan".into(),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: None,
+                compacted: false,
+                created_at: Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+        fs::write(repo.join("plan.md"), "# v2 plan at turn 2\n").unwrap();
+        let ckpt = create_hidden_checkpoint(&repo, COORDINATOR_SESSION_ID, 2, "turn 2").unwrap();
+        orch.store.add_checkpoint(&ckpt).unwrap();
+
+        // Advance workspace further on main (Turn #3)
+        fs::write(repo.join("plan.md"), "# v3 plan on main\n").unwrap();
+        let fork = orch.atomic_fork_at_turn(2).expect("atomic fork at turn 2");
+        assert_eq!(fork.source_turn, 2);
+        assert!(fork.messages_copied >= 2);
+        let wt = fork.worktree.expect("isolated worktree created at W@Turn#2");
+        let forked_plan = fs::read_to_string(std::path::Path::new(&wt.worktree_path).join("plan.md")).unwrap();
+        assert_eq!(forked_plan.trim(), "# v2 plan at turn 2");
+        // Main workspace untouched!
+        assert_eq!(fs::read_to_string(repo.join("plan.md")).unwrap().trim(), "# v3 plan on main");
+
+        let _ = git(&["worktree", "remove", "--force", &wt.worktree_path]);
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_f2_drift_detection_and_dual_continue_semantics() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-f2-{}", Uuid::new_v4()));
+        let state = std::env::temp_dir().join(format!("focusdeck-f2-state-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@focusdeck.dev"]);
+        git(&["config", "user.name", "FocusDeck Test"]);
+        fs::write(repo.join("scene.json"), r#"{"objects":["cube","light"]}"#).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "v1"]);
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        // Trigger a high-stakes paused L2 card (captures W@v1 base_tree_sha + hidden checkpoint)
+        let _task = orch
+            .dispatch_task(
+                "Render cleanup",
+                "please run rm -rf /tmp/old_cache",
+                "safe",
+                vec![],
+                vec![],
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        let l2 = orch.store.list_outbox(true);
+        assert_eq!(l2.len(), 1);
+        let out_id = l2[0].id.clone();
+
+        // Before any external edit -> no drift
+        let drift0 = orch.check_outbox_drift(&out_id).unwrap();
+        assert!(!drift0.drifted);
+
+        // External user edits scene.json while paused -> W@v1 -> W@v2!
+        fs::write(repo.join("scene.json"), r#"{"objects":["cube"]}"#).unwrap();
+        let drift1 = orch.check_outbox_drift(&out_id).unwrap();
+        assert!(drift1.drifted);
+        assert!(drift1.changed_files.iter().any(|f| f == "scene.json"));
+
+        // Semantic A: resume(W@v1) forks isolated v1 branch without overwriting main W@v2!
+        let msg = orch
+            .continue_outbox_with_semantics(&out_id, ContinueMode::ResumeIsolatedV1, "keep v1")
+            .unwrap();
+        assert!(msg.contains("resume(W@v1)"));
+        assert_eq!(
+            fs::read_to_string(repo.join("scene.json")).unwrap(),
+            r#"{"objects":["cube"]}"#,
+            "Main W@v2 edit must never be overwritten!"
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_f3_f4_f5_explicit_compute_telemetry_and_flat_checkpoint_gc() {
+        let repo = std::env::temp_dir().join(format!("focusdeck-f345-{}", Uuid::new_v4()));
+        let state = std::env::temp_dir().join(format!("focusdeck-f345-state-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@focusdeck.dev"]);
+        git(&["config", "user.name", "FocusDeck Test"]);
+        fs::write(repo.join("a.txt"), "0").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+
+        // F3 + F4: L0 FS-Direct skips shell completely & logs fs_direct; L1 LocalShell logs compute_exec
+        let fs_spec = ComputeSpec {
+            profile: ComputeProfile::FsDirect,
+            remote_target: None,
+            gpu_required: false,
+        };
+        let (c0, out0) = orch.run_terminal_with_spec("echo hi", &fs_spec);
+        assert_eq!(c0, 0);
+        assert!(out0.contains("L0 FS-Direct"));
+
+        let local_spec = ComputeSpec {
+            profile: ComputeProfile::LocalShell,
+            remote_target: None,
+            gpu_required: false,
+        };
+        let _ = orch.run_terminal_with_spec("echo hello-compute", &local_spec);
+        let tel = orch.get_decoupled_telemetry();
+        assert_eq!(tel.fs_direct_calls, 1);
+        assert_eq!(tel.compute_exec_calls, 1);
+        assert_eq!(tel.fs_direct_ratio_pct, 50);
+
+        // F5: Create 5 checkpoints, pin the oldest (#1), run Flat GC keep_latest=2 -> keeps pinned + 2 newest = 3!
+        let mut ids = Vec::new();
+        for i in 1..=5u32 {
+            fs::write(repo.join("a.txt"), format!("v{}", i)).unwrap();
+            let cp = create_hidden_checkpoint(&repo, "gc_task", i, &format!("snap {}", i)).unwrap();
+            ids.push(cp.id.clone());
+            orch.store.add_checkpoint(&cp).unwrap();
+        }
+        assert!(orch.toggle_checkpoint_pin(&ids[0]).unwrap());
+        let gc = orch.run_checkpoint_flat_gc(2, false);
+        assert_eq!(gc.total_before, 5);
+        assert_eq!(gc.pinned_kept, 1);
+        assert_eq!(gc.kept, 3);
+        assert_eq!(gc.pruned_refs, 2);
+        assert_eq!(orch.store.list_checkpoints(None).len(), 3);
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);

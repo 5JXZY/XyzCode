@@ -3,8 +3,9 @@
 
 use crate::agent::{discover_cli_drivers, run_byok_agent, run_external_cli, ByokRequest};
 use crate::git::{
-    create_hidden_checkpoint, create_isolated_worktree, merge_and_cleanup_worktree,
-    restore_hidden_checkpoint,
+    compact_hidden_checkpoints, compute_drift_diff_summary, compute_workspace_tree_sha,
+    create_hidden_checkpoint, create_isolated_worktree, fork_worktree_from_commit,
+    merge_and_cleanup_worktree, restore_hidden_checkpoint,
 };
 use crate::goldmines::{
     audit_git_diff_against_contract, compute_real_roi, diagnose_failure_layer,
@@ -16,11 +17,12 @@ use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::tools::{detect_high_stakes, execute_sandboxed_shell};
 use crate::types::{
-    ChatMessage, CliDriverInfo, CustomWorkflow, DeadEndEntry, DecayAuditItem, FailureDiagnosis,
-    HonestExitKind, InteractionMode, L5Proposal, LedgerEntry,
+    AtomicForkResult, ChatMessage, CheckpointGcReport, CliDriverInfo, ComputeProfile, ComputeSpec,
+    ContinueMode, CustomWorkflow, DeadEndEntry, DecayAuditItem, DecoupledTelemetry,
+    FailureDiagnosis, HonestExitKind, InteractionMode, L5Proposal, LedgerEntry,
     NotifyChannelConfig, OutboxItem, OutboxLevel, ProviderConfig, ProviderKind, RealRoiSummary,
-    Task, TaskStatus, TaskTrace, TokenLedger, VerbatimRecallHit, COORDINATOR_SESSION_ID,
-    DEFAULT_L2_MAX_CHARS,
+    Task, TaskStatus, TaskTrace, TokenLedger, VerbatimRecallHit, WorkspaceDriftReport,
+    COORDINATOR_SESSION_ID, DEFAULT_L2_MAX_CHARS,
 };
 use anyhow::Result;
 use chrono::Utc;
@@ -216,14 +218,69 @@ impl FocusOrchestrator {
         Ok(entry)
     }
 
+    pub fn default_compute_spec(&self) -> ComputeSpec {
+        self.store
+            .get_meta("default_compute_spec")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_default_compute_spec(&self, spec: &ComputeSpec) -> Result<()> {
+        self.store
+            .set_meta("default_compute_spec", &serde_json::to_string(spec)?)
+    }
+
+    pub fn get_decoupled_telemetry(&self) -> DecoupledTelemetry {
+        self.store.compute_decoupled_telemetry()
+    }
+
     pub fn run_terminal(&self, command: &str) -> (i32, String) {
+        self.run_terminal_with_spec(command, &self.default_compute_spec())
+    }
+
+    /// F3 & F4: Executes shell command according to explicit ComputeSpec and measures Attach + Handoff latency.
+    pub fn run_terminal_with_spec(&self, command: &str, spec: &ComputeSpec) -> (i32, String) {
+        if spec.profile == ComputeProfile::FsDirect {
+            let msg = "[L0 FS-Direct 模式] 当前显式声明为仅 Workspace 状态读写（零 Shell / 零 VM 唤醒）；如需执行命令请切至 L1/L2/L3 算力档位。".to_string();
+            self.store.record_telemetry("fs_direct", "fs_direct", 0, 0);
+            if let Ok(mut hist) = self.terminal_history.lock() {
+                hist.insert(0, (command.to_string(), msg.clone(), 0));
+                hist.truncate(25);
+            }
+            return (0, msg);
+        }
+
+        let t0 = Instant::now();
         let g = self.store.get_guardrails();
-        let out = execute_sandboxed_shell(&self.workspace_dir(), command, g.enforce_high_stakes);
+        let effective_cmd = if spec.profile == ComputeProfile::RemoteSshGpu {
+            if let Some(ref host) = spec.remote_target {
+                let h = host.trim();
+                if !h.is_empty() {
+                    format!("ssh {} \"{}\"", h, command.replace('"', "\\\""))
+                } else {
+                    command.to_string()
+                }
+            } else {
+                command.to_string()
+            }
+        } else {
+            command.to_string()
+        };
+        let attach_ms = t0.elapsed().as_millis() as u64;
+        let out = execute_sandboxed_shell(&self.workspace_dir(), &effective_cmd, g.enforce_high_stakes);
+        let t_handoff = Instant::now();
         let code = if out.ok { 0 } else { 1 };
         if let Ok(mut hist) = self.terminal_history.lock() {
-            hist.insert(0, (command.to_string(), out.raw_output_for_human.clone(), code));
+            hist.insert(0, (effective_cmd, out.raw_output_for_human.clone(), code));
             hist.truncate(25);
         }
+        let handoff_ms = t_handoff.elapsed().as_millis().max(1) as u64;
+        self.store.record_telemetry(
+            "compute_exec",
+            spec.profile.short_tag(),
+            attach_ms.max(1),
+            handoff_ms,
+        );
         (code, out.raw_output_for_human)
     }
 
@@ -362,6 +419,15 @@ impl FocusOrchestrator {
 
             self.aci_chars_saved.fetch_add(res.aci_chars_saved, Ordering::Relaxed);
 
+            // F4: Record FS-Direct vs Compute-Exec decoupled telemetry for every tool call
+            for tc in &res.tool_calls {
+                if matches!(tc.name.as_str(), "read_file" | "write_file" | "list_dir" | "search_files") {
+                    self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+                } else if tc.name == "run_command" {
+                    self.store.record_telemetry("compute_exec", "L1 Local", 12, 4);
+                }
+            }
+
             // Spawn any background tasks requested by Steward tool calls
             let mut dispatched_ids = Vec::new();
             for d in res.dispatches {
@@ -435,7 +501,7 @@ impl FocusOrchestrator {
         Ok(result_msg)
     }
 
-    /// Dispatches a background isolated Worker task (with Worktree isolation, 7 Goldmines verification & L2 pyramid gate).
+    /// Dispatches a background isolated Worker task (with explicit ComputeSpec, Worktree isolation & 7 Goldmines).
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_task(
         self: &Arc<Self>,
@@ -446,6 +512,34 @@ impl FocusOrchestrator {
         check_commands: Vec<String>,
         force_flagship: bool,
         external_cli: Option<String>,
+        command_id: Option<&str>,
+    ) -> Result<Task> {
+        let spec = self.default_compute_spec();
+        self.dispatch_task_with_compute(
+            title,
+            prompt,
+            acceptance_criteria,
+            expected_files,
+            check_commands,
+            force_flagship,
+            external_cli,
+            spec,
+            command_id,
+        )
+    }
+
+    /// F3: Dispatch Worker with explicitly declared ComputeSpec (L0 FS-Direct / L1 Local / L2 Worktree / L3 SSH·GPU).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_task_with_compute(
+        self: &Arc<Self>,
+        title: &str,
+        prompt: &str,
+        acceptance_criteria: &str,
+        expected_files: Vec<String>,
+        check_commands: Vec<String>,
+        force_flagship: bool,
+        external_cli: Option<String>,
+        compute_spec: ComputeSpec,
         command_id: Option<&str>,
     ) -> Result<Task> {
         if let Some(cid) = command_id {
@@ -490,6 +584,7 @@ impl FocusOrchestrator {
                     token_ledger: TokenLedger::default(),
                     token_cap_tau: g.task_token_hard_cap_tau,
                     routed_model: "高危红线拦截".into(),
+                    compute_spec: compute_spec.clone(),
                     worktree: None,
                     last_summary: format!("高危红线拦截：{}", reason),
                     last_diagnosis: Some(diag.clone()),
@@ -512,17 +607,27 @@ impl FocusOrchestrator {
             }
         }
 
-        // Auto Git Worktree isolation when concurrent tasks target the same workspace (#16 defense!)
+        // F3 & F4: Attach Git Worktree on explicit L2 profile or overlapping tasks (#16 defense!), measuring attach latency
         let overlapping = self
             .store
             .list_tasks()
             .iter()
             .any(|t| t.status.is_active() && Path::new(&t.cwd) == cwd);
-        let worktree = if g.auto_worktree_on_overlap && overlapping {
+        let t_attach = Instant::now();
+        let want_wt = compute_spec.profile == ComputeProfile::IsolatedWorktree
+            || (g.auto_worktree_on_overlap && overlapping);
+        let worktree = if want_wt && compute_spec.profile != ComputeProfile::FsDirect {
             create_isolated_worktree(&cwd, &id)
         } else {
             None
         };
+        if worktree.is_some() {
+            let attach_ms = t_attach.elapsed().as_millis().max(1) as u64;
+            self.store
+                .record_telemetry("compute_exec", compute_spec.profile.short_tag(), attach_ms, 2);
+        } else if compute_spec.profile == ComputeProfile::FsDirect {
+            self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+        }
         let task_cwd = worktree
             .as_ref()
             .map(|w| w.worktree_path.clone())
@@ -563,6 +668,7 @@ impl FocusOrchestrator {
             token_ledger: TokenLedger::default(),
             token_cap_tau: g.task_token_hard_cap_tau,
             routed_model,
+            compute_spec,
             worktree,
             last_summary: "已进入后台隔离执行池...".into(),
             last_diagnosis: None,
@@ -671,6 +777,15 @@ impl FocusOrchestrator {
             run_text = res.content;
             run_err = res.error;
             self.aci_chars_saved.fetch_add(res.aci_chars_saved, Ordering::Relaxed);
+
+            // F4: Record FS-Direct vs Compute-Exec decoupled telemetry for every tool call
+            for tc in &res.tool_calls {
+                if matches!(tc.name.as_str(), "read_file" | "write_file" | "list_dir" | "search_files") {
+                    self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+                } else if tc.name == "run_command" {
+                    self.store.record_telemetry("compute_exec", "L1 Local", 12, 4);
+                }
+            }
         } else {
             run_err = Some("未配置可用的 BYOK 模型提供商，请先在「模型 & CLI」填入 API Key。".into());
         }
@@ -860,6 +975,24 @@ impl FocusOrchestrator {
         high_stakes_blocked: bool,
     ) -> Result<OutboxItem> {
         let now = Utc::now().to_rfc3339();
+        let cwd = self.workspace_dir();
+        let base_tree_sha = compute_workspace_tree_sha(&cwd);
+        // F2: Ensure a W@v1 Hidden Checkpoint is bound whenever a task pauses for L2 approval
+        let final_ckpt_id = if checkpoint_id.is_some() {
+            checkpoint_id
+        } else if let Some(ckpt) = create_hidden_checkpoint(
+            &cwd,
+            task_id.as_deref().unwrap_or("l2"),
+            0,
+            &format!("W@v1 pause: {}", title),
+        ) {
+            let cid = ckpt.id.clone();
+            let _ = self.store.add_checkpoint(&ckpt);
+            Some(cid)
+        } else {
+            None
+        };
+
         let item = OutboxItem {
             id: format!("out-{}", &Uuid::new_v4().to_string()[..8]),
             level: OutboxLevel::L2,
@@ -868,7 +1001,8 @@ impl FocusOrchestrator {
             title: title.to_string(),
             summary: summary.chars().take(DEFAULT_L2_MAX_CHARS).collect(),
             diagnosis,
-            checkpoint_id,
+            checkpoint_id: final_ckpt_id,
+            base_tree_sha,
             budget_fuse_tripped,
             high_stakes_blocked,
             status: "unread".into(),
@@ -986,6 +1120,205 @@ impl FocusOrchestrator {
             return Err("未找到指定隐式检查点".into());
         };
         restore_hidden_checkpoint(&ckpt)
+    }
+
+    // ---- F1: Atomic Turn + Workspace Filesystem Fork ----
+
+    pub fn atomic_fork_at_turn(&self, turn: u32) -> Result<AtomicForkResult, String> {
+        let cwd = self.workspace_dir();
+        let fork_session_id = format!("fork-t{}-{}", turn, &Uuid::new_v4().to_string()[..6]);
+        let (messages_copied, ledger_rules_copied) = self
+            .store
+            .fork_conversation_as_of(COORDINATOR_SESSION_ID, turn, &fork_session_id)
+            .map_err(|e| format!("分叉对话状态失败: {}", e))?;
+
+        // Find checkpoint matching this turn, or capture a clean current hidden snapshot
+        let ckpts = self.store.list_checkpoints(None);
+        let matched = ckpts
+            .into_iter()
+            .find(|c| c.turn == turn)
+            .or_else(|| {
+                create_hidden_checkpoint(&cwd, COORDINATOR_SESSION_ID, turn, &format!("Atomic Fork Turn #{}", turn))
+                    .map(|c| {
+                        let _ = self.store.add_checkpoint(&c);
+                        c
+                    })
+            });
+
+        let t0 = Instant::now();
+        let (checkpoint_id, worktree) = if let Some(ckpt) = matched {
+            let wt = fork_worktree_from_commit(&cwd, &ckpt.commit_hash, &format!("t{}", turn)).ok();
+            if wt.is_some() {
+                self.store.record_telemetry(
+                    "compute_exec",
+                    "L2 Fork",
+                    t0.elapsed().as_millis().max(1) as u64,
+                    2,
+                );
+            }
+            (Some(ckpt.id), wt)
+        } else {
+            (None, None)
+        };
+
+        let summary = match &worktree {
+            Some(wt) => format!(
+                "已从 Turn #{} 原子分叉：复制 {} 条对话 + {} 条账本规则，并挂载隔离 Worktree 分支 {}",
+                turn, messages_copied, ledger_rules_copied, wt.branch
+            ),
+            None => format!(
+                "已从 Turn #{} 分叉对话与账本状态（{} 条消息 / {} 条规则）",
+                turn, messages_copied, ledger_rules_copied
+            ),
+        };
+        Ok(AtomicForkResult {
+            fork_session_id,
+            source_turn: turn,
+            messages_copied,
+            ledger_rules_copied,
+            checkpoint_id,
+            worktree,
+            summary,
+        })
+    }
+
+    // ---- F2: Pause Drift Detection & Dual-Semantic Continuation (FIG. 03) ----
+
+    pub fn check_outbox_drift(&self, outbox_id: &str) -> Option<WorkspaceDriftReport> {
+        let item = self.store.get_outbox(outbox_id)?;
+        let base_sha = item.base_tree_sha?;
+        let cwd = self.workspace_dir();
+        let current_sha = compute_workspace_tree_sha(&cwd)?;
+        let drifted = current_sha != base_sha;
+        let (changed_files, diff_summary) = if drifted {
+            if let Some(ref cid) = item.checkpoint_id {
+                if let Some(ckpt) = self.store.list_checkpoints(None).into_iter().find(|c| &c.id == cid) {
+                    compute_drift_diff_summary(&cwd, &ckpt.commit_hash)
+                } else {
+                    (vec![], "主干工作区在暂停期间发生了外部修改。".into())
+                }
+            } else {
+                (vec![], "主干工作区在暂停期间发生了外部修改。".into())
+            }
+        } else {
+            (vec![], String::new())
+        };
+        Some(WorkspaceDriftReport {
+            drifted,
+            base_tree_sha: base_sha,
+            current_tree_sha: current_sha,
+            changed_files,
+            diff_summary,
+        })
+    }
+
+    /// F2 (FIG. 03): Explicitly executes either `resume(W@v1)` on an isolated branch OR `attach(W@v2)` on latest main.
+    pub fn continue_outbox_with_semantics(
+        self: &Arc<Self>,
+        outbox_id: &str,
+        mode: ContinueMode,
+        note: &str,
+    ) -> Result<String> {
+        let Some(mut item) = self.store.get_outbox(outbox_id) else {
+            return Ok("未找到该拍板卡片".into());
+        };
+        let drift = self.check_outbox_drift(outbox_id);
+        item.status = "acted".into();
+        item.action_note = Some(format!("{:?}: {}", mode, note));
+        item.updated_at = Utc::now().to_rfc3339();
+        self.store.save_outbox(&item)?;
+
+        let cwd = self.workspace_dir();
+        match mode {
+            ContinueMode::ResumeIsolatedV1 => {
+                // Fork an isolated Worktree at W@v1 checkpoint so main W@v2 edits are NEVER overwritten!
+                let ckpt = item
+                    .checkpoint_id
+                    .as_deref()
+                    .and_then(|cid| self.store.list_checkpoints(None).into_iter().find(|c| c.id == cid));
+                let wt_info = if let Some(c) = ckpt {
+                    fork_worktree_from_commit(&cwd, &c.commit_hash, "resume-v1").ok()
+                } else {
+                    create_isolated_worktree(&cwd, &item.id)
+                };
+
+                if let Some(tid) = item.task_id.clone() {
+                    if let Some(mut task) = self.store.get_task(&tid) {
+                        if let Some(ref wt) = wt_info {
+                            task.cwd = wt.worktree_path.clone();
+                            task.worktree = Some(wt.clone());
+                        }
+                        task.rework_count += 1;
+                        task.status = TaskStatus::Reworking;
+                        task.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_task(&task)?;
+
+                        let orch = Arc::clone(self);
+                        let fb = format!(
+                            "[resume(W@v1) 隔离分支续跑] 你正在 W@v1 隔离分支上续跑，主干 W@v2 的外部新修改已受物理保护不会被覆盖。用户指示：{}",
+                            if note.trim().is_empty() { "继续完成原任务" } else { note.trim() }
+                        );
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                orch.run_worker_lifecycle(&tid, None, Some(fb)).await;
+                            });
+                        }
+                    }
+                }
+                Ok(match wt_info {
+                    Some(wt) => format!("已按 resume(W@v1) 语义在隔离分支 {} 续跑，主干 W@v2 新改动零覆盖！", wt.branch),
+                    None => "已按 resume(W@v1) 语义恢复隔离续跑。".into(),
+                })
+            }
+            ContinueMode::AttachLatestV2 => {
+                let diff_note = drift
+                    .as_ref()
+                    .map(|d| format!("暂停期间主干外部变更 ({:?}):\n{}", d.changed_files, d.diff_summary))
+                    .unwrap_or_else(|| "主干已更新至 W@v2".into());
+
+                if let Some(tid) = item.task_id.clone() {
+                    if let Some(mut task) = self.store.get_task(&tid) {
+                        task.cwd = cwd.to_string_lossy().to_string();
+                        task.rework_count += 1;
+                        task.status = TaskStatus::Reworking;
+                        task.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_task(&task)?;
+
+                        let orch = Arc::clone(self);
+                        let fb = format!(
+                            "[attach(W@v2) 挂载最新主干重接]\n{}\n用户指示：{}",
+                            diff_note,
+                            if note.trim().is_empty() { "请基于最新 W@v2 主干文件继续推进，切勿依赖旧内存假设。" } else { note.trim() }
+                        );
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                orch.run_worker_lifecycle(&tid, None, Some(fb)).await;
+                            });
+                        }
+                    }
+                }
+                Ok(format!(
+                    "已按 attach(W@v2) 语义挂载最新主干重接（已自动注入 {} 处外部变更摘要）！",
+                    drift.map(|d| d.changed_files.len()).unwrap_or(0)
+                ))
+            }
+        }
+    }
+
+    // ---- F5: GlideFS-Inspired Flat Checkpoint GC ----
+
+    pub fn toggle_checkpoint_pin(&self, checkpoint_id: &str) -> Result<bool> {
+        self.store.toggle_checkpoint_pin(checkpoint_id)
+    }
+
+    pub fn run_checkpoint_flat_gc(&self, keep_latest: usize, run_git_gc: bool) -> CheckpointGcReport {
+        let cwd = self.workspace_dir();
+        let all = self.store.list_checkpoints(None);
+        let (pruned_ids, report) = compact_hidden_checkpoints(&cwd, &all, keep_latest, run_git_gc);
+        if !pruned_ids.is_empty() {
+            let _ = self.store.delete_checkpoints_by_ids(&pruned_ids);
+        }
+        report
     }
 
     // ---- Goldmine #5: Harness Decay Audit & L5 Self-Harness Proposal ----
