@@ -14,11 +14,11 @@ use crate::theme::{
 };
 use crate::widgets::{
     accent_card, app_rail_icon_btn, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary,
-    btn_tone, empty_state, floating_toast, hairline_divider, kpi_tile, orca_bot_row, orca_pane_tab,
-    orca_send_circle_btn, orca_sub_row, orca_user_bubble, orca_worker_update_card, page_header,
-    paint_icon, pill_badge, rich_markdown_block, studio_multiline_input, studio_text_input,
-    studio_toggle_row, surface_card, syntax_highlight_code_job, theme_toggle_pill, tinted_card,
-    truncate_chars, NavIcon, Tone,
+    btn_tone, empty_state, floating_toast, hairline_divider, kpi_tile, orca_bot_row,
+    orca_icon_action, orca_pane_tab, orca_send_circle_btn, orca_sub_row, orca_user_bubble,
+    orca_worker_update_card, page_header, paint_icon, pill_badge, rich_markdown_block,
+    studio_multiline_input, studio_text_input, studio_toggle_row, surface_card,
+    syntax_highlight_code_job, theme_toggle_pill, tinted_card, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::agent::{discover_cli_drivers, test_provider_connectivity};
@@ -565,8 +565,8 @@ impl eframe::App for FocusDeckApp {
                                 ui,
                                 &p,
                                 "FD",
-                                Color32::from_rgb(234, 179, 8),
-                                Color32::from_rgb(20, 20, 20),
+                                p.warning_surface,
+                                p.warning_fg,
                                 "Steward 管家",
                                 coord_sub,
                                 mode_meta,
@@ -597,8 +597,8 @@ impl eframe::App for FocusDeckApp {
                                 ui,
                                 &p,
                                 "RV",
-                                Color32::from_rgb(192, 132, 252),
-                                Color32::from_rgb(20, 20, 20),
+                                p.purple_surface,
+                                p.purple_fg,
                                 "Review 会话池",
                                 &w_sub,
                                 &format!("{}/{}", active_workers, tasks.len()),
@@ -613,8 +613,8 @@ impl eframe::App for FocusDeckApp {
                                 ui,
                                 &p,
                                 "PR",
-                                Color32::from_rgb(251, 146, 60),
-                                Color32::from_rgb(20, 20, 20),
+                                p.orange_surface,
+                                p.orange_fg,
                                 "职业红线包",
                                 prof.name,
                                 "14",
@@ -633,8 +633,8 @@ impl eframe::App for FocusDeckApp {
                                 ui,
                                 &p,
                                 "NT",
-                                Color32::from_rgb(52, 211, 153),
-                                Color32::from_rgb(20, 20, 20),
+                                p.success_surface,
+                                p.success_fg,
                                 "外联与提醒",
                                 &ch_sub,
                                 &channels.len().to_string(),
@@ -653,8 +653,8 @@ impl eframe::App for FocusDeckApp {
                                 ui,
                                 &p,
                                 "AI",
-                                Color32::from_rgb(96, 165, 250),
-                                Color32::from_rgb(20, 20, 20),
+                                p.accent_surface,
+                                p.accent_fg,
                                 "模型 & CLI 护栏",
                                 &prov_sub,
                                 &providers.len().to_string(),
@@ -1232,15 +1232,16 @@ impl FocusDeckApp {
                     .show(ui, |ui| {
                         // Subtle Orca Agent Context Header
                         ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.5, p.orange);
-                            ui.label(RichText::new("FocusDeck Steward").color(p.fg_muted).strong().size(12.2));
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4.2, p.orange);
+                            ui.label(RichText::new("FocusDeck Steward").color(p.fg).strong().size(12.4));
                             let prof = get_profession(&self.orch.profession_id());
-                            ui.label(RichText::new(format!("· {}", prof.name)).color(p.fg_subtle).size(11.5));
+                            pill_badge(ui, p, prof.name, Tone::Neutral);
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
 
-                        // Quiet monochrome inline API Key setup (only when unconfigured & not dismissed)
+                        // Quiet monochrome inline API Key setup (clean single-row 5 presets + 更多 link)
                         if no_providers && !self.onboarding_dismissed {
                             Frame::NONE
                                 .fill(p.card)
@@ -1251,23 +1252,30 @@ impl FocusDeckApp {
                                     ui.vertical(|ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new("连接主力模型 (BYOK)").color(p.fg).strong().size(12.4));
+                                            ui.label(RichText::new("连接主力模型 (BYOK)").color(p.fg).strong().size(12.2));
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                 if btn_ghost(ui, p, "×").clicked() {
                                                     self.onboarding_dismissed = true;
                                                 }
+                                                if btn_ghost(ui, p, "更多模型 →").clicked() {
+                                                    self.tab = MainTab::Providers;
+                                                }
                                             });
                                         });
-                                        ui.add_space(5.0);
+                                        ui.add_space(6.0);
                                         let presets = provider_presets();
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-                                            for (i, pr) in presets.iter().take(6).enumerate() {
+                                            for (i, pr) in presets.iter().take(5).enumerate() {
                                                 let active = self.ob_preset_idx == i;
+                                                let short_name = match pr.name {
+                                                    "Google Gemini" => "Gemini",
+                                                    other => other,
+                                                };
                                                 let r = if active {
-                                                    btn_primary(ui, p, pr.name)
+                                                    btn_primary(ui, p, short_name)
                                                 } else {
-                                                    btn_secondary(ui, p, pr.name)
+                                                    btn_secondary(ui, p, short_name)
                                                 };
                                                 if r.clicked() {
                                                     self.ob_preset_idx = i;
@@ -1322,12 +1330,12 @@ impl FocusDeckApp {
                                 }
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if btn_ghost(ui, p, "复制").clicked() {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if orca_icon_action(ui, p, NavIcon::Copy, "复制", None).clicked() {
                                         ctx.copy_text(m.content.clone());
                                         self.set_toast("已复制到剪贴板");
                                     }
-                                    if btn_ghost(ui, p, "分叉 Turn+FS")
+                                    if orca_icon_action(ui, p, NavIcon::GitBranch, "分叉 Turn+FS", None)
                                         .on_hover_text("F1 原子状态分叉：同步分叉此轮对话、70/30 账本与 W@Turn 文件视图")
                                         .clicked()
                                     {
@@ -1481,19 +1489,18 @@ impl FocusDeckApp {
                                     self.show_dispatch_modal = true;
                                 }
 
-                                // Orca `🛡 Full access v` style Mode/Guardrail toggle
+                                // Orca `🛡 Full access v` style Mode/Guardrail toggle with crisp vector Shield icon!
                                 let cur_mode = self.orch.mode();
                                 let mode_lbl = if cur_mode == InteractionMode::Steward {
                                     "管家 K≥3 ▾"
                                 } else {
                                     "直聊 K=1 ▾"
                                 };
-                                let mode_col = if cur_mode == InteractionMode::Steward { p.warning_fg } else { p.fg_muted };
-                                if ui.add(
-                                    egui::Button::new(RichText::new(mode_lbl).color(mode_col).size(11.6))
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
-                                ).on_hover_text("一键切换：常驻管家 K≥3 / 单线直聊 K=1").clicked() {
+                                let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
+                                if orca_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
+                                    .on_hover_text("一键切换：常驻管家 K≥3 / 单线直聊 K=1")
+                                    .clicked()
+                                {
                                     let next = if cur_mode == InteractionMode::Steward {
                                         InteractionMode::Direct
                                     } else {
@@ -1753,14 +1760,20 @@ impl FocusDeckApp {
                             format!("{:>3}", line_no)
                         };
 
-                        let row_resp = Frame::NONE
+                        let row_frame = Frame::NONE
                             .fill(row_bg)
-                            .inner_margin(Margin::symmetric(8, 1))
+                            .inner_margin(Margin { left: 8, right: 12, top: 1, bottom: 1 })
                             .show(ui, |ui| {
-                                ui.set_width((pane_w - 16.0).max(140.0));
+                                ui.set_min_width((pane_w - 16.0).max(140.0));
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     ui.label(RichText::new(&num_txt).monospace().color(p.fg_subtle).size(11.0));
+                                    // Crisp 1px vertical gutter seam between line numbers and code
+                                    let (g_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 15.0), Sense::hover());
+                                    ui.painter().line_segment(
+                                        [egui::pos2(g_rect.center().x, g_rect.top()), egui::pos2(g_rect.center().x, g_rect.bottom())],
+                                        Stroke::new(1.0_f32, p.divider),
+                                    );
                                     ui.label(RichText::new(gutter_sign).monospace().color(txt_col).size(11.0));
                                     let code_str = if dl.kind == '+' || dl.kind == '-' {
                                         dl.text.get(1..).unwrap_or(&dl.text)
@@ -1780,8 +1793,18 @@ impl FocusDeckApp {
                                     }
                                 })
                                 .inner
-                            })
-                            .inner;
+                            });
+                        // Crisp 2px left semantic gutter accent bar on + / - rows
+                        if dl.kind == '+' || dl.kind == '-' {
+                            let r = row_frame.response.rect;
+                            let bar_c = if dl.kind == '+' { p.success } else { p.danger };
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(r.min, Vec2::new(2.0, r.height())),
+                                CornerRadius::ZERO,
+                                bar_c,
+                            );
+                        }
+                        let row_resp = row_frame.inner;
 
                         if row_resp.on_hover_text("点击写 Orca 行级批注直发 Agent").clicked() {
                             self.annotate_target = Some((f.path.clone(), idx, dl.text.clone()));
@@ -1927,36 +1950,52 @@ impl FocusDeckApp {
                                 pnt.rect_filled(rect, CornerRadius::same(6), bg);
                                 paint_icon(pnt, egui::pos2(rect.left() + 10.0, rect.center().y), NavIcon::File, p.fg_subtle);
 
-                                // Right stats: +N -M M
-                                let stats = format!("+{} -{}", f.additions, f.deletions);
+                                // Right stats: separate emerald +N, crimson -M, amber status (1:1 Orca!)
+                                let m_x = rect.right() - 6.0;
                                 pnt.text(
-                                    egui::pos2(rect.right() - 18.0, rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    &stats,
-                                    egui::FontId::monospace(10.2),
-                                    p.success_fg,
-                                );
-                                pnt.text(
-                                    egui::pos2(rect.right() - 6.0, rect.center().y),
+                                    egui::pos2(m_x, rect.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     "M",
-                                    egui::FontId::monospace(10.2),
+                                    egui::FontId::monospace(10.0),
                                     p.warning_fg,
                                 );
+                                let del_s = format!("-{}", f.deletions);
+                                let del_g = pnt.layout_no_wrap(del_s, egui::FontId::monospace(10.2), p.danger_fg);
+                                let del_right = m_x - 12.0;
+                                pnt.galley(
+                                    egui::pos2(del_right - del_g.size().x, rect.center().y - del_g.size().y / 2.0),
+                                    del_g.clone(),
+                                    p.danger_fg,
+                                );
+                                let add_s = format!("+{}", f.additions);
+                                let add_g = pnt.layout_no_wrap(add_s, egui::FontId::monospace(10.2), p.success_fg);
+                                let add_right = del_right - del_g.size().x - 4.0;
+                                pnt.galley(
+                                    egui::pos2(add_right - add_g.size().x, rect.center().y - add_g.size().y / 2.0),
+                                    add_g.clone(),
+                                    p.success_fg,
+                                );
 
-                                let name_w = (rect.width() - 96.0).max(50.0);
-                                let disp = if dir_part.is_empty() {
-                                    truncate_chars(name_part, (name_w / 7.0) as usize)
-                                } else {
-                                    truncate_chars(&format!("{}  {}", name_part, dir_part), (name_w / 6.5) as usize)
-                                };
-                                pnt.text(
-                                    egui::pos2(rect.left() + 22.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    disp,
-                                    egui::FontId::proportional(11.5),
+                                // Left two-tone filename (bright) + parent dir (muted subtle)
+                                let left_avail = (add_right - add_g.size().x - rect.left() - 28.0).max(40.0);
+                                let name_disp = truncate_chars(name_part, (left_avail / 7.0).max(6.0) as usize);
+                                let name_g = pnt.layout_no_wrap(name_disp, egui::FontId::proportional(11.6), p.fg);
+                                pnt.galley(
+                                    egui::pos2(rect.left() + 22.0, rect.center().y - name_g.size().y / 2.0),
+                                    name_g.clone(),
                                     p.fg,
                                 );
+                                let dir_avail = left_avail - name_g.size().x - 6.0;
+                                if !dir_part.is_empty() && dir_avail > 28.0 {
+                                    let dir_disp = truncate_chars(dir_part, (dir_avail / 6.0).max(4.0) as usize);
+                                    pnt.text(
+                                        egui::pos2(rect.left() + 22.0 + name_g.size().x + 5.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        dir_disp,
+                                        egui::FontId::proportional(10.5),
+                                        p.fg_subtle,
+                                    );
+                                }
                             }
                             if resp.on_hover_text(&f.path).clicked() {
                                 self.selected_diff_file = Some(f.path.clone());
@@ -2927,14 +2966,33 @@ impl FocusDeckApp {
             });
     }
 
-    /// Orca / Linear / Zed Style Floating Keyboard Command Palette (`Ctrl+P`).
+    /// Orca / Raycast / Spotlight Style Floating Keyboard Command Palette (`Ctrl+P`) with dim scrim & keycap pills.
     fn render_command_palette(&mut self, ctx: &egui::Context, p: &Palette) {
+        // Full-window translucent scrim backdrop (click outside to close!)
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("orca_cmd_palette_scrim"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let scrim = if p.is_dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 128)
+                } else {
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 64)
+                };
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, scrim);
+                if resp.clicked() {
+                    self.show_cmd_palette = false;
+                }
+            });
+
         egui::Window::new("FocusDeck Quick Command Palette")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .min_width(480.0)
-            .max_width(480.0)
+            .min_width(490.0)
+            .max_width(490.0)
             .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 76.0))
             .frame(
                 Frame::NONE
@@ -3030,11 +3088,21 @@ impl FocusDeckApp {
                             egui::FontId::proportional(12.4),
                             p.fg,
                         );
-                        pnt.text(
-                            egui::pos2(rect.right() - 10.0, rect.center().y),
-                            egui::Align2::RIGHT_CENTER,
-                            *tag,
-                            egui::FontId::monospace(10.2),
+                        let tag_g = pnt.layout_no_wrap(
+                            (*tag).to_string(),
+                            egui::FontId::monospace(10.0),
+                            if is_sel { p.fg } else { p.fg_subtle },
+                        );
+                        let cap_w = tag_g.size().x + 10.0;
+                        let cap_rect = egui::Rect::from_min_size(
+                            egui::pos2(rect.right() - cap_w - 8.0, rect.center().y - 9.0),
+                            Vec2::new(cap_w, 18.0),
+                        );
+                        pnt.rect_filled(cap_rect, CornerRadius::same(4), p.input_bg);
+                        pnt.rect_stroke(cap_rect, CornerRadius::same(4), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+                        pnt.galley(
+                            egui::pos2(cap_rect.center().x - tag_g.size().x / 2.0, cap_rect.center().y - tag_g.size().y / 2.0),
+                            tag_g,
                             if is_sel { p.fg } else { p.fg_subtle },
                         );
                     }

@@ -44,6 +44,7 @@ pub enum NavIcon {
     File,      // File entry
     Terminal,  // Inspector: Terminal
     Brain,     // Inspector: Memory / FTS5
+    Copy,      // Action: Copy message
 }
 
 pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: Color32) {
@@ -132,7 +133,49 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
             painter.circle_filled(egui::pos2(c.x + 1.8, c.y - 1.0), 1.1, color);
             painter.line_segment([egui::pos2(c.x - 2.0, c.y + 2.0), egui::pos2(c.x + 2.0, c.y + 2.0)], s);
         }
+        NavIcon::Copy => {
+            let back = egui::Rect::from_center_size(egui::pos2(c.x - 1.6, c.y - 1.6), Vec2::splat(7.2));
+            let front = egui::Rect::from_center_size(egui::pos2(c.x + 1.6, c.y + 1.6), Vec2::splat(7.2));
+            painter.rect_stroke(back, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.rect_stroke(front, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        }
     }
+}
+
+/// Subtle Orca action chip with 12x12 vector icon + label (used in message footer & composer toolbar).
+pub fn orca_icon_action(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: NavIcon,
+    label: &str,
+    color_override: Option<Color32>,
+) -> egui::Response {
+    let painter = ui.painter();
+    let g = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.4), p.fg_muted);
+    let w = g.size().x + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        if resp.hovered() {
+            pnt.rect_filled(rect, CornerRadius::same(5), p.hover_bg);
+        }
+        let col = if let Some(c) = color_override {
+            c
+        } else if resp.hovered() {
+            p.fg
+        } else {
+            p.fg_muted
+        };
+        paint_icon(pnt, egui::pos2(rect.left() + 10.0, rect.center().y), icon, col);
+        pnt.text(
+            egui::pos2(rect.left() + 20.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(11.4),
+            col,
+        );
+    }
+    resp
 }
 
 /// Orca far-left 44px App Rail icon button (32x32 hit target, subtle active surface, optional dot).
@@ -191,12 +234,18 @@ pub fn orca_bot_row(
         };
         pnt.rect_filled(rect, CornerRadius::same(8), bg);
 
-        // 28x28 rounded avatar badge on left
+        // 28x28 frosted tinted avatar badge with delicate 1px hairline border
         let av_rect = egui::Rect::from_min_size(
             egui::pos2(rect.left() + 8.0, rect.center().y - 14.0),
             Vec2::splat(28.0),
         );
         pnt.rect_filled(av_rect, CornerRadius::same(7), avatar_bg);
+        pnt.rect_stroke(
+            av_rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, avatar_fg.gamma_multiply(0.32)),
+            egui::StrokeKind::Inside,
+        );
         pnt.text(
             av_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -267,12 +316,17 @@ pub fn orca_sub_row(
             Color32::TRANSPARENT
         };
         pnt.rect_filled(rect, CornerRadius::same(6), bg);
+        // Subtle 1px vertical hierarchy thread guide line
+        pnt.line_segment(
+            [egui::pos2(rect.left() + 14.0, rect.top()), egui::pos2(rect.left() + 14.0, rect.bottom())],
+            Stroke::new(1.0_f32, p.divider),
+        );
         let col = if active || resp.hovered() { p.fg } else { p.fg_muted };
-        paint_icon(pnt, egui::pos2(rect.left() + 26.0, rect.center().y), icon, p.fg_subtle);
+        paint_icon(pnt, egui::pos2(rect.left() + 28.0, rect.center().y), icon, p.fg_subtle);
         pnt.text(
-            egui::pos2(rect.left() + 42.0, rect.center().y),
+            egui::pos2(rect.left() + 43.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            truncate_chars(label, 20),
+            truncate_chars(label, 19),
             egui::FontId::proportional(12.0),
             col,
         );
@@ -313,7 +367,13 @@ pub fn orca_pane_tab(
         };
         pnt.rect_filled(rect, CornerRadius::same(6), bg);
         if active {
-            pnt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+            pnt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, p.border_strong), egui::StrokeKind::Inside);
+            if p.is_dark {
+                pnt.line_segment(
+                    [egui::pos2(rect.left() + 5.0, rect.top() + 1.0), egui::pos2(rect.right() - 5.0, rect.top() + 1.0)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+                );
+            }
         }
         let mut x = rect.left() + 10.0;
         if let Some(dc) = dot {
