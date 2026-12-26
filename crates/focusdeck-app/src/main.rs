@@ -1,5 +1,6 @@
 //! FocusDeck Studio — 100% Pure Rust Native GPU Desktop Workbench.
-//! Redesigned with an Apple Sequoia × Linear × Zed studio design system.
+//! UI Architecture aligned 1:1 with stablyai/orca:
+//!   44px App Rail | 234px Bots & Projects Sidebar | Floating Rounded Split Workspace (Chat + All Changes Diff) | 244px Inspector
 //! Zero Electron · Zero Node · Zero JS/TS/HTML/CSS · Single Native Binary (~9.5 MB).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -12,16 +13,17 @@ use crate::theme::{
     Palette,
 };
 use crate::widgets::{
-    accent_card, assistant_avatar, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary,
-    btn_tone, centered_column, empty_state, floating_toast, hairline_divider, kpi_tile,
-    nav_rail_item, page_header, pill_badge, rich_markdown_block, segmented_pill,
-    starter_prompt_chip, studio_multiline_input, studio_text_input, studio_toggle_row,
-    surface_card, theme_toggle_pill, tinted_card, NavIcon, Tone,
+    accent_card, app_rail_icon_btn, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary,
+    btn_tone, empty_state, floating_toast, hairline_divider, kpi_tile, orca_bot_row, orca_pane_tab,
+    orca_send_circle_btn, orca_sub_row, orca_user_bubble, orca_worker_update_card, page_header,
+    paint_icon, pill_badge, rich_markdown_block, studio_multiline_input, studio_text_input,
+    studio_toggle_row, surface_card, theme_toggle_pill, tinted_card, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::agent::{discover_cli_drivers, test_provider_connectivity};
 use focusdeck_core::git::{
-    get_workspace_diff, list_workspace_entries, revert_single_file, FileDiff, WorkspaceEntry,
+    create_hidden_checkpoint, get_workspace_diff, list_workspace_entries, revert_single_file,
+    FileDiff, WorkspaceEntry,
 };
 use focusdeck_core::goldmines::{stage_permission_boundary, PipelineStage};
 use focusdeck_core::notify::{all_channel_specs, send_channel_message, send_desktop_popup};
@@ -47,8 +49,8 @@ enum MainTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DrawerTab {
-    Diff,
+enum InspectorTab {
+    Changes,
     FilesAndCkpt,
     Terminal,
     Memory,
@@ -61,11 +63,15 @@ struct FocusDeckApp {
     dark_mode: bool,
     palette: Palette,
     tab: MainTab,
-    drawer_open: bool,
-    drawer_tab: DrawerTab,
+    sidebar_open: bool,
+    split_diff_open: bool,
+    inspector_open: bool,
+    inspector_tab: InspectorTab,
+    selected_diff_file: Option<String>,
+    sidebar_search: String,
     toast: Arc<Mutex<Option<String>>>,
 
-    // Onboarding dismiss flag
+    // Onboarding
     onboarding_dismissed: bool,
     ob_preset_idx: usize,
     ob_api_key: String,
@@ -86,21 +92,16 @@ struct FocusDeckApp {
     // Digest modal
     digest_modal: Option<String>,
 
-    // Right drawer state
+    // Diff / Files / Terminal / Memory
     diff_cache: (bool, String, Vec<FileDiff>),
     rel_dir: String,
     file_entries: Vec<WorkspaceEntry>,
     preview_file: Option<(String, String)>,
-    annotate_target: Option<(String, String)>,
+    annotate_target: Option<(String, usize, String)>,
     annotate_note: String,
     term_cmd: String,
     recall_query: String,
     recall_hits: Vec<VerbatimRecallHit>,
-    new_ledger_kind: String,
-    new_ledger_text: String,
-    new_de_problem: String,
-    new_de_approach: String,
-    new_de_reason: String,
 
     // Outbox notes
     outbox_notes: HashMap<String, String>,
@@ -169,8 +170,12 @@ impl FocusDeckApp {
             dark_mode,
             palette,
             tab: initial_tab,
-            drawer_open: true,
-            drawer_tab: DrawerTab::Diff,
+            sidebar_open: true,
+            split_diff_open: true,
+            inspector_open: true,
+            inspector_tab: InspectorTab::Changes,
+            selected_diff_file: None,
+            sidebar_search: String::new(),
             toast: Arc::new(Mutex::new(None)),
             onboarding_dismissed: false,
             ob_preset_idx: 0,
@@ -191,14 +196,9 @@ impl FocusDeckApp {
             preview_file: None,
             annotate_target: None,
             annotate_note: String::new(),
-            term_cmd: "git status".into(),
+            term_cmd: String::new(),
             recall_query: String::new(),
-            recall_hits: vec![],
-            new_ledger_kind: "constraint".into(),
-            new_ledger_text: String::new(),
-            new_de_problem: String::new(),
-            new_de_approach: String::new(),
-            new_de_reason: String::new(),
+            recall_hits: Vec::new(),
             outbox_notes: HashMap::new(),
             prov_preset_idx: 0,
             prov_name: first.name.into(),
@@ -269,15 +269,14 @@ impl eframe::App for FocusDeckApp {
         let channels = self.orch.store.list_notify_channels();
         let roi = self.orch.compute_roi();
 
-        // Keyboard shortcut Ctrl+K to open Dispatch modal
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.show_dispatch_modal = !self.show_dispatch_modal;
         }
-
         if is_busy || active_workers > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
 
+        // Optional deterministic GPU snapshot hook
         if let Some(out_path) = self.snapshot_out.clone() {
             let mut captured = false;
             ctx.input(|i| {
@@ -308,276 +307,427 @@ impl eframe::App for FocusDeckApp {
         }
 
         // ====================================================================
-        // 1. LEFT NAVIGATION RAIL (Linear × Zed × Apple Sequoia Sidebar)
+        // COLUMN 1: FAR-LEFT 44px ORCA APP RAIL (Icons Only)
         // ====================================================================
-        egui::SidePanel::left("fd_left_rail")
+        egui::SidePanel::left("orca_app_rail")
             .resizable(false)
-            .exact_width(256.0)
+            .exact_width(44.0)
             .frame(
                 Frame::NONE
-                    .fill(p.sidebar)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 12 }),
+                    .fill(p.shell)
+                    .stroke(Stroke::new(1.0_f32, p.divider))
+                    .inner_margin(Margin::symmetric(6, 10)),
             )
             .show(ctx, |ui| {
-                // Brand Identity Row (aligned 52px header band matching TopBar & Right Drawer)
-                ui.allocate_ui(Vec2::new(ui.available_width(), 34.0), |ui| {
-                    ui.horizontal_centered(|ui| {
-                        if let Some(ref tex) = self.logo_tex {
-                            ui.add(
-                                egui::Image::new(tex)
-                                    .fit_to_exact_size(Vec2::splat(30.0))
-                                    .corner_radius(CornerRadius::same(7)),
-                            );
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new("FocusDeck Studio").color(p.fg).strong().size(14.5));
-                            let (dot_col, status_txt) = if !is_busy && active_workers == 0 {
-                                (p.success, "休眠待命 · 0 Token")
-                            } else {
-                                (p.warning, "后台推进中")
-                            };
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                ui.label(RichText::new("●").color(dot_col).size(8.5));
-                                ui.label(RichText::new(status_txt).color(p.fg_subtle).size(10.8));
-                            });
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if theme_toggle_pill(ui, &p, self.dark_mode).clicked() {
-                                self.toggle_theme(ctx);
-                            }
-                        });
-                    });
+                ui.vertical_centered(|ui| {
+                    // Brand Logo
+                    if let Some(ref tex) = self.logo_tex {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(Vec2::splat(26.0))
+                                .corner_radius(CornerRadius::same(6)),
+                        );
+                    }
+                    ui.add_space(10.0);
+
+                    if app_rail_icon_btn(ui, &p, NavIcon::Layers, "工作台 (对话 + Diff 分屏)", self.tab == MainTab::Chat, None) {
+                        self.tab = MainTab::Chat;
+                    }
+                    ui.add_space(4.0);
+                    let l2_dot = if !unread_l2.is_empty() { Some(p.orange) } else { None };
+                    if app_rail_icon_btn(ui, &p, NavIcon::Bell, "专注拍板台 (L2 金字塔门禁)", self.tab == MainTab::Cockpit, l2_dot) {
+                        self.tab = MainTab::Cockpit;
+                    }
+                    ui.add_space(4.0);
+                    let w_dot = if active_workers > 0 { Some(p.warning) } else { None };
+                    if app_rail_icon_btn(ui, &p, NavIcon::List, "受管会话池 (隔离 Workers)", self.tab == MainTab::Workers, w_dot) {
+                        self.tab = MainTab::Workers;
+                    }
+                    ui.add_space(4.0);
+                    if app_rail_icon_btn(ui, &p, NavIcon::Shield, "7 大金矿 · 故障归因与规则防腐", self.tab == MainTab::Goldmines, None) {
+                        self.tab = MainTab::Goldmines;
+                    }
+                    ui.add_space(4.0);
+                    if app_rail_icon_btn(ui, &p, NavIcon::Grid, "14 现实职业场景包 & 工作流", self.tab == MainTab::Workflows, None) {
+                        self.tab = MainTab::Workflows;
+                    }
+                    ui.add_space(4.0);
+                    if app_rail_icon_btn(ui, &p, NavIcon::Broadcast, "14 渠道提醒 & 桌面弹窗", self.tab == MainTab::Notify, None) {
+                        self.tab = MainTab::Notify;
+                    }
+                    ui.add_space(4.0);
+                    let prov_dot = if providers.is_empty() { Some(p.warning) } else { None };
+                    if app_rail_icon_btn(ui, &p, NavIcon::Sliders, "模型 BYOK · CLI 驱动 · 护栏策略", self.tab == MainTab::Providers, prov_dot) {
+                        self.tab = MainTab::Providers;
+                    }
                 });
 
-                ui.add_space(7.0);
-                hairline_divider(ui, &p);
-                ui.add_space(10.0);
-
-                // Section 1: Workspace Core
-                ui.label(RichText::new("  核心工作台").color(p.fg_subtle).strong().size(11.0));
-                ui.add_space(4.0);
-
-                let mode_tag = if self.orch.mode() == InteractionMode::Direct { "K=1" } else { "主线" };
-                if nav_rail_item(ui, &p, NavIcon::Chat, "常驻管家主线", Some((mode_tag, Tone::Brand)), self.tab == MainTab::Chat) {
-                    self.tab = MainTab::Chat;
-                }
-                let l2_count_s = unread_l2.len().to_string();
-                let l2_tone = if unread_l2.is_empty() { Tone::Neutral } else { Tone::Danger };
-                if nav_rail_item(ui, &p, NavIcon::Inbox, "专注拍板台 (L2)", Some((&l2_count_s, l2_tone)), self.tab == MainTab::Cockpit) {
-                    self.tab = MainTab::Cockpit;
-                }
-                let worker_badge = format!("{}/{}", active_workers, tasks.len());
-                let w_tone = if active_workers > 0 { Tone::Warning } else { Tone::Neutral };
-                if nav_rail_item(ui, &p, NavIcon::Workers, "受管会话池", Some((&worker_badge, w_tone)), self.tab == MainTab::Workers) {
-                    self.tab = MainTab::Workers;
-                }
-
-                ui.add_space(12.0);
-                ui.label(RichText::new("  工程与护栏").color(p.fg_subtle).strong().size(11.0));
-                ui.add_space(4.0);
-
-                if nav_rail_item(ui, &p, NavIcon::Shield, "7 大金矿 & 体检", Some(("16诊", Tone::Purple)), self.tab == MainTab::Goldmines) {
-                    self.tab = MainTab::Goldmines;
-                }
-                if nav_rail_item(ui, &p, NavIcon::Briefcase, "职业包 & 工作流", Some(("14", Tone::Neutral)), self.tab == MainTab::Workflows) {
-                    self.tab = MainTab::Workflows;
-                }
-                let ch_count = channels.len().to_string();
-                if nav_rail_item(ui, &p, NavIcon::Bell, "14 渠道提醒", Some((&ch_count, Tone::Neutral)), self.tab == MainTab::Notify) {
-                    self.tab = MainTab::Notify;
-                }
-                let prov_count = providers.len().to_string();
-                let prov_tone = if providers.is_empty() { Tone::Warning } else { Tone::Success };
-                if nav_rail_item(ui, &p, NavIcon::Sliders, "模型 & CLI & 护栏", Some((&prov_count, prov_tone)), self.tab == MainTab::Providers) {
-                    self.tab = MainTab::Providers;
-                }
-
-                ui.add_space(14.0);
-
-                // Workspace Selector Card
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("  当前工作区").color(p.fg_subtle).strong().size(11.0));
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, &p, "切换目录").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new()
-                                .set_directory(self.orch.workspace_dir())
-                                .pick_folder()
-                            {
-                                let _ = self.orch.set_workspace_dir(&dir);
-                                self.rel_dir.clear();
-                                self.refresh_workspace_views();
-                                self.set_toast(format!("已切换工作区: {}", dir.display()));
-                            }
-                        }
-                    });
-                });
-                ui.add_space(3.0);
-                let ws_str = self.orch.workspace_dir().to_string_lossy().to_string();
-                let ws_short = if ws_str.chars().count() > 28 {
-                    let tail: String = ws_str.chars().rev().take(25).collect::<String>().chars().rev().collect();
-                    format!("...{}", tail)
-                } else {
-                    ws_str.clone()
-                };
-                Frame::NONE
-                    .fill(p.card)
-                    .corner_radius(CornerRadius::same(9))
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(&ws_short).monospace().color(p.fg).size(11.5))
-                                .on_hover_text(&ws_str);
-                            ui.add_space(4.0);
-                            let prof = get_profession(&self.orch.profession_id());
-                            ui.horizontal(|ui| {
-                                pill_badge(ui, &p, prof.name, Tone::Brand);
-                                ui.label(RichText::new("红线生效").color(p.fg_subtle).size(10.5));
-                            });
-                        });
-                    });
-
-                // Bottom Operational Telemetry Footer
-                ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
-                    Frame::NONE
-                        .fill(p.card)
-                        .corner_radius(CornerRadius::same(9))
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("MITNC-1.0 · Pure Rust").color(p.fg_subtle).size(10.8));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new("v1.1.0").color(p.fg_subtle).size(10.8));
-                                });
-                            });
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("一次通过率").color(p.fg_muted).size(11.5));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!("{}% · ACI 省 {} 字", roi.first_pass_rate_pct, roi.aci_chars_saved))
-                                            .color(p.success_fg)
-                                            .strong()
-                                            .size(11.5),
-                                    );
-                                });
-                            });
-                        });
+                // Bottom Rail: Theme Toggle + User Avatar
+                ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
+                    let (av, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                    ui.painter().circle_filled(av.center(), 13.0, p.card_elevated);
+                    ui.painter().text(av.center(), egui::Align2::CENTER_CENTER, "FD", egui::FontId::monospace(9.5), p.fg_muted);
+                    ui.add_space(6.0);
+                    if theme_toggle_pill(ui, &p, self.dark_mode).clicked() {
+                        self.toggle_theme(ctx);
+                    }
                 });
             });
 
         // ====================================================================
-        // 2. RIGHT COLLAPSIBLE ENGINEERING DRAWER (Zed / Orca Style)
+        // COLUMN 2: 234px ORCA BOTS & PROJECTS SIDEBAR
         // ====================================================================
-        if self.drawer_open {
-            egui::SidePanel::right("fd_right_drawer")
-                .resizable(true)
-                .default_width(385.0)
-                .min_width(310.0)
-                .max_width(620.0)
+        if self.sidebar_open {
+            egui::SidePanel::left("orca_bots_sidebar")
+                .resizable(false)
+                .exact_width(234.0)
                 .frame(
                     Frame::NONE
-                        .fill(p.sidebar)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }),
+                        .fill(p.shell)
+                        .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 8 }),
                 )
                 .show(ctx, |ui| {
-                    ui.allocate_ui(Vec2::new(ui.available_width(), 34.0), |ui| {
-                        ui.horizontal_centered(|ui| {
-                            segmented_pill(
-                                ui,
-                                &p,
-                                &mut self.drawer_tab,
-                                &[
-                                    (DrawerTab::Diff, "Diff 批注"),
-                                    (DrawerTab::FilesAndCkpt, "文件/快照"),
-                                    (DrawerTab::Terminal, "终端"),
-                                    (DrawerTab::Memory, "记忆/墓碑"),
-                                ],
-                            );
+                    // Top 28px Title Bar ("FocusDeck" + collapse + dispatch)
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("FocusDeck").color(p.fg).strong().size(13.8));
+                        ui.label(RichText::new("Rust").color(p.fg_subtle).size(11.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, &p, "+").on_hover_text("派发新任务 (Ctrl+K)").clicked() {
+                                self.show_dispatch_modal = true;
+                            }
+                            if btn_ghost(ui, &p, "‹").on_hover_text("收起侧栏").clicked() {
+                                self.sidebar_open = false;
+                            }
                         });
                     });
-                    ui.add_space(7.0);
-                    hairline_divider(ui, &p);
+                    ui.add_space(6.0);
+
+                    // Orca Rounded Search Box (SQLite FTS5 instant search!)
+                    let search_resp = studio_text_input(
+                        ui,
+                        &p,
+                        &mut self.sidebar_search,
+                        "Search FTS5 跨月记忆...",
+                        false,
+                        f32::INFINITY,
+                    );
+                    if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.sidebar_search.trim().is_empty() {
+                        self.recall_query = self.sidebar_search.clone();
+                        self.recall_hits = self.orch.store.search_recall(&self.recall_query, None, 1);
+                        self.inspector_open = true;
+                        self.inspector_tab = InspectorTab::Memory;
+                        self.set_toast(format!("FTS5 原文回查命中 {} 条", self.recall_hits.len()));
+                    }
                     ui.add_space(10.0);
-                    self.render_right_drawer(ui, ctx, &p);
+
+                    // Scrollable Bots + Projects Body (reserving 30px for bottom ROI strip)
+                    let list_h = (ui.available_height() - 34.0).max(160.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("orca_sidebar_scroll")
+                        .auto_shrink([false, false])
+                        .max_height(list_h)
+                        .show(ui, |ui| {
+                            // --- SECTION 1: Bots / Agents ---
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Agents").color(p.fg_subtle).strong().size(11.2));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_ghost(ui, &p, "+").on_hover_text("派发后台隔离 Worker").clicked() {
+                                        self.show_dispatch_modal = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(3.0);
+
+                            let coord_sub = if is_busy {
+                                "流式推理中..."
+                            } else if active_workers > 0 {
+                                "后台并发推进中"
+                            } else {
+                                "休眠待命 · 0 Token"
+                            };
+                            let coord_dot = if is_busy || active_workers > 0 { Some(p.warning) } else { None };
+                            let mode_meta = if self.orch.mode() == InteractionMode::Direct { "K=1" } else { "K≥3" };
+                            if orca_bot_row(
+                                ui,
+                                &p,
+                                "FD",
+                                Color32::from_rgb(234, 179, 8),
+                                Color32::from_rgb(20, 20, 20),
+                                "Steward 管家",
+                                coord_sub,
+                                mode_meta,
+                                coord_dot,
+                                self.tab == MainTab::Chat,
+                            ) {
+                                self.tab = MainTab::Chat;
+                            }
+
+                            // Indented sub-threads under Steward (exact Orca Home Chat / sub-item pattern)
+                            let l2_meta = if unread_l2.is_empty() { "0".into() } else { format!("{}待批", unread_l2.len()) };
+                            if orca_sub_row(ui, &p, NavIcon::Bell, "专注拍板台 (L2)", &l2_meta, self.tab == MainTab::Cockpit) {
+                                self.tab = MainTab::Cockpit;
+                            }
+                            if orca_sub_row(ui, &p, NavIcon::Shield, "7 大金矿 & 体检", "16诊", self.tab == MainTab::Goldmines) {
+                                self.tab = MainTab::Goldmines;
+                            }
+                            for t in tasks.iter().take(3) {
+                                if orca_sub_row(ui, &p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
+                                    self.tab = MainTab::Workers;
+                                }
+                            }
+
+                            ui.add_space(4.0);
+                            // Additional module bots (Review / Professions / Notify / Settings)
+                            let w_sub = format!("{} 运行 / {} 总任务", active_workers, tasks.len());
+                            if orca_bot_row(
+                                ui,
+                                &p,
+                                "RV",
+                                Color32::from_rgb(192, 132, 252),
+                                Color32::from_rgb(20, 20, 20),
+                                "Review 会话池",
+                                &w_sub,
+                                &format!("{}/{}", active_workers, tasks.len()),
+                                if active_workers > 0 { Some(p.warning) } else { None },
+                                self.tab == MainTab::Workers,
+                            ) {
+                                self.tab = MainTab::Workers;
+                            }
+
+                            let prof = get_profession(&self.orch.profession_id());
+                            if orca_bot_row(
+                                ui,
+                                &p,
+                                "PR",
+                                Color32::from_rgb(251, 146, 60),
+                                Color32::from_rgb(20, 20, 20),
+                                "职业红线包",
+                                prof.name,
+                                "14",
+                                None,
+                                self.tab == MainTab::Workflows,
+                            ) {
+                                self.tab = MainTab::Workflows;
+                            }
+
+                            let ch_sub = if channels.is_empty() {
+                                "14 开放协议 · 桌面弹窗".into()
+                            } else {
+                                format!("已连 {} 个外联渠道", channels.len())
+                            };
+                            if orca_bot_row(
+                                ui,
+                                &p,
+                                "NT",
+                                Color32::from_rgb(52, 211, 153),
+                                Color32::from_rgb(20, 20, 20),
+                                "外联与提醒",
+                                &ch_sub,
+                                &channels.len().to_string(),
+                                None,
+                                self.tab == MainTab::Notify,
+                            ) {
+                                self.tab = MainTab::Notify;
+                            }
+
+                            let prov_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
+                                format!("{} · {}", dp.name, dp.default_model)
+                            } else {
+                                "待配置 API Key / CLI".into()
+                            };
+                            if orca_bot_row(
+                                ui,
+                                &p,
+                                "AI",
+                                Color32::from_rgb(96, 165, 250),
+                                Color32::from_rgb(20, 20, 20),
+                                "模型 & CLI 护栏",
+                                &prov_sub,
+                                &providers.len().to_string(),
+                                if providers.is_empty() { Some(p.warning) } else { Some(p.success) },
+                                self.tab == MainTab::Providers,
+                            ) {
+                                self.tab = MainTab::Providers;
+                            }
+
+                            ui.add_space(10.0);
+                            hairline_divider(ui, &p);
+                            ui.add_space(10.0);
+
+                            // --- SECTION 2: Projects / Worktrees (Exact Orca Projects Pattern) ---
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Projects").color(p.fg_subtle).strong().size(11.2));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_ghost(ui, &p, "+").on_hover_text("切换工作区目录").clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new()
+                                            .set_directory(self.orch.workspace_dir())
+                                            .pick_folder()
+                                        {
+                                            let _ = self.orch.set_workspace_dir(&dir);
+                                            self.rel_dir.clear();
+                                            self.selected_diff_file = None;
+                                            self.refresh_workspace_views();
+                                            self.set_toast(format!("已切换工作区: {}", dir.display()));
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+
+                            let ws = self.orch.workspace_dir();
+                            let proj_name = ws
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "workspace".into());
+                            let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+
+                            ui.horizontal(|ui| {
+                                Frame::NONE
+                                    .fill(p.accent_surface)
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(4, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("WS").monospace().color(p.accent_fg).size(9.5).strong());
+                                    });
+                                ui.label(RichText::new(&proj_name).color(p.fg).strong().size(12.2))
+                                    .on_hover_text(ws.to_string_lossy().to_string());
+                            });
+                            ui.add_space(5.0);
+
+                            // Active Worktree Card (Orca `eu-promo-vat` card style)
+                            let total_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
+                            let total_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
+                            Frame::NONE
+                                .fill(p.card_selected)
+                                .corner_radius(CornerRadius::same(8))
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                            ui.painter().circle_filled(r.center(), 3.5, p.success);
+                                            ui.label(RichText::new(branch).color(p.fg).strong().size(12.2));
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                if total_add > 0 || total_del > 0 {
+                                                    ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.5));
+                                                    ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(10.5));
+                                                } else {
+                                                    ui.label(RichText::new("clean").color(p.fg_subtle).size(10.5));
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(3.0);
+                                        ui.label(
+                                            RichText::new(format!("{} files · Pure Rust Engine", self.diff_cache.2.len()))
+                                                .color(p.fg_subtle)
+                                                .size(10.8),
+                                        );
+                                    });
+                                });
+                        });
+
+                    // Bottom Orca Used/ROI Status Strip
+                    ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("ROI").color(p.fg_subtle).size(10.8));
+                            ui.label(RichText::new(format!("{}%", roi.first_pass_rate_pct)).color(p.success_fg).strong().size(10.8));
+                            ui.label(RichText::new(format!("· {}字", roi.aci_chars_saved)).color(p.fg_muted).size(10.8));
+                            ui.label(RichText::new(format!("· {}τ", roi.avg_tau_per_accepted)).color(p.fg_muted).size(10.8));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, &p, "↻").on_hover_text("刷新工作区 Diff 与状态").clicked() {
+                                    self.refresh_workspace_views();
+                                }
+                            });
+                        });
+                        hairline_divider(ui, &p);
+                    });
                 });
         }
 
         // ====================================================================
-        // 3. TOP COMMAND HEADER BAR (Aligned 52px Chrome Bar, Apple Sequoia)
+        // COLUMN 4: 244px ORCA RIGHT INSPECTOR (Changes Files List / Tree / Terminal / Memory)
         // ====================================================================
-        egui::TopBottomPanel::top("fd_topbar")
-            .exact_height(52.0)
-            .frame(
-                Frame::NONE
-                    .fill(p.topbar)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(16, 10)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
-
-                    let mut cur_mode = self.orch.mode();
-                    if segmented_pill(
-                        ui,
-                        &p,
-                        &mut cur_mode,
-                        &[
-                            (InteractionMode::Steward, "常驻管家 K≥3"),
-                            (InteractionMode::Direct, "单线直聊 K=1"),
-                        ],
-                    ) {
-                        let _ = self.orch.set_mode(cur_mode);
-                        self.set_toast(if cur_mode == InteractionMode::Direct {
-                            "已切换：单线直聊模式 (K=1 零协调税)"
-                        } else {
-                            "已切换：常驻管家模式 (K≥3 并发拆单隔离)"
+        if self.inspector_open {
+            egui::SidePanel::right("orca_right_inspector")
+                .resizable(true)
+                .default_width(248.0)
+                .min_width(210.0)
+                .max_width(420.0)
+                .frame(
+                    Frame::NONE
+                        .fill(p.shell)
+                        .inner_margin(Margin { left: 8, right: 10, top: 6, bottom: 8 }),
+                )
+                .show(ctx, |ui| {
+                    // Top 36px Icon Tab Strip (exact Orca top-right inspector icons)
+                    ui.allocate_ui(Vec2::new(ui.available_width(), 32.0), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if app_rail_icon_btn(ui, &p, NavIcon::GitBranch, "变更文件 (Git Changes)", self.inspector_tab == InspectorTab::Changes, None) {
+                                self.inspector_tab = InspectorTab::Changes;
+                            }
+                            if app_rail_icon_btn(ui, &p, NavIcon::Folder, "项目文件 & 隐式快照", self.inspector_tab == InspectorTab::FilesAndCkpt, None) {
+                                self.inspector_tab = InspectorTab::FilesAndCkpt;
+                            }
+                            if app_rail_icon_btn(ui, &p, NavIcon::Terminal, "内嵌终端", self.inspector_tab == InspectorTab::Terminal, None) {
+                                self.inspector_tab = InspectorTab::Terminal;
+                            }
+                            if app_rail_icon_btn(ui, &p, NavIcon::Brain, "SQLite FTS5 记忆 · 账本 · 墓碑", self.inspector_tab == InspectorTab::Memory, None) {
+                                self.inspector_tab = InspectorTab::Memory;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, &p, "›").on_hover_text("收起右侧检查器").clicked() {
+                                    self.inspector_open = false;
+                                }
+                            });
                         });
-                    }
-
-                    if btn_secondary(ui, &p, "0.6E 软压").clicked() {
-                        let n = self.orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
-                        self.set_toast(format!("0.6E 软压完成：折叠 {} 条早期消息，FTS5 原文永久保留", n));
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_secondary(ui, &p, if self.drawer_open { "收起右栏 >" } else { "< 工程抽屉" }).clicked() {
-                            self.drawer_open = !self.drawer_open;
-                        }
-                        if btn_primary_kbd(ui, &p, "+ 派发", Some("Ctrl K"), true).clicked() {
-                            self.show_dispatch_modal = true;
-                        }
-                        if btn_secondary(ui, &p, "零 Token 日报").clicked() {
-                            self.digest_modal = Some(self.orch.generate_zero_token_digest());
-                        }
                     });
+                    hairline_divider(ui, &p);
+                    ui.add_space(8.0);
+                    self.render_inspector(ui, &p);
                 });
-            });
+        }
 
         // ====================================================================
-        // 4. CENTER MAIN STAGE
+        // COLUMN 3: FLOATING ROUNDED MATTE WORKSPACE CARD (Orca Shell Inset!)
         // ====================================================================
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(p.canvas).inner_margin(Margin::symmetric(20, 14)))
-            .show(ctx, |ui| match self.tab {
-                MainTab::Chat => self.render_chat_view(ui, ctx, &p, is_busy, providers.is_empty()),
-                MainTab::Cockpit => self.render_cockpit_view(ui, &p, &unread_l2, &roi),
-                MainTab::Workers => self.render_workers_view(ui, &p, &tasks),
-                MainTab::Goldmines => self.render_goldmines_view(ui, &p),
-                MainTab::Workflows => self.render_workflows_view(ui, &p),
-                MainTab::Notify => self.render_notify_view(ui, ctx, &p),
-                MainTab::Providers => self.render_providers_view(ui, ctx, &p),
+            .frame(
+                Frame::NONE
+                    .fill(p.shell)
+                    .inner_margin(Margin { left: 2, right: 2, top: 6, bottom: 6 }),
+            )
+            .show(ctx, |ui| {
+                // The signature Orca Floating Rounded Dark/White Card
+                let card_rect = ui.available_rect_before_wrap();
+                Frame::NONE
+                    .fill(p.canvas)
+                    .corner_radius(CornerRadius::same(10))
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .show(ui, |ui| {
+                        ui.set_min_size(card_rect.size());
+                        match self.tab {
+                            MainTab::Chat => {
+                                self.render_orca_split_workspace(
+                                    ui,
+                                    ctx,
+                                    &p,
+                                    is_busy,
+                                    providers.is_empty(),
+                                    &tasks,
+                                    unread_l2.len(),
+                                );
+                            }
+                            _ => {
+                                self.render_secondary_tab_shell(ui, ctx, &p, &tasks, &unread_l2, &roi);
+                            }
+                        }
+                    });
             });
 
-        // Floating HUD Toast (bottom-right overlay, zero layout shift!)
+        // Floating Bottom-Right Toast
         let toast_msg = self.toast.lock().ok().and_then(|t| t.clone());
         if let Some(msg) = toast_msg {
             if floating_toast(ctx, &p, &msg) {
@@ -587,23 +737,19 @@ impl eframe::App for FocusDeckApp {
             }
         }
 
-        // Dispatch Modal
         if self.show_dispatch_modal {
             self.render_dispatch_modal(ctx, &p);
         }
 
-        // Digest Modal
         if let Some(md) = self.digest_modal.clone() {
             egui::Window::new("零 Token 工作日报")
                 .collapsible(false)
                 .resizable(true)
-                .default_width(600.0)
+                .default_width(580.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                        surface_card(ui, &p, |ui| {
-                            rich_markdown_block(ui, &p, &md);
-                        });
+                        rich_markdown_block(ui, &p, &md);
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -621,282 +767,932 @@ impl eframe::App for FocusDeckApp {
 }
 
 impl FocusDeckApp {
-    fn render_chat_view(
+    /// Exact mirror of Orca's dual-pane floating workspace:
+    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + Orca Composer
+    /// Right ~48%: 36px Tab Strip ("All Changes") + Line-Numbered Diff + Inline Note Bubble
+    fn render_orca_split_workspace(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         p: &Palette,
         is_busy: bool,
         no_providers: bool,
+        tasks: &[Task],
+        l2_count: usize,
     ) {
-        let msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
+        let total_w = ui.available_width();
+        let total_h = ui.available_height();
 
-        // Reserve exact bottom height so the full composer card sits cleanly with zero bottom clipping
-        let composer_h = 162.0;
-        let feed_h = (ui.available_height() - composer_h).max(180.0);
+        if !self.split_diff_open || total_w < 720.0 {
+            self.render_orca_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, total_w, total_h);
+            return;
+        }
 
-        // Scrollable Permanent Continuous Thread (expands to fill remaining vertical space)
-        egui::ScrollArea::vertical()
-            .id_salt("fd_chat_scroll")
-            .auto_shrink([false, false])
-            .min_scrolled_height(feed_h)
-            .max_height(feed_h)
-            .stick_to_bottom(msgs.len() > 1 || is_busy)
+        let left_w = (total_w * 0.51).floor();
+        let right_w = (total_w - left_w - 1.0).max(260.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+
+            // LEFT PANE: Chat
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, total_h),
+                egui::Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(Vec2::new(left_w, total_h));
+                    ui.set_max_width(left_w);
+                    self.render_orca_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, left_w, total_h);
+                },
+            );
+
+            // Crisp 1px Vertical Split Seam (Orca pane divider)
+            let (seam_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, total_h), Sense::hover());
+            ui.painter().line_segment(
+                [egui::pos2(seam_rect.center().x, seam_rect.top()), egui::pos2(seam_rect.center().x, seam_rect.bottom())],
+                Stroke::new(1.0_f32, p.divider),
+            );
+
+            // RIGHT PANE: All Changes Diff Viewer
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, total_h),
+                egui::Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(Vec2::new(right_w, total_h));
+                    ui.set_max_width(right_w);
+                    self.render_orca_diff_pane(ui, ctx, p, right_w, total_h);
+                },
+            );
+        });
+    }
+
+    fn render_orca_chat_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        is_busy: bool,
+        no_providers: bool,
+        tasks: &[Task],
+        l2_count: usize,
+        pane_w: f32,
+        pane_h: f32,
+    ) {
+        // 36px Orca Pane Tab Strip
+        Frame::NONE
+            .fill(p.tab_strip)
+            .corner_radius(CornerRadius { nw: 10, ne: if self.split_diff_open { 0 } else { 10 }, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
-                // Quick 60-second inline onboarding card (restrained Linear/Apple obsidian card + 3px brand stripe)
-                if no_providers && !self.onboarding_dismissed {
-                    centered_column(ui, 860.0, |ui, col_w| {
-                        accent_card(ui, p, Tone::Brand, |ui| {
-                            ui.horizontal(|ui| {
-                                pill_badge(ui, p, "快速激活", Tone::Brand);
-                                ui.label(RichText::new("60 秒连接你的主力大模型").color(p.fg).strong().size(14.0));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, p, "稍后再配 ×").clicked() {
-                                        self.onboarding_dismissed = true;
-                                    }
-                                });
-                            });
-                            ui.add_space(2.0);
-                            ui.label(RichText::new("零外部依赖，填入 1 个 API Key 即刻开跑（本地密钥隔离代理保护，永不进入模型上下文）：").color(p.fg_muted).size(11.8));
-                            ui.add_space(6.0);
-                            let presets = provider_presets();
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                for (i, pr) in presets.iter().take(7).enumerate() {
-                                    let active = self.ob_preset_idx == i;
-                                    let resp = if active {
-                                        btn_tone(ui, p, pr.name, Tone::Brand)
-                                    } else {
-                                        btn_secondary(ui, p, pr.name)
-                                    };
-                                    if resp.clicked() {
-                                        self.ob_preset_idx = i;
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                let pr = &presets[self.ob_preset_idx];
-                                let hint = if pr.requires_key {
-                                    "粘贴你的 API Key (sk-...)"
-                                } else {
-                                    "Ollama 本地离线模型可直接留空"
-                                };
-                                studio_text_input(ui, p, &mut self.ob_api_key, hint, true, (col_w - 178.0).max(200.0));
-                                let can_save = !pr.requires_key || !self.ob_api_key.trim().is_empty();
-                                if btn_primary_kbd(ui, p, "立即激活", None, can_save).clicked() && can_save {
-                                    let _ = self.orch.save_provider(
-                                        pr.kind,
-                                        pr.name.into(),
-                                        pr.base_url.into(),
-                                        self.ob_api_key.clone(),
-                                        pr.default_model.into(),
-                                        pr.fast_model.into(),
-                                        true,
-                                    );
-                                    self.ob_api_key.clear();
-                                    self.onboarding_dismissed = true;
-                                    self.set_toast(format!("已激活 {} ({})，随时开跑！", pr.name, pr.default_model));
-                                }
-                            });
-                        });
-                    });
-                    ui.add_space(10.0);
-                }
-                for m in &msgs {
-                    centered_column(ui, 860.0, |ui, _| {
-                        if m.role == "user" {
-                            accent_card(ui, p, Tone::Brand, |ui| {
-                                ui.horizontal(|ui| {
-                                    pill_badge(ui, p, "你", Tone::Brand);
-                                    ui.label(RichText::new(format!("Turn #{}", m.turn)).color(p.fg_subtle).size(11.3));
-                                });
-                                ui.add_space(5.0);
-                                rich_markdown_block(ui, p, &m.content);
-                            });
-                        } else {
-                            surface_card(ui, p, |ui| {
-                                ui.horizontal(|ui| {
-                                    assistant_avatar(ui, p);
-                                    let who = m.model_label.as_deref().unwrap_or("FocusDeck 常驻管家");
-                                    ui.label(RichText::new(who).color(p.fg).strong().size(13.0));
-                                    pill_badge(ui, p, &format!("Turn #{}", m.turn), Tone::Neutral);
-                                    if m.compacted {
-                                        pill_badge(ui, p, "0.6E 已软压 · FTS5 可回查", Tone::Brand);
-                                    }
-                                });
-                                ui.add_space(7.0);
-                                hairline_divider(ui, p);
-                                ui.add_space(8.0);
-                                rich_markdown_block(ui, p, &m.content);
-                                if !m.tool_calls.is_empty() {
-                                    ui.add_space(8.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        for tc in &m.tool_calls {
-                                            let saved = tc.raw_output_chars.saturating_sub(tc.compressed_chars);
-                                            let txt = if saved > 0 {
-                                                format!("{} · ACI 省 {} 字", tc.name, saved)
-                                            } else {
-                                                format!("{} ({})", tc.name, tc.result_summary)
-                                            };
-                                            let tone = match tc.status.as_str() {
-                                                "done" => Tone::Success,
-                                                "blocked" => Tone::Danger,
-                                                "error" => Tone::Warning,
-                                                _ => Tone::Neutral,
-                                            };
-                                            pill_badge(ui, p, &txt, tone);
-                                        }
-                                    });
-                                }
-                            });
+                ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if !self.sidebar_open && btn_ghost(ui, p, "›").on_hover_text("展开侧栏").clicked() {
+                            self.sidebar_open = true;
                         }
-                    });
-                    ui.add_space(10.0);
-                }
-
-                // Claude Desktop / Cursor style 2x2 Quick-Start Prompt Cards on welcome stage
-                if msgs.len() <= 1 && !is_busy {
-                    centered_column(ui, 860.0, |ui, _| {
-                        ui.label(RichText::new("快捷起步 · 一键填充常驻主线指令").color(p.fg_subtle).strong().size(11.2));
-                        ui.add_space(6.0);
-                        ui.columns(2, |cols| {
-                            if starter_prompt_chip(
-                                &mut cols[0],
-                                p,
-                                "K≥3 并发拆单",
-                                "把当前需求拆解为独立并行 Worker 任务",
-                                "自动 Worktree 物理隔离 + 独立只读 Verifier 验真",
-                                Tone::Brand,
-                            ) {
-                                self.chat_input = "请分析当前工作区代码，把下一个核心迭代拆解为 2–3 个互不冲突的后台并发子任务，并为每个任务指定允许修改的文件范围和并行校验命令。".into();
+                        orca_pane_tab(ui, p, "常驻管家主线", Some(if is_busy { p.warning } else { p.success }), true);
+                        let l2_tab = if l2_count > 0 { format!("待拍板 ({})", l2_count) } else { "拍板台".into() };
+                        if orca_pane_tab(ui, p, &l2_tab, if l2_count > 0 { Some(p.orange) } else { None }, false) {
+                            self.tab = MainTab::Cockpit;
+                        }
+                        if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离 Worker (Ctrl+K)").clicked() {
+                            self.show_dispatch_modal = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if !self.split_diff_open && btn_ghost(ui, p, "Diff").on_hover_text("打开 All Changes 分屏").clicked() {
+                                self.split_diff_open = true;
                             }
-                            if starter_prompt_chip(
-                                &mut cols[1],
-                                p,
-                                "Git 契约审计",
-                                "审查当前工作区全部未提交代码变更",
-                                "检查接口契约一致性、边界条件与潜在回归风险",
-                                Tone::Success,
-                            ) {
-                                self.chat_input = "请结合右侧当前工作区的 Git Diff，逐文件做一次生产级代码审查，重点指出潜在逻辑 Bug、边界遗漏和性能隐患。".into();
+                            if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
+                                self.inspector_open = true;
                             }
-                        });
-                        ui.add_space(8.0);
-                        ui.columns(2, |cols| {
-                            if starter_prompt_chip(
-                                &mut cols[0],
-                                p,
-                                "7 大金矿体检",
-                                "执行规则防腐减法体检与 16 故障归因",
-                                "自动清理零命中冗余规则，释放强模型推理带宽",
-                                Tone::Purple,
-                            ) {
-                                self.tab = MainTab::Goldmines;
+                            if btn_ghost(ui, p, "日报").on_hover_text("生成零 Token 工作日报").clicked() {
+                                self.digest_modal = Some(self.orch.generate_zero_token_digest());
                             }
-                            if starter_prompt_chip(
-                                &mut cols[1],
-                                p,
-                                "职业红线评审",
-                                "按当前职业场景规范做架构与安全验收",
-                                "自动注入专属领域红线，输出 <=450 字金字塔结论",
-                                Tone::Warning,
-                            ) {
-                                self.chat_input = "请严格依据当前职业场景包的领域红线，对本项目架构与核心模块进行一次验收评估，按结论先行输出 3 条最高优先级改进项。".into();
+                            if btn_ghost(ui, p, "软压").on_hover_text("0.6E 热缓软压").clicked() {
+                                let n = self.orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
+                                self.set_toast(format!("0.6E 软压完成：折叠 {} 条消息，FTS5 原文永久保留", n));
                             }
-                        });
-                    });
-                }
-
-                if is_busy {
-                    let preview = self.orch.streaming_preview.lock().map(|s| s.clone()).unwrap_or_default();
-                    let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
-                    centered_column(ui, 860.0, |ui, _| {
-                        surface_card(ui, p, |ui| {
-                            ui.horizontal(|ui| {
-                                assistant_avatar(ui, p);
-                                pill_badge(ui, p, "实时流式生成中", Tone::Warning);
-                                ui.label(RichText::new(&beat).color(p.fg_muted).size(12.0));
-                            });
-                            ui.add_space(6.0);
-                            if preview.is_empty() {
-                                ui.label(RichText::new("正在读取工作区上下文与 70/30 账本...").color(p.fg_subtle));
-                            } else {
-                                rich_markdown_block(ui, p, &preview);
-                            }
-                        });
-                    });
-                }
-            });
-
-        ui.add_space(8.0);
-
-        // Unified Mainstream Bottom-Docked Rounded Composer Card (Cursor / Claude Desktop / ZCode style)
-        centered_column(ui, 860.0, |ui, _| {
-            let comp_id = ui.make_persistent_id("fd_main_composer");
-            let focused = ctx.memory(|m| m.has_focus(comp_id));
-            let comp_stroke = if focused {
-                Stroke::new(1.5_f32, p.brand)
-            } else {
-                Stroke::new(1.0_f32, p.border_strong)
-            };
-            Frame::NONE
-                .fill(p.card)
-                .corner_radius(CornerRadius::same(13))
-                .stroke(comp_stroke)
-                .inner_margin(Margin::symmetric(15, 11))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        let hint = if self.orch.mode() == InteractionMode::Direct {
-                            "单线直聊模式 (K=1 · 零协调税)：直接描述你想改的文件或问题，Ctrl+Enter 立即发送..."
-                        } else {
-                            "永久连续主线（无新建对话按钮 · FTS5 跨月记忆）：交代目标、并发拆单或追问历史决策..."
-                        };
-                        let te = ui.add(
-                            egui::TextEdit::multiline(&mut self.chat_input)
-                                .id(comp_id)
-                                .frame(false)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY)
-                                .hint_text(RichText::new(hint).color(p.fg_subtle)),
-                        );
-
-                        let ctrl_enter = te.has_focus()
-                            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-
-                        ui.add_space(6.0);
-                        hairline_divider(ui, p);
-                        ui.add_space(7.0);
-                        ui.horizontal(|ui| {
-                            let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
-                            egui::ComboBox::from_id_salt("fd_engine_selector")
-                                .selected_text(if self.selected_cli.is_empty() {
-                                    "引擎 · 内置纯 Rust BYOK".to_string()
-                                } else {
-                                    format!("外部 CLI · {}", self.selected_cli)
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.selected_cli, String::new(), "内置纯 Rust BYOK（默认）");
-                                    for d in drivers.iter().filter(|d| d.installed) {
-                                        ui.selectable_value(&mut self.selected_cli, d.id.clone(), format!("CLI: {}", d.name));
-                                    }
-                                });
-
-                            ui.label(RichText::new("原文永存 SQLite FTS5").color(p.fg_subtle).size(11.2));
-
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                let can_send = !is_busy && !self.chat_input.trim().is_empty();
-                                let send_clicked = btn_primary_kbd(ui, p, "发送", Some("Ctrl ↵"), can_send).clicked();
-                                if can_send && (send_clicked || ctrl_enter) {
-                                    let text = std::mem::take(&mut self.chat_input);
-                                    self.send_chat_async(text, ctx);
-                                }
-                            });
                         });
                     });
                 });
-        });
+            });
+        hairline_divider(ui, p);
+
+        // Inner padded chat stream + bottom-docked Orca Composer (crisp bottom breathing margin)
+        let composer_h = 126.0;
+        let feed_h = (pane_h - 37.0 - composer_h - 18.0).max(160.0);
+        let msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
+
+        Frame::NONE
+            .inner_margin(Margin { left: 18, right: 18, top: 12, bottom: 10 })
+            .show(ui, |ui| {
+                ui.set_width((pane_w - 36.0).max(180.0));
+
+                egui::ScrollArea::vertical()
+                    .id_salt("orca_chat_stream")
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(feed_h)
+                    .max_height(feed_h)
+                    .stick_to_bottom(msgs.len() > 1 || is_busy)
+                    .show(ui, |ui| {
+                        // Subtle Orca Agent Context Header
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4.5, p.orange);
+                            ui.label(RichText::new("FocusDeck Steward").color(p.fg_muted).strong().size(12.2));
+                            let prof = get_profession(&self.orch.profession_id());
+                            ui.label(RichText::new(format!("· {}", prof.name)).color(p.fg_subtle).size(11.5));
+                        });
+                        ui.add_space(6.0);
+
+                        // Quiet monochrome inline API Key setup (only when unconfigured & not dismissed)
+                        if no_providers && !self.onboarding_dismissed {
+                            Frame::NONE
+                                .fill(p.card)
+                                .corner_radius(CornerRadius::same(10))
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("连接主力模型 (BYOK)").color(p.fg).strong().size(12.4));
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                if btn_ghost(ui, p, "×").clicked() {
+                                                    self.onboarding_dismissed = true;
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(5.0);
+                                        let presets = provider_presets();
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                                            for (i, pr) in presets.iter().take(6).enumerate() {
+                                                let active = self.ob_preset_idx == i;
+                                                let r = if active {
+                                                    btn_primary(ui, p, pr.name)
+                                                } else {
+                                                    btn_secondary(ui, p, pr.name)
+                                                };
+                                                if r.clicked() {
+                                                    self.ob_preset_idx = i;
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            let pr = &presets[self.ob_preset_idx];
+                                            let hint = if pr.requires_key { "粘贴 API Key (sk-...)" } else { "Ollama 离线可直接激活" };
+                                            studio_text_input(ui, p, &mut self.ob_api_key, hint, true, (ui.available_width() - 82.0).max(120.0));
+                                            let ok = !pr.requires_key || !self.ob_api_key.trim().is_empty();
+                                            if btn_primary_kbd(ui, p, "激活", None, ok).clicked() && ok {
+                                                let _ = self.orch.save_provider(
+                                                    pr.kind,
+                                                    pr.name.into(),
+                                                    pr.base_url.into(),
+                                                    self.ob_api_key.clone(),
+                                                    pr.default_model.into(),
+                                                    pr.fast_model.into(),
+                                                    true,
+                                                );
+                                                self.ob_api_key.clear();
+                                                self.onboarding_dismissed = true;
+                                                self.set_toast(format!("已激活 {} ({})", pr.name, pr.default_model));
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(12.0);
+                        }
+
+                        // Borderless Orca Message Stream (zero card borders on assistant text!)
+                        for m in &msgs {
+                            if m.role == "user" {
+                                orca_user_bubble(ui, p, &m.content);
+                                ui.add_space(14.0);
+                            } else {
+                                rich_markdown_block(ui, p, &m.content);
+                                if !m.tool_calls.is_empty() {
+                                    ui.add_space(6.0);
+                                    for tc in &m.tool_calls {
+                                        let saved = tc.raw_output_chars.saturating_sub(tc.compressed_chars);
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("›").monospace().color(p.fg_subtle).size(12.0));
+                                            ui.label(RichText::new(&tc.name).monospace().color(p.fg_muted).size(11.6));
+                                            if saved > 0 {
+                                                ui.label(RichText::new(format!("ACI -{} chars", saved)).monospace().color(p.success_fg).size(10.8));
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if btn_ghost(ui, p, "复制").clicked() {
+                                        ctx.copy_text(m.content.clone());
+                                        self.set_toast("已复制到剪贴板");
+                                    }
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · Turn #{}",
+                                            m.model_label.as_deref().unwrap_or("Pure Rust"),
+                                            m.turn
+                                        ))
+                                        .color(p.fg_subtle)
+                                        .size(10.8),
+                                    );
+                                    if m.compacted {
+                                        pill_badge(ui, p, "0.6E 软压", Tone::Neutral);
+                                    }
+                                });
+                                ui.add_space(16.0);
+                            }
+                        }
+
+                        // Orca `Update from worker` quiet cards for recent background tasks
+                        for t in tasks.iter().take(2) {
+                            let st_col = match t.status {
+                                TaskStatus::Done => p.success,
+                                TaskStatus::Stalled | TaskStatus::Failed => p.danger,
+                                _ => p.warning,
+                            };
+                            orca_worker_update_card(
+                                ui,
+                                p,
+                                &t.title,
+                                &format!("{} · {}τ", t.routed_model, t.token_ledger.weighted_tau),
+                                if t.last_summary.is_empty() { "后台隔离 Worktree 执行中..." } else { &t.last_summary },
+                                st_col,
+                            );
+                            ui.add_space(10.0);
+                        }
+
+                        if is_busy {
+                            let preview = self.orch.streaming_preview.lock().map(|s| s.clone()).unwrap_or_default();
+                            let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().circle_stroke(r.center(), 4.0, Stroke::new(1.6_f32, p.warning));
+                                ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg_muted).size(12.0));
+                            });
+                            if !preview.is_empty() {
+                                ui.add_space(6.0);
+                                rich_markdown_block(ui, p, &preview);
+                            }
+                        }
+                    });
+
+                ui.add_space(6.0);
+
+                // ORCA SIGNATURE COMPOSER BOX (`Ask anything, @ to mention files...` + bottom `+ 🛡 Mode  Model v  ↑`)
+                let comp_id = ui.make_persistent_id("orca_composer_input");
+                let focused = ctx.memory(|m| m.has_focus(comp_id));
+                Frame::NONE
+                    .fill(p.card)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0_f32, if focused { p.fg_subtle } else { p.border_strong }))
+                    .inner_margin(Margin::symmetric(13, 10))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            let hint = if self.orch.mode() == InteractionMode::Direct {
+                                "Ask anything (K=1 单线直聊 · 零协调税), Ctrl+Enter 发送..."
+                            } else {
+                                "Ask anything, @ to mention files, Ctrl+K 拆单并行..."
+                            };
+                            let te = ui.add(
+                                egui::TextEdit::multiline(&mut self.chat_input)
+                                    .id(comp_id)
+                                    .frame(false)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text(RichText::new(hint).color(p.fg_subtle)),
+                            );
+                            let ctrl_enter = te.has_focus()
+                                && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if btn_ghost(ui, p, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
+                                    self.show_dispatch_modal = true;
+                                }
+
+                                // Orca `🛡 Full access v` style Mode/Guardrail toggle
+                                let cur_mode = self.orch.mode();
+                                let mode_lbl = if cur_mode == InteractionMode::Steward {
+                                    "管家 K≥3 ▾"
+                                } else {
+                                    "直聊 K=1 ▾"
+                                };
+                                let mode_col = if cur_mode == InteractionMode::Steward { p.warning_fg } else { p.fg_muted };
+                                if ui.add(
+                                    egui::Button::new(RichText::new(mode_lbl).color(mode_col).size(11.6))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                ).on_hover_text("一键切换：常驻管家 K≥3 / 单线直聊 K=1").clicked() {
+                                    let next = if cur_mode == InteractionMode::Steward {
+                                        InteractionMode::Direct
+                                    } else {
+                                        InteractionMode::Steward
+                                    };
+                                    let _ = self.orch.set_mode(next);
+                                    self.set_toast(if next == InteractionMode::Direct {
+                                        "已切换：单线直聊 K=1（零协调税）"
+                                    } else {
+                                        "已切换：常驻管家 K≥3（并发拆单隔离）"
+                                    });
+                                }
+
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let can_send = !is_busy && !self.chat_input.trim().is_empty();
+                                    let clicked = orca_send_circle_btn(ui, p, can_send).clicked();
+                                    if can_send && (clicked || ctrl_enter) {
+                                        let text = std::mem::take(&mut self.chat_input);
+                                        self.send_chat_async(text, ctx);
+                                    }
+
+                                    let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
+                                    let active_model = self
+                                        .orch
+                                        .store
+                                        .list_providers()
+                                        .into_iter()
+                                        .find(|x| x.is_default)
+                                        .map(|x| x.default_model)
+                                        .unwrap_or_else(|| "BYOK".into());
+                                    egui::ComboBox::from_id_salt("orca_model_combo")
+                                        .selected_text(if self.selected_cli.is_empty() {
+                                            active_model
+                                        } else {
+                                            format!("CLI: {}", self.selected_cli)
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut self.selected_cli, String::new(), "内置纯 Rust BYOK");
+                                            for d in drivers.iter().filter(|d| d.installed) {
+                                                ui.selectable_value(&mut self.selected_cli, d.id.clone(), format!("CLI: {}", d.name));
+                                            }
+                                        });
+                                });
+                            });
+                        });
+                    });
+            });
+    }
+
+    /// Exact mirror of Orca's Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
+    fn render_orca_diff_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        pane_w: f32,
+        pane_h: f32,
+    ) {
+        // 36px Tab Strip ("All Changes")
+        Frame::NONE
+            .fill(p.tab_strip)
+            .corner_radius(CornerRadius { nw: 0, ne: 10, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let tab_label = if let Some(ref sf) = self.selected_diff_file {
+                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 22)
+                        } else {
+                            "All Changes".into()
+                        };
+                        orca_pane_tab(ui, p, &tab_label, Some(p.success), true);
+                        if self.selected_diff_file.is_some() && btn_ghost(ui, p, "全部").clicked() {
+                            self.selected_diff_file = None;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "×").on_hover_text("收起 Diff 分屏").clicked() {
+                                self.split_diff_open = false;
+                            }
+                            if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
+                                self.refresh_workspace_views();
+                            }
+                        });
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        // Sub-header: `N changed files vs main`
+        let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+        Frame::NONE
+            .fill(p.canvas)
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} changed files vs {}", self.diff_cache.2.len(), branch))
+                            .color(p.fg_muted)
+                            .size(11.8),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new("点击变更行写批注").color(p.fg_subtle).size(10.8));
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        let body_h = (pane_h - 72.0).max(160.0);
+        egui::ScrollArea::vertical()
+            .id_salt("orca_all_changes_scroll")
+            .auto_shrink([false, false])
+            .max_height(body_h)
+            .show(ui, |ui| {
+                if !self.diff_cache.0 {
+                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.label(RichText::new("当前目录尚未初始化 Git 仓库。").color(p.fg_subtle));
+                    });
+                    return;
+                }
+                if self.diff_cache.2.is_empty() {
+                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.label(RichText::new("工作区干净，暂无未提交变更。").color(p.success_fg));
+                    });
+                    return;
+                }
+
+                let files: Vec<FileDiff> = self
+                    .diff_cache
+                    .2
+                    .iter()
+                    .filter(|f| self.selected_diff_file.as_ref().map(|s| s == &f.path).unwrap_or(true))
+                    .cloned()
+                    .collect();
+
+                for f in files {
+                    // Orca File Header Strip (`src/checkout/total.ts     +2 -4  撤销`)
+                    Frame::NONE
+                        .fill(p.tab_strip)
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.allocate_ui(Vec2::new((pane_w - 24.0).max(140.0), 22.0), |ui| {
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_ghost(ui, p, "撤销").on_hover_text("撤销此文件未提交修改").clicked() {
+                                        match revert_single_file(&self.orch.workspace_dir(), &f.path) {
+                                            Ok(m) => {
+                                                self.set_toast(m);
+                                                self.refresh_workspace_views();
+                                            }
+                                            Err(e) => self.set_toast(e),
+                                        }
+                                    }
+                                    ui.label(RichText::new(format!("-{}", f.deletions)).monospace().color(p.danger_fg).size(11.4));
+                                    ui.label(RichText::new(format!("+{}", f.additions)).monospace().color(p.success_fg).size(11.4));
+                                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&f.path).monospace().color(p.fg).size(11.6),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&f.path);
+                                    });
+                                });
+                            });
+                        });
+                    hairline_divider(ui, p);
+
+                    // Orca Line-Numbered Diff Rows
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut line_no: usize = 0;
+                    for (idx, dl) in f.lines.iter().take(90).enumerate() {
+                        if dl.text.starts_with("diff --git")
+                            || dl.text.starts_with("index ")
+                            || dl.text.starts_with("--- ")
+                            || dl.text.starts_with("+++ ")
+                        {
+                            continue;
+                        }
+                        if dl.kind == '@' {
+                            if let Some(plus_pos) = dl.text.find('+') {
+                                let num_str: String = dl.text[plus_pos + 1..]
+                                    .chars()
+                                    .take_while(|c| c.is_ascii_digit())
+                                    .collect();
+                                if let Ok(n) = num_str.parse::<usize>() {
+                                    line_no = n.saturating_sub(1);
+                                }
+                            }
+                        } else if dl.kind != '-' {
+                            line_no += 1;
+                        }
+
+                        let (row_bg, txt_col, gutter_sign) = match dl.kind {
+                            '+' => (p.diff_add_bg, p.diff_add_fg, "+"),
+                            '-' => (p.diff_del_bg, p.diff_del_fg, "-"),
+                            '@' => (p.diff_hunk_bg, p.diff_hunk_fg, " "),
+                            _ => (Color32::TRANSPARENT, p.fg_muted, " "),
+                        };
+                        let num_txt = if dl.kind == '@' || dl.kind == '-' {
+                            "   ".to_string()
+                        } else {
+                            format!("{:>3}", line_no)
+                        };
+
+                        let row_resp = Frame::NONE
+                            .fill(row_bg)
+                            .inner_margin(Margin::symmetric(8, 1))
+                            .show(ui, |ui| {
+                                ui.set_width((pane_w - 16.0).max(140.0));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(RichText::new(&num_txt).monospace().color(p.fg_subtle).size(11.0));
+                                    ui.label(RichText::new(gutter_sign).monospace().color(txt_col).size(11.0));
+                                    let code_str = if dl.kind == '+' || dl.kind == '-' {
+                                        dl.text.get(1..).unwrap_or(&dl.text)
+                                    } else {
+                                        dl.text.as_str()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(code_str).monospace().color(txt_col).size(11.2),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                })
+                                .inner
+                            })
+                            .inner;
+
+                        if row_resp.on_hover_text("点击写 Orca 行级批注直发 Agent").clicked() {
+                            self.annotate_target = Some((f.path.clone(), idx, dl.text.clone()));
+                        }
+
+                        // Orca Inline Floating Annotation Bubble directly under the clicked line (`orca_diff.jpg`!)
+                        if let Some((ref af, aidx, ref al)) = self.annotate_target.clone() {
+                            if af == &f.path && aidx == idx {
+                                Frame::NONE
+                                    .inner_margin(Margin::symmetric(16, 6))
+                                    .show(ui, |ui| {
+                                        Frame::NONE
+                                            .fill(p.card)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .stroke(Stroke::new(1.0_f32, p.border_strong))
+                                            .inner_margin(Margin::symmetric(12, 10))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("Note line {}", line_no.max(1)))
+                                                                .color(p.fg)
+                                                                .strong()
+                                                                .size(12.0),
+                                                        );
+                                                        pill_badge(ui, p, "AI note", Tone::Purple);
+                                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                            if btn_ghost(ui, p, "×").clicked() {
+                                                                self.annotate_target = None;
+                                                            }
+                                                        });
+                                                    });
+                                                    ui.add_space(5.0);
+                                                    studio_text_input(
+                                                        ui,
+                                                        p,
+                                                        &mut self.annotate_note,
+                                                        "输入精修意见，直发给 Agent...",
+                                                        false,
+                                                        f32::INFINITY,
+                                                    );
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal(|ui| {
+                                                        let ok = !self.annotate_note.trim().is_empty();
+                                                        if btn_primary_kbd(ui, p, "发给 Agent", None, ok).clicked() && ok {
+                                                            let note = std::mem::take(&mut self.annotate_note);
+                                                            let orch = Arc::clone(&self.orch);
+                                                            let f_path = af.clone();
+                                                            let l_txt = al.clone();
+                                                            let c = ctx.clone();
+                                                            self.rt.spawn(async move {
+                                                                let _ = orch.send_diff_line_annotation(&f_path, &l_txt, &note).await;
+                                                                c.request_repaint();
+                                                            });
+                                                            self.annotate_target = None;
+                                                            self.set_toast("已将行级批注发送给 Agent！");
+                                                        }
+                                                        if btn_ghost(ui, p, "取消").clicked() {
+                                                            self.annotate_target = None;
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                    });
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+    }
+
+    /// Orca Far-Right Compact Inspector (Changes FILES list, Project Tree, Terminal, FTS5 Memory).
+    fn render_inspector(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        match self.inspector_tab {
+            InspectorTab::Changes => {
+                let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+                let total_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
+                let total_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
+
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    paint_icon(ui.painter(), r.center(), NavIcon::GitBranch, p.fg_muted);
+                    ui.label(RichText::new(branch).color(p.fg).strong().size(12.2));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(11.2));
+                        ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(11.2));
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if btn_secondary(ui, p, "+ 隐式检查点").on_hover_text("Hidden Git Ref 无痕快照").clicked() {
+                        let cwd = self.orch.workspace_dir();
+                        match create_hidden_checkpoint(&cwd, "manual", 0, "手动隐式检查点") {
+                            Some(cp) => {
+                                let _ = self.orch.store.add_checkpoint(&cp);
+                                self.set_toast(format!("已创建隐式快照 {}", &cp.commit_hash[..7.min(cp.commit_hash.len())]));
+                            }
+                            None => self.set_toast("快照失败：请确认当前目录已初始化 Git 仓库"),
+                        }
+                    }
+                    if btn_ghost(ui, p, "↻").clicked() {
+                        self.refresh_workspace_views();
+                    }
+                });
+                ui.add_space(10.0);
+
+                // Orca `FILES N        View all` header
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("FILES  {}", self.diff_cache.2.len())).color(p.fg_subtle).strong().size(10.8));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "View all").clicked() {
+                            self.selected_diff_file = None;
+                            self.tab = MainTab::Chat;
+                            self.split_diff_open = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                egui::ScrollArea::vertical().id_salt("orca_insp_files").show(ui, |ui| {
+                    if self.diff_cache.2.is_empty() {
+                        ui.label(RichText::new("暂无未提交变更").color(p.fg_subtle).size(11.8));
+                    } else {
+                        let files = self.diff_cache.2.clone();
+                        for f in files {
+                            let is_sel = self.selected_diff_file.as_deref() == Some(f.path.as_str());
+                            let (dir_part, name_part) = match f.path.rsplit_once('/') {
+                                Some((d, n)) => (d, n),
+                                None => ("", f.path.as_str()),
+                            };
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                            if ui.is_rect_visible(rect) {
+                                let pnt = ui.painter();
+                                let bg = if is_sel {
+                                    p.card_selected
+                                } else if resp.hovered() {
+                                    p.hover_bg
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                pnt.rect_filled(rect, CornerRadius::same(6), bg);
+                                paint_icon(pnt, egui::pos2(rect.left() + 10.0, rect.center().y), NavIcon::File, p.fg_subtle);
+
+                                // Right stats: +N -M M
+                                let stats = format!("+{} -{}", f.additions, f.deletions);
+                                pnt.text(
+                                    egui::pos2(rect.right() - 18.0, rect.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    &stats,
+                                    egui::FontId::monospace(10.2),
+                                    p.success_fg,
+                                );
+                                pnt.text(
+                                    egui::pos2(rect.right() - 6.0, rect.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    "M",
+                                    egui::FontId::monospace(10.2),
+                                    p.warning_fg,
+                                );
+
+                                let name_w = (rect.width() - 96.0).max(50.0);
+                                let disp = if dir_part.is_empty() {
+                                    truncate_chars(name_part, (name_w / 7.0) as usize)
+                                } else {
+                                    truncate_chars(&format!("{}  {}", name_part, dir_part), (name_w / 6.5) as usize)
+                                };
+                                pnt.text(
+                                    egui::pos2(rect.left() + 22.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    disp,
+                                    egui::FontId::proportional(11.5),
+                                    p.fg,
+                                );
+                            }
+                            if resp.on_hover_text(&f.path).clicked() {
+                                self.selected_diff_file = Some(f.path.clone());
+                                self.tab = MainTab::Chat;
+                                self.split_diff_open = true;
+                            }
+                        }
+                    }
+                });
+            }
+            InspectorTab::FilesAndCkpt => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("/{}", self.rel_dir)).monospace().color(p.fg).strong().size(11.6));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "↻").clicked() {
+                            self.refresh_workspace_views();
+                        }
+                        if !self.rel_dir.is_empty() && btn_ghost(ui, p, "上级").clicked() {
+                            if let Some(pos) = self.rel_dir.rfind('/') {
+                                self.rel_dir.truncate(pos);
+                            } else {
+                                self.rel_dir.clear();
+                            }
+                            self.refresh_workspace_views();
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().id_salt("orca_insp_tree").show(ui, |ui| {
+                    let entries = self.file_entries.clone();
+                    for e in entries {
+                        let icon = if e.is_dir { NavIcon::Folder } else { NavIcon::File };
+                        if orca_sub_row(ui, p, icon, &e.name, e.git_status.as_deref().unwrap_or(""), false) {
+                            if e.is_dir {
+                                self.rel_dir = e.rel_path.clone();
+                                self.refresh_workspace_views();
+                            } else if let Ok(txt) = fs::read_to_string(self.orch.workspace_dir().join(&e.rel_path)) {
+                                self.preview_file = Some((e.rel_path.clone(), txt.chars().take(6000).collect()));
+                            }
+                        }
+                    }
+                    if let Some((path, content)) = self.preview_file.clone() {
+                        ui.add_space(8.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&path).monospace().color(p.fg).size(11.2));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "×").clicked() {
+                                    self.preview_file = None;
+                                }
+                            });
+                        });
+                        egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                            ui.label(RichText::new(&content).monospace().color(p.fg_muted).size(10.5));
+                        });
+                    }
+                    ui.add_space(10.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("HIDDEN CHECKPOINTS").color(p.fg_subtle).strong().size(10.5));
+                    for cp in self.orch.store.list_checkpoints(None).into_iter().take(12) {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&cp.summary).color(p.fg_muted).size(11.2));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "回滚").clicked() {
+                                    match self.orch.rollback_checkpoint(&cp.id) {
+                                        Ok(m) => {
+                                            self.set_toast(m);
+                                            self.refresh_workspace_views();
+                                        }
+                                        Err(e) => self.set_toast(e),
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+            InspectorTab::Terminal => {
+                ui.label(RichText::new("NATIVE TERMINAL").color(p.fg_subtle).strong().size(10.8));
+                ui.add_space(4.0);
+                let te = studio_text_input(ui, p, &mut self.term_cmd, "cargo test / git status", false, f32::INFINITY);
+                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.term_cmd.trim().is_empty() {
+                    let cmd = std::mem::take(&mut self.term_cmd);
+                    let _ = self.orch.run_terminal(&cmd);
+                    self.refresh_workspace_views();
+                }
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().id_salt("orca_insp_term").show(ui, |ui| {
+                    let hist = self.orch.terminal_history.lock().map(|h| h.clone()).unwrap_or_default();
+                    for (cmd, output, code) in hist {
+                        Frame::NONE
+                            .fill(p.card)
+                            .corner_radius(CornerRadius::same(7))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(format!("$ {} (exit {})", cmd, code)).monospace().color(p.fg).size(11.0));
+                                    if !output.is_empty() {
+                                        ui.label(RichText::new(&output).monospace().color(p.fg_muted).size(10.4));
+                                    }
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                });
+            }
+            InspectorTab::Memory => {
+                ui.label(RichText::new("SQLITE FTS5 RECALL").color(p.fg_subtle).strong().size(10.8));
+                ui.add_space(4.0);
+                let qr = studio_text_input(ui, p, &mut self.recall_query, "输入关键词回车秒搜...", false, f32::INFINITY);
+                if qr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.recall_hits = self.orch.store.search_recall(&self.recall_query, None, 1);
+                }
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().id_salt("orca_insp_mem").show(ui, |ui| {
+                    for h in &self.recall_hits {
+                        ui.label(RichText::new(format!("Turn #{} · {}", h.turn, h.role)).color(p.fg).strong().size(11.0));
+                        ui.label(RichText::new(&h.snippet).color(p.fg_muted).size(11.0));
+                        ui.add_space(5.0);
+                    }
+                    hairline_divider(ui, p);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("70/30 LEDGER").color(p.fg_subtle).strong().size(10.5));
+                    for item in self.orch.store.list_ledger(true) {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("[{}] {}", item.kind, item.content)).color(p.fg_muted).size(11.0));
+                        });
+                    }
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("DEAD-END TOMBSTONES").color(p.fg_subtle).strong().size(10.5));
+                    for de in self.orch.store.list_dead_ends() {
+                        ui.label(RichText::new(format!("× {} -> {}", de.problem, de.reason)).color(p.danger_fg).size(11.0));
+                    }
+                });
+            }
+        }
+    }
+
+    /// Shell wrapper for secondary views (Cockpit, Workers, Goldmines, Workflows, Notify, Providers) inside the floating card.
+    fn render_secondary_tab_shell(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        tasks: &[Task],
+        unread_l2: &[focusdeck_core::types::OutboxItem],
+        roi: &focusdeck_core::types::RealRoiSummary,
+    ) {
+        let title = match self.tab {
+            MainTab::Cockpit => "专注拍板台 (L2)",
+            MainTab::Workers => "受管会话池",
+            MainTab::Goldmines => "7 大金矿 & 体检",
+            MainTab::Workflows => "职业包 & 工作流",
+            MainTab::Notify => "14 渠道提醒",
+            MainTab::Providers => "模型 & CLI & 护栏",
+            MainTab::Chat => "工作台",
+        };
+        Frame::NONE
+            .fill(p.tab_strip)
+            .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.allocate_ui(Vec2::new((ui.available_width() - 4.0).max(160.0), 26.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if !self.sidebar_open && btn_ghost(ui, p, "›").clicked() {
+                            self.sidebar_open = true;
+                        }
+                        if orca_pane_tab(ui, p, "← 返回对话分屏", None, false) {
+                            self.tab = MainTab::Chat;
+                        }
+                        orca_pane_tab(ui, p, title, Some(p.success), true);
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if !self.inspector_open && btn_ghost(ui, p, "‹").clicked() {
+                                self.inspector_open = true;
+                            }
+                            if btn_primary_kbd(ui, p, "+ 派发任务", Some("Ctrl K"), true).clicked() {
+                                self.show_dispatch_modal = true;
+                            }
+                        });
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        Frame::NONE
+            .inner_margin(Margin::symmetric(20, 14))
+            .show(ui, |ui| match self.tab {
+                MainTab::Cockpit => self.render_cockpit_view(ui, p, unread_l2, roi),
+                MainTab::Workers => self.render_workers_view(ui, p, tasks),
+                MainTab::Goldmines => self.render_goldmines_view(ui, p),
+                MainTab::Workflows => self.render_workflows_view(ui, p),
+                MainTab::Notify => self.render_notify_view(ui, ctx, p),
+                MainTab::Providers => self.render_providers_view(ui, ctx, p),
+                MainTab::Chat => {}
+            });
     }
 
     fn render_cockpit_view(
@@ -911,14 +1707,9 @@ impl FocusDeckApp {
             p,
             "专注拍板台 (L2 金字塔门禁)",
             "把时间留给关键拍板：仅展示通过验真的交付、16 故障归因停滞、高危红线与 L5 自进化提案",
-            |ui| {
-                if btn_primary(ui, p, "+ 派发任务").clicked() {
-                    self.show_dispatch_modal = true;
-                }
-            },
+            |_| {},
         );
 
-        // 4-Column Apple Sequoia KPI Grid (true equal-width vertical columns)
         ui.columns(4, |cols| {
             kpi_tile(
                 &mut cols[0],
@@ -928,7 +1719,7 @@ impl FocusDeckApp {
                 &unread_l2.len().to_string(),
                 if unread_l2.is_empty() { "当前零打扰" } else { "建议按序拍板" },
                 (unread_l2.len() as f32 / 5.0).min(1.0),
-                if unread_l2.is_empty() { Tone::Success } else { Tone::Warning },
+                if unread_l2.is_empty() { Tone::Success } else { Tone::Orange },
             );
             kpi_tile(
                 &mut cols[1],
@@ -963,12 +1754,10 @@ impl FocusDeckApp {
         });
 
         ui.add_space(14.0);
-
         if unread_l2.is_empty() {
             if empty_state(
                 ui,
                 p,
-                "✓",
                 "当前零打扰，专注当下",
                 "后台隔离 Worker 正在静默推进；只有通过验真的交付、高危红线、停滞诊断或 L5 护栏提案才会浮现到这里。",
                 Some("+ 派发新的后台并发任务"),
@@ -989,7 +1778,7 @@ impl FocusDeckApp {
                         } else if item.kind == "l5_proposal" {
                             Tone::Purple
                         } else {
-                            Tone::Brand
+                            Tone::Orange
                         };
                         let label = if item.high_stakes_blocked {
                             "高危红线"
@@ -998,83 +1787,46 @@ impl FocusDeckApp {
                         } else if item.kind == "l5_proposal" {
                             "L5 自进化"
                         } else {
-                            "L2 拍板"
+                            "Needs You"
                         };
                         pill_badge(ui, p, label, tone);
-                        ui.label(RichText::new(&item.title).color(p.fg).strong().size(15.0));
+                        ui.label(RichText::new(&item.title).color(p.fg).strong().size(14.5));
                     });
-
                     if let Some(ref d) = item.diagnosis {
                         ui.add_space(6.0);
                         tinted_card(ui, p, Tone::Danger, |ui| {
                             ui.label(
-                                RichText::new(format!("Layer Doctor 归因: {} · {}", d.layer.label(), d.title))
+                                RichText::new(format!("#{:02} · {} — {}", d.code, d.layer.label(), d.title))
                                     .color(p.danger_fg)
                                     .strong()
-                                    .size(12.5),
+                                    .size(12.2),
                             );
-                            ui.label(RichText::new(format!("证据: {}  |  一键根治建议: {}", d.evidence, d.one_click_cure)).color(p.fg_muted).size(12.0));
+                            ui.label(RichText::new(&d.one_click_cure).color(p.fg_muted).size(12.0));
                         });
                     }
-
-                    ui.add_space(6.0);
-                    Frame::NONE
-                        .fill(p.input_bg)
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            rich_markdown_block(ui, p, &item.summary);
-                        });
-
+                    ui.add_space(8.0);
+                    rich_markdown_block(ui, p, &item.summary);
                     ui.add_space(10.0);
+
                     let mut note = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
-                    let mut need_refresh = false;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut note)
-                                .hint_text("可选：放行备注或返工修正方向...")
-                                .desired_width(260.0),
-                        );
-                        let _guard = self.rt.enter();
-                        if btn_tone(ui, p, "拍板放行", Tone::Success).clicked() {
-                            if let Ok(msg) = self.orch.act_outbox(&item.id, "approve", &note) {
-                                self.set_toast(msg);
-                                need_refresh = true;
+                    let mut refresh = false;
+                    ui.horizontal(|ui| {
+                        studio_text_input(ui, p, &mut note, "可选补充意见或返工指示...", false, 280.0);
+                        if btn_primary(ui, p, "拍板放行").clicked() {
+                            if let Ok(m) = self.orch.act_outbox(&item.id, "approve", &note) {
+                                self.set_toast(m);
+                                refresh = true;
                             }
                         }
-                        if item.budget_fuse_tripped {
-                            if let Some(ref tid) = item.task_id {
-                                if btn_primary(ui, p, "扩容 +150K τ").clicked() {
-                                    if let Ok(msg) = self.orch.grant_budget(tid, 150_000) {
-                                        self.set_toast(msg);
-                                    }
-                                }
+                        if btn_tone(ui, p, "打回返工", Tone::Orange).clicked() {
+                            let reason = if note.is_empty() { "按验真清单打回" } else { &note };
+                            if let Ok(m) = self.orch.act_outbox(&item.id, "rework", reason) {
+                                self.set_toast(m);
                             }
-                        }
-                        if btn_secondary(ui, p, "↺ 升模返工").clicked() {
-                            if let Ok(msg) = self.orch.act_outbox(&item.id, "rework", &note) {
-                                self.set_toast(msg);
-                            }
-                        }
-                        if let Some(ref cid) = item.checkpoint_id {
-                            if btn_tone(ui, p, "⟲ 无痕回滚", Tone::Danger).clicked() {
-                                match self.orch.rollback_checkpoint(cid) {
-                                    Ok(m) => {
-                                        self.set_toast(m);
-                                        need_refresh = true;
-                                    }
-                                    Err(e) => self.set_toast(e),
-                                }
-                            }
-                        }
-                        if btn_ghost(ui, p, "忽略").clicked() {
-                            let _ = self.orch.act_outbox(&item.id, "dismiss", "");
-                            self.set_toast("已忽略该提醒");
                         }
                     });
                     self.outbox_notes.insert(item.id.clone(), note);
-                    if need_refresh {
+                    if refresh {
                         self.refresh_workspace_views();
                     }
                 });
@@ -1087,76 +1839,38 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            &format!("受管后台会话池 ({})", tasks.len()),
-            "并发同仓自动 Git Worktree 物理隔离 · 实时收敛曲线跟踪 · 既有测试防作弊硬锁",
-            |ui| {
-                if btn_primary(ui, p, "+ 派发新任务").clicked() {
-                    self.show_dispatch_modal = true;
-                }
-            },
+            "受管会话池 (Git Worktree 隔离 + 独立验真 + 3 大诚实出口)",
+            "每个后台 Worker 独占任务隔离与加权 Token 保险丝，禁止修改 Git HEAD 既有测试",
+            |_| {},
         );
-
         if tasks.is_empty() {
             if empty_state(
                 ui,
                 p,
-                "⚙",
-                "后台会话池空闲待命",
-                "所有 Worker 均以 0 Token 休眠；点击下方按钮派发任务，或直接在常驻管家主线中交代多线并行目标。",
-                Some("+ 派发首个后台任务"),
+                "当前暂无后台隔离 Worker",
+                "按 Ctrl+K 或点击右上角「+ 派发任务」启动隔离开发会话。",
+                Some("+ 派发任务"),
             ) {
                 self.show_dispatch_modal = true;
             }
             return;
         }
-
         egui::ScrollArea::vertical().show(ui, |ui| {
             for t in tasks {
-                surface_card(ui, p, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let tone = match t.status {
-                            TaskStatus::Done => Tone::Success,
-                            TaskStatus::Stalled | TaskStatus::Failed => Tone::Danger,
-                            TaskStatus::NeedsReview => Tone::Brand,
-                            _ => Tone::Warning,
-                        };
-                        pill_badge(ui, p, t.status.as_str(), tone);
-                        ui.label(RichText::new(&t.title).color(p.fg).strong().size(14.5));
-                        pill_badge(ui, p, &t.routed_model, Tone::Neutral);
-                        if let Some(ref wt) = t.worktree {
-                            pill_badge(ui, p, &format!("Worktree: {}", wt.branch), Tone::Brand);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{} / {} τ", t.token_ledger.weighted_tau, t.token_cap_tau))
-                                    .monospace()
-                                    .color(p.fg_subtle)
-                                    .size(11.5),
-                            );
-                        });
-                    });
-                    if !t.defect_history.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!("收敛缺陷曲线 (连续 2 轮不降自动 STALL): {:?}", t.defect_history))
-                                .color(p.fg_subtle)
-                                .size(11.8),
-                        );
-                    }
-                    if let Some(ref d) = t.last_diagnosis {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!("三层归因: {} · {} -> {}", d.layer.label(), d.title, d.one_click_cure))
-                                .color(p.danger_fg)
-                                .size(12.2),
-                        );
-                    }
-                    if !t.last_summary.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(&t.last_summary).color(p.fg_muted).size(12.5));
-                    }
-                });
-                ui.add_space(10.0);
+                let st_col = match t.status {
+                    TaskStatus::Done => p.success,
+                    TaskStatus::Stalled | TaskStatus::Failed => p.danger,
+                    _ => p.warning,
+                };
+                orca_worker_update_card(
+                    ui,
+                    p,
+                    &t.title,
+                    &format!("{} · {} / {} τ", t.routed_model, t.token_ledger.weighted_tau, t.token_cap_tau),
+                    if t.last_summary.is_empty() { "后台隔离推进中..." } else { &t.last_summary },
+                    st_col,
+                );
+                ui.add_space(8.0);
             }
         });
     }
@@ -1176,39 +1890,34 @@ impl FocusDeckApp {
                 }
             },
         );
-
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // 3-Layer Visual Health Overview (true equal-width vertical columns)
             ui.columns(3, |cols| {
                 surface_card(&mut cols[0], p, |ui| {
                     pill_badge(ui, p, "HARNESS · 空间层", Tone::Brand);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("工具 · 权限 · 状态 · 传感器").color(p.fg).strong().size(13.2));
+                    ui.label(RichText::new("工具 · 权限 · 状态 · 传感器").color(p.fg).strong().size(13.0));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("• 外部密钥隔离代理\n• ACI 手术刀日志压缩 (#02)\n• 契约越界硬核验 (#01)").color(p.fg_muted).size(12.0));
+                    ui.label(RichText::new("• 外部密钥隔离代理\n• ACI 手术刀日志压缩 (#02)\n• 契约越界硬核验 (#01)").color(p.fg_muted).size(11.8));
                 });
                 surface_card(&mut cols[1], p, |ui| {
                     pill_badge(ui, p, "LOOP · 时间循环层", Tone::Success);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("三大诚实出口 · 收敛检测").color(p.fg).strong().size(13.2));
+                    ui.label(RichText::new("三大诚实出口 · 收敛检测").color(p.fg).strong().size(13.0));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("• 既有测试防作弊硬锁 (#10)\n• 连续 2 轮不降即 STALL (#08)\n• 并行 ALL 防震荡 (#09)").color(p.fg_muted).size(12.0));
+                    ui.label(RichText::new("• 既有测试防作弊硬锁 (#10)\n• 连续 2 轮不降即 STALL (#08)\n• 并行 ALL 防震荡 (#09)").color(p.fg_muted).size(11.8));
                 });
                 surface_card(&mut cols[2], p, |ui| {
                     pill_badge(ui, p, "GRAPH · 结构编排层", Tone::Purple);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("隔离流水线 · 打破致命三角").color(p.fg).strong().size(13.2));
+                    ui.label(RichText::new("隔离流水线 · 打破致命三角").color(p.fg).strong().size(13.0));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("• Triage 只读隔离外部输入\n• 持久 commandId 幂等 (#14)\n• Worktree 物理防踩踏 (#16)").color(p.fg_muted).size(12.0));
+                    ui.label(RichText::new("• Triage 只读隔离外部输入\n• 持久 commandId 幂等 (#14)\n• Worktree 物理防踩踏 (#16)").color(p.fg_muted).size(11.8));
                 });
             });
-
             ui.add_space(12.0);
-
-            // Harness Decay Subtraction Audit
             surface_card(ui, p, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("规则防腐减法体检 (Harness Decay Audit)").color(p.fg).strong().size(14.5));
+                    ui.label(RichText::new("规则防腐减法体检 (Harness Decay Audit)").color(p.fg).strong().size(14.0));
                     pill_badge(ui, p, "防老规则拖慢新强模型", Tone::Warning);
                 });
                 ui.add_space(6.0);
@@ -1216,14 +1925,14 @@ impl FocusDeckApp {
                 if decay.is_empty() {
                     ui.horizontal(|ui| {
                         pill_badge(ui, p, "PASS", Tone::Success);
-                        ui.label(RichText::new("体检通过：当前无过期或零命中的冗余自然语言规则。").color(p.success_fg).size(12.8));
+                        ui.label(RichText::new("体检通过：当前无过期或零命中的冗余自然语言规则。").color(p.success_fg).size(12.5));
                     });
                 } else {
                     for d in decay {
                         ui.horizontal_wrapped(|ui| {
                             pill_badge(ui, p, &format!("{}天 · 命中{}次", d.age_days, d.hit_count), Tone::Warning);
                             ui.label(RichText::new(&d.label).color(p.fg).strong());
-                            ui.label(RichText::new(&d.recommendation).color(p.fg_muted).size(12.0));
+                            ui.label(RichText::new(&d.recommendation).color(p.fg_muted).size(11.8));
                             if d.target_kind == "ledger_rule" && btn_secondary(ui, p, "精简结案").clicked() {
                                 let _ = self.orch.resolve_ledger_rule(&d.target_id);
                                 self.set_toast("已精简冗余旧规则");
@@ -1232,21 +1941,18 @@ impl FocusDeckApp {
                     }
                 }
             });
-
             ui.add_space(12.0);
-
-            // Lethal-Trifecta-Proof 4-Stage Security Matrix
             surface_card(ui, p, |ui| {
-                ui.label(RichText::new("4 步安全隔离矩阵（结构级打破致命三角 Lethal Trifecta）").color(p.fg).strong().size(14.5));
+                ui.label(RichText::new("4 步安全隔离矩阵（结构级打破致命三角 Lethal Trifecta）").color(p.fg).strong().size(14.0));
                 ui.add_space(8.0);
-                egui::Grid::new("fd_trifecta_tbl").striped(true).spacing(Vec2::new(22.0, 8.0)).show(ui, |ui| {
+                egui::Grid::new("orca_trifecta_tbl").striped(true).spacing(Vec2::new(22.0, 8.0)).show(ui, |ui| {
                     for h in ["阶段", "只读隔离", "Shell 权限", "外部通信", "接触不可信原文"] {
-                        ui.label(RichText::new(h).color(p.fg_subtle).strong().size(11.8));
+                        ui.label(RichText::new(h).color(p.fg_subtle).strong().size(11.5));
                     }
                     ui.end_row();
                     for st in [PipelineStage::Triage, PipelineStage::Fix, PipelineStage::Verify, PipelineStage::Review] {
                         let b = stage_permission_boundary(st);
-                        ui.label(RichText::new(format!("{:?}", b.stage)).color(p.fg).strong().size(13.0));
+                        ui.label(RichText::new(format!("{:?}", b.stage)).color(p.fg).strong().size(12.8));
                         pill_badge(ui, p, if b.read_only { "只读" } else { "可写" }, if b.read_only { Tone::Success } else { Tone::Warning });
                         pill_badge(ui, p, if b.allow_shell { "沙盒允许" } else { "禁止" }, if b.allow_shell { Tone::Warning } else { Tone::Success });
                         pill_badge(ui, p, if b.allow_external_comms { "允许" } else { "禁止" }, Tone::Success);
@@ -1254,34 +1960,6 @@ impl FocusDeckApp {
                         ui.end_row();
                     }
                 });
-            });
-
-            ui.add_space(12.0);
-
-            // 5-Minute Readable Execution Traces
-            let traces = self.orch.store.list_traces(30);
-            surface_card(ui, p, |ui| {
-                ui.label(RichText::new(format!("5 分钟可读执行轨迹 ({})", traces.len())).color(p.fg).strong().size(14.5));
-                ui.add_space(6.0);
-                if traces.is_empty() {
-                    ui.label(RichText::new("暂无失败或校验轨迹；派发后台任务后每轮自动留痕。").color(p.fg_muted));
-                } else {
-                    for tr in traces {
-                        ui.horizontal_wrapped(|ui| {
-                            if tr.passed {
-                                pill_badge(ui, p, "PASS", Tone::Success);
-                            } else {
-                                pill_badge(ui, p, &format!("FAIL #{}", tr.fail_code.unwrap_or(7)), Tone::Danger);
-                            }
-                            ui.label(
-                                RichText::new(format!("{} #{} · {}ms · {} τ — {}", tr.task_id, tr.attempt, tr.duration_ms, tr.weighted_tau, tr.detail))
-                                    .monospace()
-                                    .color(p.fg_muted)
-                                    .size(11.8),
-                            );
-                        });
-                    }
-                }
             });
         });
     }
@@ -1294,18 +1972,13 @@ impl FocusDeckApp {
             "切换职业角色自动注入专属红线约束与验收标准，支持绑定并行 ALL 校验命令",
             |_| {},
         );
-
         egui::ScrollArea::vertical().show(ui, |ui| {
             let active_id = self.orch.profession_id();
             surface_card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for prof in all_professions() {
                         let active = prof.id == active_id;
-                        let resp = if active {
-                            btn_primary(ui, p, prof.name)
-                        } else {
-                            btn_secondary(ui, p, prof.name)
-                        };
+                        let resp = if active { btn_primary(ui, p, prof.name) } else { btn_secondary(ui, p, prof.name) };
                         if resp.clicked() {
                             let _ = self.orch.set_profession_id(prof.id);
                             self.set_toast(format!("已切换职业场景：{}", prof.name));
@@ -1314,16 +1987,16 @@ impl FocusDeckApp {
                 });
                 ui.add_space(10.0);
                 let active = get_profession(&active_id);
-                accent_card(ui, p, Tone::Brand, |ui| {
-                    ui.label(RichText::new(format!("{} — {}", active.name, active.tagline)).color(p.fg).strong().size(14.5));
+                accent_card(ui, p, Tone::Orange, |ui| {
+                    ui.label(RichText::new(format!("{} — {}", active.name, active.tagline)).color(p.fg).strong().size(14.0));
                     ui.add_space(6.0);
                     for c in active.hard_constraints {
-                        ui.label(RichText::new(format!("• 红线约束：{}", c)).color(p.fg_muted).size(12.5));
+                        ui.label(RichText::new(format!("• 红线约束：{}", c)).color(p.fg_muted).size(12.2));
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for tpl in active.templates {
-                            if btn_tone(ui, p, &format!("一键套用 · {}", tpl.title), Tone::Brand).clicked() {
+                            if btn_secondary(ui, p, &format!("一键套用 · {}", tpl.title)).clicked() {
                                 self.d_title = tpl.title.into();
                                 self.d_prompt = tpl.prompt.into();
                                 self.d_criteria = tpl.criteria.into();
@@ -1333,23 +2006,21 @@ impl FocusDeckApp {
                     });
                 });
             });
-
             ui.add_space(12.0);
             surface_card(ui, p, |ui| {
-                ui.label(RichText::new("自定义工作流工坊").color(p.fg).strong().size(14.5));
+                ui.label(RichText::new("自定义工作流工坊").color(p.fg).strong().size(14.0));
                 ui.add_space(8.0);
                 ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("工作流名称").color(p.fg_muted).size(11.8));
+                    cols[0].label(RichText::new("工作流名称").color(p.fg_muted).size(11.6));
                     studio_text_input(&mut cols[0], p, &mut self.wf_title, "如：PR 安全审计", false, f32::INFINITY);
-                    cols[1].label(RichText::new("并行校验命令（逗号分隔）").color(p.fg_muted).size(11.8));
+                    cols[1].label(RichText::new("并行校验命令（逗号分隔）").color(p.fg_muted).size(11.6));
                     studio_text_input(&mut cols[1], p, &mut self.wf_checks, "如：cargo test, cargo clippy", false, f32::INFINITY);
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("提示词骨架").color(p.fg_muted).size(11.8));
-                studio_multiline_input(ui, p, &mut self.wf_prompt, "描述执行步骤、关注边界与输出结构...", 2);
+                studio_multiline_input(ui, p, &mut self.wf_prompt, "提示词骨架...", 2);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    studio_text_input(ui, p, &mut self.wf_criteria, "验收标准（可选）", false, (ui.available_width() - 124.0).max(200.0));
+                    studio_text_input(ui, p, &mut self.wf_criteria, "验收标准（可选）", false, (ui.available_width() - 120.0).max(200.0));
                     let ready = !self.wf_title.trim().is_empty() && !self.wf_prompt.trim().is_empty();
                     if btn_primary_kbd(ui, p, "保存工作流", None, ready).clicked() && ready {
                         let checks = self.wf_checks.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -1359,28 +2030,6 @@ impl FocusDeckApp {
                         self.set_toast("已保存自定义工作流");
                     }
                 });
-                let wfs = self.orch.store.list_workflows();
-                if !wfs.is_empty() {
-                    ui.add_space(8.0);
-                    for wf in wfs {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&wf.title).color(p.fg).strong());
-                            ui.label(RichText::new(wf.prompt_skeleton.chars().take(60).collect::<String>()).color(p.fg_muted).size(12.0));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if btn_tone(ui, p, "删除", Tone::Danger).clicked() {
-                                    let _ = self.orch.store.delete_workflow(&wf.id);
-                                }
-                                if btn_primary(ui, p, "启动").clicked() {
-                                    self.d_title = wf.title.clone();
-                                    self.d_prompt = wf.prompt_skeleton.clone();
-                                    self.d_criteria = wf.acceptance_criteria.clone();
-                                    self.d_checks = wf.check_commands.join(", ");
-                                    self.show_dispatch_modal = true;
-                                }
-                            });
-                        });
-                    }
-                }
             });
         });
     }
@@ -1398,22 +2047,13 @@ impl FocusDeckApp {
                 }
             },
         );
-
         let specs = all_channel_specs();
         egui::ScrollArea::vertical().show(ui, |ui| {
             surface_card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (i, sp) in specs.iter().enumerate() {
-                        let label = if sp.supports_two_way {
-                            format!("{} · 双向", sp.label)
-                        } else {
-                            sp.label.to_string()
-                        };
-                        let resp = if self.ch_spec_idx == i {
-                            btn_primary(ui, p, &label)
-                        } else {
-                            btn_secondary(ui, p, &label)
-                        };
+                        let label = if sp.supports_two_way { format!("{} · 双向", sp.label) } else { sp.label.to_string() };
+                        let resp = if self.ch_spec_idx == i { btn_primary(ui, p, &label) } else { btn_secondary(ui, p, &label) };
                         if resp.clicked() {
                             self.ch_spec_idx = i;
                             self.ch_name = sp.label.into();
@@ -1422,66 +2062,45 @@ impl FocusDeckApp {
                         }
                     }
                 });
-                ui.add_space(10.0);
                 let sp = &specs[self.ch_spec_idx];
-                ui.label(RichText::new(sp.hint).color(p.fg_muted).size(12.2));
-                ui.add_space(6.0);
-                egui::Grid::new("fd_ch_form").spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                    ui.label("渠道备注名");
-                    ui.add(egui::TextEdit::singleline(&mut self.ch_name).desired_width(340.0));
-                    ui.end_row();
-                    for (key, label, is_sec) in sp.fields {
-                        let val = self.ch_fields.entry((*key).to_string()).or_default();
-                        ui.label(*label);
-                        ui.add(egui::TextEdit::singleline(val).password(*is_sec).desired_width(340.0));
-                        ui.end_row();
-                    }
-                });
+                ui.add_space(10.0);
+                ui.label(RichText::new(sp.hint).color(p.fg_muted).size(12.0));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if sp.supports_two_way {
-                        ui.checkbox(&mut self.ch_two_way, "启用免公网 IP 双向远程审批（支持 /ok /rework）");
-                    }
-                    if btn_primary(ui, p, "保存并启用渠道").clicked() {
-                        let _ = self.orch.save_notify_channel(
-                            self.ch_name.clone(),
-                            sp.channel_type.into(),
-                            self.ch_two_way,
-                            self.ch_fields.clone(),
-                        );
-                        self.ch_fields.clear();
-                        self.set_toast(format!("已保存提醒渠道「{}」", self.ch_name));
-                    }
-                });
-            });
-
-            ui.add_space(12.0);
-            let list = self.orch.store.list_notify_channels();
-            surface_card(ui, p, |ui| {
-                ui.label(RichText::new(format!("已配置渠道 ({})", list.len())).color(p.fg).strong().size(14.5));
+                for (fk, fl, secret) in sp.fields {
+                    let val = self.ch_fields.entry((*fk).to_string()).or_default();
+                    ui.label(RichText::new(*fl).color(p.fg_muted).size(11.6));
+                    studio_text_input(ui, p, val, *fl, *secret, 440.0);
+                    ui.add_space(4.0);
+                }
                 ui.add_space(6.0);
-                if list.is_empty() {
-                    ui.label(RichText::new("暂未接入外部社交渠道（原生桌面弹窗已默认开启）。").color(p.fg_muted));
-                } else {
-                    for ch in list {
+                if btn_primary(ui, p, "保存并启用渠道").clicked() {
+                    let _ = self.orch.save_notify_channel(sp.channel_type.into(), self.ch_name.clone(), self.ch_two_way, self.ch_fields.clone());
+                    self.set_toast(format!("已保存提醒渠道「{}」", self.ch_name));
+                }
+            });
+            let chs = self.orch.store.list_notify_channels();
+            if !chs.is_empty() {
+                ui.add_space(10.0);
+                surface_card(ui, p, |ui| {
+                    for ch in chs {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&ch.name).color(p.fg).strong());
                             pill_badge(ui, p, &ch.channel_type, Tone::Neutral);
-                            if ch.two_way_enabled {
-                                pill_badge(ui, p, "双向审批", Tone::Success);
-                            }
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_tone(ui, p, "删除", Tone::Danger).clicked() {
                                     let _ = self.orch.store.delete_notify_channel(&ch.id);
                                 }
-                                if btn_secondary(ui, p, "发送测试").clicked() {
+                                if btn_secondary(ui, p, "测试推送").clicked() {
                                     let ch_c = ch.clone();
                                     let toast = Arc::clone(&self.toast);
                                     let c = ctx.clone();
                                     self.rt.spawn(async move {
-                                        let r = send_channel_message(&ch_c, "通道测试", "FocusDeck Studio 纯 Rust 提醒测试成功！").await;
+                                        let r = send_channel_message(&ch_c, "FocusDeck Studio 联调测试", "100% 纯 Rust 通知链路正常！").await;
                                         if let Ok(mut t) = toast.lock() {
-                                            *t = Some(r.unwrap_or_else(|e| format!("发送失败: {}", e)));
+                                            *t = Some(match r {
+                                                Ok(m) => format!("推送成功: {}", m),
+                                                Err(e) => format!("推送失败: {}", e),
+                                            });
                                         }
                                         c.request_repaint();
                                     });
@@ -1489,8 +2108,8 @@ impl FocusDeckApp {
                             });
                         });
                     }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -1502,19 +2121,14 @@ impl FocusDeckApp {
             "双引擎热插拔：既可填 API Key 零依赖开跑，也可统管本机已装 dsh / codex / gemini / opencode",
             |_| {},
         );
-
         let presets = provider_presets();
         egui::ScrollArea::vertical().show(ui, |ui| {
             surface_card(ui, p, |ui| {
-                ui.label(RichText::new("1. 添加 / 更新 BYOK 模型提供商").color(p.fg).strong().size(14.5));
+                ui.label(RichText::new("1. 添加 / 更新 BYOK 模型提供商").color(p.fg).strong().size(14.0));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for (i, pr) in presets.iter().enumerate() {
-                        let resp = if self.prov_preset_idx == i {
-                            btn_primary(ui, p, pr.name)
-                        } else {
-                            btn_secondary(ui, p, pr.name)
-                        };
+                        let resp = if self.prov_preset_idx == i { btn_primary(ui, p, pr.name) } else { btn_secondary(ui, p, pr.name) };
                         if resp.clicked() {
                             self.prov_preset_idx = i;
                             self.prov_name = pr.name.into();
@@ -1526,16 +2140,16 @@ impl FocusDeckApp {
                 });
                 ui.add_space(10.0);
                 ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("显示名称").color(p.fg_muted).size(12.0));
+                    cols[0].label(RichText::new("显示名称").color(p.fg_muted).size(11.8));
                     studio_text_input(&mut cols[0], p, &mut self.prov_name, "DeepSeek / MiniMax", false, f32::INFINITY);
-                    cols[1].label(RichText::new("API Key（外部密钥代理隔离存储）").color(p.fg_muted).size(12.0));
+                    cols[1].label(RichText::new("API Key（外部密钥代理隔离存储）").color(p.fg_muted).size(11.8));
                     studio_text_input(&mut cols[1], p, &mut self.prov_api_key, "sk-...", true, f32::INFINITY);
                 });
                 ui.add_space(8.0);
                 ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("Base URL").color(p.fg_muted).size(12.0));
+                    cols[0].label(RichText::new("Base URL").color(p.fg_muted).size(11.8));
                     studio_text_input(&mut cols[0], p, &mut self.prov_base_url, "https://api.deepseek.com/v1", false, f32::INFINITY);
-                    cols[1].label(RichText::new("10% 旗舰模型 / 90% 轻量模型").color(p.fg_muted).size(12.0));
+                    cols[1].label(RichText::new("10% 旗舰模型 / 90% 轻量模型").color(p.fg_muted).size(11.8));
                     cols[1].columns(2, |mcols| {
                         studio_text_input(&mut mcols[0], p, &mut self.prov_model, "旗舰模型 ID", false, f32::INFINITY);
                         studio_text_input(&mut mcols[1], p, &mut self.prov_fast_model, "轻量模型 ID", false, f32::INFINITY);
@@ -1565,28 +2179,28 @@ impl FocusDeckApp {
             if !provs.is_empty() {
                 ui.add_space(10.0);
                 surface_card(ui, p, |ui| {
-                    ui.label(RichText::new(format!("已配置提供商 ({})", provs.len())).strong());
-                    ui.add_space(4.0);
                     for pr in provs {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&pr.name).color(p.fg).strong());
                             if pr.is_default {
-                                pill_badge(ui, p, "默认主力", Tone::Brand);
+                                pill_badge(ui, p, "主力", Tone::Success);
                             }
-                            pill_badge(ui, p, &pr.default_model, Tone::Neutral);
-                            ui.label(RichText::new(pr.masked_key()).monospace().color(p.fg_subtle).size(11.5));
+                            ui.label(RichText::new(format!("{} / {}", pr.default_model, pr.fast_model)).monospace().color(p.fg_muted).size(11.4));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_tone(ui, p, "删除", Tone::Danger).clicked() {
                                     let _ = self.orch.store.delete_provider(&pr.id);
                                 }
-                                if btn_secondary(ui, p, "测速连通").clicked() {
-                                    let pc = pr.clone();
+                                if btn_secondary(ui, p, "连通测试").clicked() {
+                                    let pr_c = pr.clone();
                                     let toast = Arc::clone(&self.toast);
                                     let c = ctx.clone();
                                     self.rt.spawn(async move {
-                                        let m = test_provider_connectivity(&pc).await.unwrap_or_else(|e| e);
+                                        let r = test_provider_connectivity(&pr_c).await;
                                         if let Ok(mut t) = toast.lock() {
-                                            *t = Some(m);
+                                            *t = Some(match r {
+                                                Ok(ms) => format!("「{}」连通正常 ({}ms)", pr_c.name, ms),
+                                                Err(e) => format!("连通失败: {}", e),
+                                            });
                                         }
                                         c.request_repaint();
                                     });
@@ -1597,15 +2211,17 @@ impl FocusDeckApp {
                 });
             }
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             surface_card(ui, p, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("2. 本机外部 CLI 驱动（T3 Code / Orca 同款多订阅统管）").color(p.fg).strong().size(14.5));
+                    ui.label(RichText::new("2. 本机外部 CLI 驱动（Orca 同款多订阅统管）").color(p.fg).strong().size(14.0));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_secondary(ui, p, "重新探测").clicked() {
+                            let found = discover_cli_drivers();
                             if let Ok(mut d) = self.orch.cli_drivers.lock() {
-                                *d = discover_cli_drivers();
+                                *d = found;
                             }
+                            self.set_toast("已重新扫描本机 CLI 驱动");
                         }
                     });
                 });
@@ -1616,7 +2232,7 @@ impl FocusDeckApp {
                         for (ci, d) in pair.iter().enumerate() {
                             Frame::NONE
                                 .fill(p.card_elevated)
-                                .corner_radius(CornerRadius::same(9))
+                                .corner_radius(CornerRadius::same(8))
                                 .stroke(Stroke::new(1.0_f32, p.border))
                                 .inner_margin(Margin::same(10))
                                 .show(&mut cols[ci], |ui| {
@@ -1625,69 +2241,34 @@ impl FocusDeckApp {
                                         ui.horizontal(|ui| {
                                             ui.label(RichText::new(&d.name).color(p.fg).strong());
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                pill_badge(
-                                                    ui,
-                                                    p,
-                                                    if d.installed { "已就绪" } else { "未安装" },
-                                                    if d.installed { Tone::Success } else { Tone::Neutral },
-                                                );
+                                                pill_badge(ui, p, if d.installed { "已就绪" } else { "未安装" }, if d.installed { Tone::Success } else { Tone::Neutral });
                                             });
                                         });
-                                        ui.add_space(3.0);
-                                        ui.label(RichText::new(&d.tagline).color(p.fg_muted).size(11.8));
+                                        ui.add_space(2.0);
+                                        ui.label(RichText::new(&d.tagline).color(p.fg_muted).size(11.4));
                                     });
                                 });
                         }
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                 }
             });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             let mut g = self.orch.store.get_guardrails();
             let mut changed = false;
             surface_card(ui, p, |ui| {
-                ui.label(RichText::new("3. 核心护栏与金矿开关").color(p.fg).strong().size(14.5));
+                ui.label(RichText::new("3. 核心护栏与金矿开关").color(p.fg).strong().size(14.0));
                 ui.add_space(6.0);
-                changed |= studio_toggle_row(
-                    ui,
-                    p,
-                    "金矿 #1 · 既有测试防作弊硬锁",
-                    "禁止修改 Git HEAD 已存在的老测试来骗取绿灯（反 Reward Hacking #10）",
-                    &mut g.protect_existing_tests,
-                );
+                changed |= studio_toggle_row(ui, p, "金矿 #1 · 既有测试防作弊硬锁", "禁止修改 Git HEAD 已存在的老测试来骗取绿灯 (#10)", &mut g.protect_existing_tests);
                 hairline_divider(ui, p);
-                changed |= studio_toggle_row(
-                    ui,
-                    p,
-                    "金矿 #1 · 契约越界机检",
-                    "独立 Verifier 校验 Diff 范围，自动拦截修改任务契约之外的文件 (#01)",
-                    &mut g.enforce_contract_files,
-                );
+                changed |= studio_toggle_row(ui, p, "金矿 #1 · 契约越界机检", "自动拦截修改任务契约之外的文件 (#01)", &mut g.enforce_contract_files);
                 hairline_divider(ui, p);
-                changed |= studio_toggle_row(
-                    ui,
-                    p,
-                    "高危操作硬拦截",
-                    "物理阻止 rm -rf / force push / publish 与凭据文件直读，必须 L2 人工拍板",
-                    &mut g.enforce_high_stakes,
-                );
+                changed |= studio_toggle_row(ui, p, "高危操作硬拦截", "阻止 rm -rf / force push / publish 与凭据直读", &mut g.enforce_high_stakes);
                 hairline_divider(ui, p);
-                changed |= studio_toggle_row(
-                    ui,
-                    p,
-                    "并发同仓自动 Git Worktree 物理隔离",
-                    "多后台任务修改同仓库时自动切分隔离工作树，防止 #16 并发踩踏",
-                    &mut g.auto_worktree_on_overlap,
-                );
+                changed |= studio_toggle_row(ui, p, "并发同仓自动 Git Worktree 物理隔离", "多后台任务同仓防 #16 并发踩踏", &mut g.auto_worktree_on_overlap);
                 hairline_divider(ui, p);
-                changed |= studio_toggle_row(
-                    ui,
-                    p,
-                    "L2 拍板卡原生 OS 桌面通知",
-                    "有通过验真的交付、高危红线或停滞诊断时弹出系统级桌面提醒",
-                    &mut g.desktop_popup_enabled,
-                );
+                changed |= studio_toggle_row(ui, p, "L2 拍板卡原生 OS 桌面通知", "通过验真的交付与红线拦截弹出桌面提醒", &mut g.desktop_popup_enabled);
             });
             if changed {
                 let _ = self.orch.store.save_guardrails(&g);
@@ -1696,367 +2277,31 @@ impl FocusDeckApp {
         });
     }
 
-    fn render_right_drawer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
-        match self.drawer_tab {
-            DrawerTab::Diff => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Git Diff ({})", self.diff_cache.2.len())).color(p.fg).strong());
-                    if !self.diff_cache.1.is_empty() {
-                        pill_badge(ui, p, &self.diff_cache.1, Tone::Brand);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, p, "刷新").clicked() {
-                            self.refresh_workspace_views();
-                        }
-                    });
-                });
-                ui.label(RichText::new("点击任意变动行可写 Orca 式行级批注直发 Agent 精修").color(p.fg_subtle).size(11.2));
-                ui.add_space(6.0);
-
-                if let Some((f_path, l_txt)) = self.annotate_target.clone() {
-                    tinted_card(ui, p, Tone::Brand, |ui| {
-                        ui.label(RichText::new(format!("行级批注 · {}", f_path)).strong().size(12.2));
-                        ui.label(RichText::new(&l_txt).monospace().color(p.fg_muted).size(11.0));
-                        ui.add(egui::TextEdit::singleline(&mut self.annotate_note).hint_text("输入精修意见...").desired_width(f32::INFINITY));
-                        ui.horizontal(|ui| {
-                            if btn_primary(ui, p, "发送给 Agent").clicked() && !self.annotate_note.trim().is_empty() {
-                                let note = std::mem::take(&mut self.annotate_note);
-                                let orch = Arc::clone(&self.orch);
-                                let c = ctx.clone();
-                                self.rt.spawn(async move {
-                                    let _ = orch.send_diff_line_annotation(&f_path, &l_txt, &note).await;
-                                    c.request_repaint();
-                                });
-                                self.annotate_target = None;
-                                self.tab = MainTab::Chat;
-                                self.set_toast("已将 Diff 行级批注发送给 Agent！");
-                            }
-                            if btn_ghost(ui, p, "取消").clicked() {
-                                self.annotate_target = None;
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                }
-
-                egui::ScrollArea::vertical().id_salt("fd_diff_scroll").show(ui, |ui| {
-                    if !self.diff_cache.0 {
-                        surface_card(ui, p, |ui| {
-                            ui.label(RichText::new("当前工作区未初始化 Git 仓库。").color(p.fg_muted));
-                        });
-                    } else if self.diff_cache.2.is_empty() {
-                        surface_card(ui, p, |ui| {
-                            ui.label(RichText::new("工作区干净，暂无未提交改动。").color(p.success_fg));
-                        });
-                    } else {
-                        let files = self.diff_cache.2.clone();
-                        for f in files {
-                            surface_card(ui, p, |ui| {
-                                ui.allocate_ui(Vec2::new(ui.available_width(), 28.0), |ui| {
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        if btn_tone(ui, p, "撤销", Tone::Danger).clicked() {
-                                            match revert_single_file(&self.orch.workspace_dir(), &f.path) {
-                                                Ok(m) => {
-                                                    self.set_toast(m);
-                                                    self.refresh_workspace_views();
-                                                }
-                                                Err(e) => self.set_toast(e),
-                                            }
-                                        }
-                                        pill_badge(ui, p, &format!("-{}", f.deletions), Tone::Danger);
-                                        pill_badge(ui, p, &format!("+{}", f.additions), Tone::Success);
-                                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&f.path).monospace().color(p.fg).strong().size(11.8),
-                                                )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(&f.path);
-                                        });
-                                    });
-                                });
-                                ui.add_space(6.0);
-                                Frame::NONE
-                                    .fill(p.input_bg)
-                                    .corner_radius(CornerRadius::same(8))
-                                    .stroke(Stroke::new(1.0_f32, p.divider))
-                                    .inner_margin(Margin::symmetric(4, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 1.0;
-                                        for dl in f.lines.iter().take(70) {
-                                            let (row_bg, txt_col, bar_col) = match dl.kind {
-                                                '+' => (p.diff_add_bg, p.diff_add_fg, Some(p.success)),
-                                                '-' => (p.diff_del_bg, p.diff_del_fg, Some(p.danger)),
-                                                '@' => (p.diff_hunk_bg, p.diff_hunk_fg, Some(p.brand)),
-                                                _ => (Color32::TRANSPARENT, p.fg_muted, None),
-                                            };
-                                            let frame_out = Frame::NONE
-                                                .fill(row_bg)
-                                                .inner_margin(Margin { left: 8, right: 4, top: 1, bottom: 1 })
-                                                .show(ui, |ui| {
-                                                    ui.set_width(ui.available_width());
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&dl.text).monospace().size(11.0).color(txt_col),
-                                                        )
-                                                        .sense(Sense::click()),
-                                                    )
-                                                });
-                                            if let Some(bc) = bar_col {
-                                                let r = frame_out.response.rect;
-                                                let strip = egui::Rect::from_min_size(r.min, Vec2::new(2.0, r.height()));
-                                                ui.painter().rect_filled(strip, CornerRadius::ZERO, bc);
-                                            }
-                                            if frame_out.inner.on_hover_text("点击写行级批注直发 Agent").clicked() {
-                                                self.annotate_target = Some((f.path.clone(), dl.text.clone()));
-                                            }
-                                        }
-                                    });
-                            });
-                            ui.add_space(8.0);
-                        }
-                    }
-                });
-            }
-            DrawerTab::FilesAndCkpt => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("/{}", self.rel_dir)).monospace().strong().size(12.0));
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, p, "刷新").clicked() {
-                            self.refresh_workspace_views();
-                        }
-                        if !self.rel_dir.is_empty() && btn_ghost(ui, p, "上级").clicked() {
-                            if let Some(pos) = self.rel_dir.rfind('/') {
-                                self.rel_dir.truncate(pos);
-                            } else {
-                                self.rel_dir.clear();
-                            }
-                            self.refresh_workspace_views();
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().id_salt("fd_files_scroll").show(ui, |ui| {
-                    surface_card(ui, p, |ui| {
-                        let entries = self.file_entries.clone();
-                        for e in entries {
-                            let icon = if e.is_dir { NavIcon::Folder } else { NavIcon::File };
-                            let badge = e.git_status.as_deref().map(|s| (s, Tone::Warning));
-                            if nav_rail_item(ui, p, icon, &e.name, badge, false) {
-                                if e.is_dir {
-                                    self.rel_dir = e.rel_path.clone();
-                                    self.refresh_workspace_views();
-                                } else if let Ok(txt) = fs::read_to_string(self.orch.workspace_dir().join(&e.rel_path)) {
-                                    self.preview_file = Some((e.rel_path.clone(), txt.chars().take(10_000).collect()));
-                                }
-                            }
-                        }
-                    });
-
-                    if let Some((path, content)) = self.preview_file.clone() {
-                        ui.add_space(8.0);
-                        surface_card(ui, p, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&path).monospace().strong().size(12.0));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, p, "关闭").clicked() {
-                                        self.preview_file = None;
-                                    }
-                                });
-                            });
-                            ui.add_space(4.0);
-                            Frame::NONE.fill(p.input_bg).corner_radius(CornerRadius::same(7)).inner_margin(Margin::same(8)).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(content).monospace().color(p.fg_muted).size(11.0));
-                            });
-                        });
-                    }
-
-                    ui.add_space(10.0);
-                    let ckpts = self.orch.store.list_checkpoints(None);
-                    surface_card(ui, p, |ui| {
-                        ui.label(RichText::new(format!("Hidden Git Ref 隐式快照 ({})", ckpts.len())).strong().size(13.0));
-                        ui.label(RichText::new("每轮自动保存，绝不污染 git log 分支历史").color(p.fg_subtle).size(11.0));
-                        ui.add_space(4.0);
-                        if ckpts.is_empty() {
-                            ui.label(RichText::new("暂无检查点").color(p.fg_muted).size(12.0));
-                        }
-                        for c in ckpts {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("t{} · {}", c.turn, &c.commit_hash[..c.commit_hash.len().min(7)])).monospace().size(11.5));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_tone(ui, p, "无痕恢复", Tone::Danger).clicked() {
-                                        match self.orch.rollback_checkpoint(&c.id) {
-                                            Ok(m) => {
-                                                self.set_toast(m);
-                                                self.refresh_workspace_views();
-                                            }
-                                            Err(e) => self.set_toast(e),
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                    });
-                });
-            }
-            DrawerTab::Terminal => {
-                ui.label(RichText::new("沙盒终端 · 密钥隔离代理 · 100% 原始流").color(p.fg_subtle).size(11.5));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.term_cmd).desired_width((ui.available_width() - 68.0).max(150.0)));
-                    if btn_primary(ui, p, "运行").clicked() && !self.term_cmd.trim().is_empty() {
-                        let cmd = self.term_cmd.clone();
-                        let _ = self.orch.run_terminal(&cmd);
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for preset in ["git status", "git log -n 5 --oneline", "cargo test"] {
-                        if btn_secondary(ui, p, preset).clicked() {
-                            self.term_cmd = preset.into();
-                            let _ = self.orch.run_terminal(preset);
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().id_salt("fd_term_scroll").show(ui, |ui| {
-                    let hist = self.orch.terminal_history.lock().map(|h| h.clone()).unwrap_or_default();
-                    for (cmd, out, code) in hist {
-                        surface_card(ui, p, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("$ {}", cmd)).monospace().strong().size(11.8));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    pill_badge(ui, p, &format!("exit {}", code), if code == 0 { Tone::Success } else { Tone::Danger });
-                                });
-                            });
-                            ui.add_space(4.0);
-                            Frame::NONE.fill(p.input_bg).corner_radius(CornerRadius::same(7)).inner_margin(Margin::same(8)).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(out.chars().take(6000).collect::<String>()).monospace().color(p.fg_muted).size(11.0));
-                            });
-                        });
-                        ui.add_space(6.0);
-                    }
-                });
-            }
-            DrawerTab::Memory => {
-                egui::ScrollArea::vertical().id_salt("fd_mem_scroll").show(ui, |ui| {
-                    surface_card(ui, p, |ui| {
-                        ui.label(RichText::new("SQLite FTS5 跨月原文回查").color(p.fg).strong().size(13.0));
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.recall_query).hint_text("搜索历史关键词...").desired_width((ui.available_width() - 68.0).max(140.0)));
-                            if btn_primary(ui, p, "检索").clicked() {
-                                self.recall_hits = self.orch.store.search_recall(&self.recall_query, None, 2);
-                            }
-                        });
-                        for h in &self.recall_hits {
-                            ui.add_space(4.0);
-                            Frame::NONE.fill(p.input_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(6)).show(ui, |ui| {
-                                ui.label(RichText::new(format!("[Turn #{}] {}", h.turn, h.snippet)).monospace().color(p.fg_muted).size(11.0));
-                            });
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    surface_card(ui, p, |ui| {
-                        ui.label(RichText::new("70/30 工作状态账本").color(p.fg).strong().size(13.0));
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("fd_led_kind")
-                                .width(92.0)
-                                .selected_text(if self.new_ledger_kind == "constraint" { "约束 70%" } else { "待决 30%" })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.new_ledger_kind, "constraint".into(), "约束 70%");
-                                    ui.selectable_value(&mut self.new_ledger_kind, "question".into(), "待决 30%");
-                                });
-                            ui.add(egui::TextEdit::singleline(&mut self.new_ledger_text).hint_text("写一条硬规则...").desired_width((ui.available_width() - 56.0).max(100.0)));
-                            if btn_primary(ui, p, "+").clicked() && !self.new_ledger_text.trim().is_empty() {
-                                let _ = self.orch.add_ledger_rule(&self.new_ledger_kind, &self.new_ledger_text);
-                                self.new_ledger_text.clear();
-                            }
-                        });
-                        for e in self.orch.store.list_ledger(true) {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                pill_badge(
-                                    ui,
-                                    p,
-                                    if e.kind == "constraint" { "约束" } else { "待决" },
-                                    if e.kind == "constraint" { Tone::Brand } else { Tone::Warning },
-                                );
-                                ui.label(RichText::new(&e.content).size(12.2));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, p, "结案").clicked() {
-                                        let _ = self.orch.resolve_ledger_rule(&e.id);
-                                    }
-                                });
-                            });
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    surface_card(ui, p, |ui| {
-                        ui.label(RichText::new("Dead-End 负样本墓碑").color(p.fg).strong().size(13.0));
-                        ui.add_space(4.0);
-                        ui.add(egui::TextEdit::singleline(&mut self.new_de_problem).hint_text("问题场景").desired_width(f32::INFINITY));
-                        ui.add(egui::TextEdit::singleline(&mut self.new_de_approach).hint_text("已证伪失败路线").desired_width(f32::INFINITY));
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.new_de_reason).hint_text("失败原因").desired_width((ui.available_width() - 64.0).max(120.0)));
-                            if btn_primary(ui, p, "立碑").clicked() && !self.new_de_problem.trim().is_empty() && !self.new_de_approach.trim().is_empty() {
-                                let _ = self.orch.add_dead_end(&self.new_de_problem, &self.new_de_approach, &self.new_de_reason);
-                                self.new_de_problem.clear();
-                                self.new_de_approach.clear();
-                                self.new_de_reason.clear();
-                            }
-                        });
-                        for de in self.orch.store.list_dead_ends() {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("• {} — 避开「{}」", de.problem, de.attempted_approach)).color(p.fg_muted).size(12.0));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, p, "删").clicked() {
-                                        let _ = self.orch.store.delete_dead_end(&de.id);
-                                    }
-                                });
-                            });
-                        }
-                    });
-                });
-            }
-        }
-    }
-
     fn render_dispatch_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         egui::Window::new("+ 派发后台隔离 Worker 任务")
             .collapsible(false)
             .resizable(true)
-            .default_width(540.0)
+            .default_width(520.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(RichText::new("任务标题").color(p.fg_muted).size(12.0));
-                ui.add(egui::TextEdit::singleline(&mut self.d_title).desired_width(f32::INFINITY).hint_text("20 字以内简短目标"));
+                ui.label(RichText::new("任务标题").color(p.fg_muted).size(11.8));
+                studio_text_input(ui, p, &mut self.d_title, "20 字以内简短目标", false, f32::INFINITY);
+                ui.add_space(6.0);
+                ui.label(RichText::new("无损任务说明（自动注入职业红线 + 70/30 账本 + Dead-End 墓碑）").color(p.fg_muted).size(11.8));
+                studio_multiline_input(ui, p, &mut self.d_prompt, "描述清晰目标与约束...", 3);
+                ui.add_space(6.0);
+                ui.label(RichText::new("验收标准 / 允许修改文件 / 并行 ALL 校验命令").color(p.fg_muted).size(11.8));
+                studio_text_input(ui, p, &mut self.d_criteria, "验收标准", false, f32::INFINITY);
                 ui.add_space(4.0);
-                ui.label(RichText::new("无损任务说明（自动注入职业红线 + 70/30 账本 + Dead-End 墓碑）").color(p.fg_muted).size(12.0));
-                ui.add(egui::TextEdit::multiline(&mut self.d_prompt).desired_rows(4).desired_width(f32::INFINITY));
+                studio_text_input(ui, p, &mut self.d_files, "允许修改文件（逗号分隔）", false, f32::INFINITY);
                 ui.add_space(4.0);
-                ui.label(RichText::new("验收标准（独立只读 Verifier 核查依据）").color(p.fg_muted).size(12.0));
-                ui.add(egui::TextEdit::singleline(&mut self.d_criteria).desired_width(f32::INFINITY));
-                ui.add_space(4.0);
-                ui.label(RichText::new("契约允许修改文件（逗号分隔，防 #01 越界修改）").color(p.fg_muted).size(12.0));
-                ui.add(egui::TextEdit::singleline(&mut self.d_files).desired_width(f32::INFINITY));
-                ui.add_space(4.0);
-                ui.label(RichText::new("并行 ALL 校验命令（逗号分隔，如 cargo test, cargo clippy）").color(p.fg_muted).size(12.0));
-                ui.add(egui::TextEdit::singleline(&mut self.d_checks).desired_width(f32::INFINITY));
-                ui.add_space(8.0);
+                studio_text_input(ui, p, &mut self.d_checks, "并行 ALL 校验命令（如 cargo test, cargo clippy）", false, f32::INFINITY);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.d_flagship, "强制旗舰模型");
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let ready = !self.d_title.trim().is_empty() && !self.d_prompt.trim().is_empty();
-                        if ui.add_enabled(ready, egui::Button::new(RichText::new("立即派发").color(Color32::WHITE).strong()).fill(p.brand).corner_radius(CornerRadius::same(8)).min_size(Vec2::new(92.0, 30.0))).clicked() {
+                        if btn_primary_kbd(ui, p, "立即派发", None, ready).clicked() && ready {
                             let files: Vec<String> = self.d_files.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             let checks: Vec<String> = self.d_checks.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             let cli = if self.selected_cli.is_empty() { None } else { Some(self.selected_cli.clone()) };
@@ -2067,7 +2312,6 @@ impl FocusDeckApp {
                                     self.d_title.clear();
                                     self.d_prompt.clear();
                                     self.show_dispatch_modal = false;
-                                    self.tab = MainTab::Workers;
                                 }
                                 Err(e) => self.set_toast(format!("派单失败: {}", e)),
                             }
@@ -2083,9 +2327,9 @@ impl FocusDeckApp {
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1400.0, 880.0])
+        .with_inner_size([1440.0, 880.0])
         .with_min_inner_size([1040.0, 680.0])
-        .with_title("FocusDeck Studio — 100% Pure Rust 原生专注工作台");
+        .with_title("FocusDeck Studio — 100% Pure Rust 原生工作台 (Orca Edition)");
     if let Some(icon) = load_embedded_window_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }

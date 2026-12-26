@@ -1,10 +1,9 @@
-//! FocusDeck Studio Design System — Apple Sequoia × Linear × Zed Visual Tokens.
+//! FocusDeck Studio × Orca Design System — Exact Monochrome Carbon & Paper Tokens.
 //!
-//! Design principles:
-//! - Calm, dense, high-contrast operational craft (zero neon gradients, zero flat gray boxes)
-//! - 4-level surface elevation hierarchy (canvas < sidebar < card < elevated/popover)
-//! - Strict semantic color pairing (`*-surface` fill + `*-border` hairline + `*-fg` >= 4.5:1 contrast)
-//! - Native system CJK font stack (Microsoft YaHei / PingFang / Noto Sans CJK + Cascadia/Consolas mono)
+//! Aligned 1:1 with stablyai/orca (`src/renderer/src/assets/main.css` & desktop shell):
+//! - App-rail shell frame (`#1C1C1C` dark / `#F5F5F5` light) wraps a floating rounded workspace card (`#121212` / `#FFFFFF`)
+//! - Zero unnecessary blue button clutter: high-contrast monochrome primary (`#E5E5E5` on `#141414` / `#171717` on `#FAFAFA`)
+//! - Semantic colors reserved strictly for status dots, diff gutters, and micro-pills (green pass, amber working, orange question, red danger)
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
 use std::fs;
@@ -13,49 +12,59 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub is_dark: bool,
-    // 4-Tier Surface Hierarchy
-    pub canvas: Color32,
-    pub sidebar: Color32,
-    pub topbar: Color32,
-    pub card: Color32,
-    pub card_elevated: Color32,
-    pub card_selected: Color32,
-    pub input_bg: Color32,
-    pub hover_bg: Color32,
 
-    // Hairline Borders
+    // Orca App-Rail Shell Hierarchy
+    pub shell: Color32,          // Outer app-rail, sidebar, right inspector, bottom status
+    pub canvas: Color32,         // Floating workspace matte canvas (#121212 / #FFFFFF)
+    pub tab_strip: Color32,      // 36px pane tab strip (#171717 / #F8F8F8)
+    pub card: Color32,           // Subtle inner card / composer (#1A1A1A / #FFFFFF)
+    pub card_elevated: Color32,  // Active tab pill / user bubble / secondary button (#262626 / #F2F2F2)
+    pub card_selected: Color32,  // Selected sidebar row (#2B2B2B / #E8E8E8)
+    pub input_bg: Color32,       // Recessed search / input well (#222222 / #EFEFEF)
+    pub hover_bg: Color32,       // Subtle row hover (#252525 / #EBEBEB)
+
+    // Hairline Borders (Orca 7% white / #E5E5E5 light)
     pub border: Color32,
     pub border_strong: Color32,
     pub divider: Color32,
 
-    // Typography Hierarchy
-    pub fg: Color32,
-    pub fg_muted: Color32,
-    pub fg_subtle: Color32,
+    // Typography Hierarchy (High-contrast neutral ink)
+    pub fg: Color32,             // Primary ink (#EFEFEF / #0A0A0A)
+    pub fg_muted: Color32,       // Secondary ink (#A3A3A3 / #5C5C5C)
+    pub fg_subtle: Color32,      // Tertiary metadata & line numbers (#6E6E6E / #8C8C8C)
 
-    // Semantic Accents (solid calibrated surface + border + >=4.5:1 fg)
-    pub brand: Color32,
-    pub brand_hover: Color32,
-    pub brand_surface: Color32,
-    pub brand_border: Color32,
-    pub brand_fg: Color32,
+    // Orca Monochrome Primary CTA
+    pub primary_bg: Color32,     // #E5E5E5 (dark) / #171717 (light)
+    pub primary_fg: Color32,     // #141414 (dark) / #FAFAFA (light)
+    pub primary_hover: Color32,
 
-    pub success: Color32,
+    // Restrained Semantic Accents (dots, diff, badges)
+    pub accent: Color32,         // Subtle focus / unread / AI note (#60A5FA / #2563EB)
+    pub accent_surface: Color32,
+    #[allow(dead_code)]
+    pub accent_border: Color32,
+    pub accent_fg: Color32,
+
+    pub success: Color32,        // #22C55E / #16A34A
     pub success_surface: Color32,
     pub success_fg: Color32,
 
-    pub warning: Color32,
+    pub warning: Color32,        // #EAB308 / #D97706 (Orca working amber)
     pub warning_surface: Color32,
     pub warning_fg: Color32,
 
-    pub danger: Color32,
+    pub orange: Color32,         // #F97316 (Orca agent-question / Needs you)
+    pub orange_surface: Color32,
+    pub orange_fg: Color32,
+
+    pub danger: Color32,         // #EF4444 / #DC2626
     pub danger_surface: Color32,
     pub danger_fg: Color32,
 
     pub purple_surface: Color32,
     pub purple_fg: Color32,
 
-    // Diff Gutters (calibrated Linear/Zed/GitHub tones)
+    // Orca Exact Diff Gutters (olive-green add, deep crimson del)
     pub diff_add_bg: Color32,
     pub diff_add_fg: Color32,
     pub diff_del_bg: Color32,
@@ -68,100 +77,114 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            canvas: Color32::from_rgb(11, 13, 18),         // #0B0D12 deep obsidian canvas
-            sidebar: Color32::from_rgb(15, 18, 24),        // #0F1218 rail surface
-            topbar: Color32::from_rgb(14, 17, 23),         // #0E1117 chrome bar
-            card: Color32::from_rgb(20, 24, 33),           // #141821 primary card
-            card_elevated: Color32::from_rgb(27, 32, 44),  // #1B202C interactive surface
-            card_selected: Color32::from_rgb(26, 36, 55),  // #1A2437 active selection
-            input_bg: Color32::from_rgb(14, 17, 24),       // #0E1118 recessed well
-            hover_bg: Color32::from_rgb(29, 35, 48),       // #1D2330 hover elevation
+            shell: Color32::from_rgb(28, 28, 28),          // #1C1C1C Orca outer chrome
+            canvas: Color32::from_rgb(17, 17, 17),         // #111111 Orca floating workspace card
+            tab_strip: Color32::from_rgb(22, 22, 22),      // #161616 36px tab bar
+            card: Color32::from_rgb(26, 26, 26),           // #1A1A1A composer & worker cards
+            card_elevated: Color32::from_rgb(38, 38, 38),  // #262626 active tab / user bubble / btn
+            card_selected: Color32::from_rgb(44, 44, 44),  // #2C2C2C sidebar active row
+            input_bg: Color32::from_rgb(33, 33, 33),       // #212121 search bar & inputs
+            hover_bg: Color32::from_rgb(36, 36, 36),       // #242424 hover tint
 
-            border: Color32::from_rgb(34, 41, 56),         // #222938 crisp 1px hairline
-            border_strong: Color32::from_rgb(52, 62, 84),  // #343E54 interactive border
-            divider: Color32::from_rgb(28, 34, 46),        // #1C222E subtle pane divider
+            border: Color32::from_rgb(43, 43, 43),         // #2B2B2B subtle 1px hairline
+            border_strong: Color32::from_rgb(62, 62, 62),  // #3E3E3E interactive outline
+            divider: Color32::from_rgb(38, 38, 38),        // #262626 pane seam
 
-            fg: Color32::from_rgb(241, 245, 249),          // #F1F5F9 primary ink
-            fg_muted: Color32::from_rgb(156, 168, 189),    // #9CA8BD secondary ink
-            fg_subtle: Color32::from_rgb(107, 120, 145),   // #6B7891 tertiary metadata
+            fg: Color32::from_rgb(238, 238, 238),          // #EEEEEE primary text
+            fg_muted: Color32::from_rgb(163, 163, 163),    // #A3A3A3 secondary text
+            fg_subtle: Color32::from_rgb(112, 112, 112),   // #707070 muted metadata & line nums
 
-            brand: Color32::from_rgb(59, 130, 246),        // #3B82F6 Apple/Linear blue
-            brand_hover: Color32::from_rgb(79, 146, 255),  // #4F92FF specular highlight
-            brand_surface: Color32::from_rgb(21, 33, 56),  // #152138 calm obsidian tint
-            brand_border: Color32::from_rgb(47, 83, 146),  // #2F5392 refined accent stroke
-            brand_fg: Color32::from_rgb(147, 197, 253),    // #93C5FD crisp readable accent
+            primary_bg: Color32::from_rgb(230, 230, 230),  // #E6E6E6 Orca inverted monochrome CTA
+            primary_fg: Color32::from_rgb(20, 20, 20),     // #141414
+            primary_hover: Color32::from_rgb(248, 248, 248),
+
+            accent: Color32::from_rgb(96, 165, 250),       // #60A5FA subtle blue unread dot
+            accent_surface: Color32::from_rgb(27, 36, 52),
+            accent_border: Color32::from_rgb(56, 86, 134),
+            accent_fg: Color32::from_rgb(147, 197, 253),
 
             success: Color32::from_rgb(34, 197, 94),       // #22C55E
-            success_surface: Color32::from_rgb(19, 39, 30),// #13271E calm emerald tint
-            success_fg: Color32::from_rgb(110, 231, 164),  // #6EE7A4
+            success_surface: Color32::from_rgb(22, 39, 27),
+            success_fg: Color32::from_rgb(110, 231, 152),
 
-            warning: Color32::from_rgb(245, 158, 11),      // #F59E0B
-            warning_surface: Color32::from_rgb(42, 33, 18),// #2A2112 calm amber tint
-            warning_fg: Color32::from_rgb(252, 211, 77),   // #FCD34D
+            warning: Color32::from_rgb(234, 179, 8),       // #EAB308 Orca working yellow
+            warning_surface: Color32::from_rgb(43, 35, 17),
+            warning_fg: Color32::from_rgb(250, 204, 21),
 
-            danger: Color32::from_rgb(239, 68, 68),        // #EF4444
-            danger_surface: Color32::from_rgb(44, 22, 27), // #2C161B calm crimson tint
-            danger_fg: Color32::from_rgb(252, 165, 165),   // #FCA5A5
+            orange: Color32::from_rgb(249, 115, 22),       // #F97316 Orca Needs-You orange
+            orange_surface: Color32::from_rgb(46, 28, 18),
+            orange_fg: Color32::from_rgb(253, 186, 116),
 
-            purple_surface: Color32::from_rgb(33, 25, 54), // #211936 calm violet tint
-            purple_fg: Color32::from_rgb(196, 181, 253),   // #C4B5FD
+            danger: Color32::from_rgb(239, 68, 68),
+            danger_surface: Color32::from_rgb(48, 22, 24),
+            danger_fg: Color32::from_rgb(252, 165, 165),
 
-            diff_add_bg: Color32::from_rgb(17, 36, 27),    // #11241B Zed-grade subtle green
-            diff_add_fg: Color32::from_rgb(134, 239, 172),
-            diff_del_bg: Color32::from_rgb(42, 20, 24),    // #2A1418 Zed-grade subtle red
-            diff_del_fg: Color32::from_rgb(252, 165, 165),
-            diff_hunk_bg: Color32::from_rgb(20, 31, 51),   // #141F33 Zed-grade subtle hunk
-            diff_hunk_fg: Color32::from_rgb(147, 197, 253),
+            purple_surface: Color32::from_rgb(37, 29, 54), // Orca AI-notes violet pill
+            purple_fg: Color32::from_rgb(196, 181, 253),
+
+            diff_add_bg: Color32::from_rgb(31, 46, 30),    // #1F2E1E Orca muted olive-green
+            diff_add_fg: Color32::from_rgb(154, 230, 160),
+            diff_del_bg: Color32::from_rgb(59, 25, 27),    // #3B191B Orca muted crimson
+            diff_del_fg: Color32::from_rgb(248, 162, 162),
+            diff_hunk_bg: Color32::from_rgb(28, 30, 34),   // #1C1E22 calm neutral hunk bar
+            diff_hunk_fg: Color32::from_rgb(142, 156, 178),
         }
     }
 
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            canvas: Color32::from_rgb(246, 247, 250),       // #F6F7FA Apple Sequoia alabaster
-            sidebar: Color32::from_rgb(239, 241, 246),      // #EFF1F6 sidebar chrome
-            topbar: Color32::from_rgb(250, 251, 253),       // #FAFBFD topbar chrome
-            card: Color32::from_rgb(255, 255, 255),         // #FFFFFF pure elevated card
-            card_elevated: Color32::from_rgb(244, 246, 250),// #F4F6FA subtle button surface
-            card_selected: Color32::from_rgb(234, 242, 255),// #EAF2FF active nav tint
-            input_bg: Color32::from_rgb(255, 255, 255),
-            hover_bg: Color32::from_rgb(232, 236, 244),
+            shell: Color32::from_rgb(243, 243, 243),       // #F3F3F3 Orca light shell frame
+            canvas: Color32::from_rgb(255, 255, 255),      // #FFFFFF pure white floating card
+            tab_strip: Color32::from_rgb(249, 249, 249),   // #F9F9F9
+            card: Color32::from_rgb(255, 255, 255),
+            card_elevated: Color32::from_rgb(240, 240, 240),
+            card_selected: Color32::from_rgb(231, 231, 231),
+            input_bg: Color32::from_rgb(237, 237, 237),
+            hover_bg: Color32::from_rgb(234, 234, 234),
 
-            border: Color32::from_rgb(224, 229, 238),       // #E0E5EE crisp hairline
-            border_strong: Color32::from_rgb(198, 206, 220),// #C6CEDC interactive stroke
-            divider: Color32::from_rgb(228, 232, 240),
+            border: Color32::from_rgb(227, 227, 227),      // #E3E3E3
+            border_strong: Color32::from_rgb(204, 204, 204),
+            divider: Color32::from_rgb(232, 232, 232),
 
-            fg: Color32::from_rgb(15, 23, 42),              // #0F172A
-            fg_muted: Color32::from_rgb(71, 85, 105),       // #475569
-            fg_subtle: Color32::from_rgb(112, 126, 148),    // #707E94
+            fg: Color32::from_rgb(18, 18, 18),             // #121212
+            fg_muted: Color32::from_rgb(102, 102, 102),    // #666666
+            fg_subtle: Color32::from_rgb(140, 140, 140),   // #8C8C8C
 
-            brand: Color32::from_rgb(37, 99, 235),          // #2563EB
-            brand_hover: Color32::from_rgb(59, 130, 246),
-            brand_surface: Color32::from_rgb(238, 244, 255),// #EEF4FF soft sky tint
-            brand_border: Color32::from_rgb(168, 199, 250), // #A8C7FA
-            brand_fg: Color32::from_rgb(29, 78, 216),
+            primary_bg: Color32::from_rgb(23, 23, 23),     // #171717 Orca dark monochrome CTA
+            primary_fg: Color32::from_rgb(250, 250, 250),  // #FAFAFA
+            primary_hover: Color32::from_rgb(48, 48, 48),
+
+            accent: Color32::from_rgb(37, 99, 235),
+            accent_surface: Color32::from_rgb(238, 244, 255),
+            accent_border: Color32::from_rgb(180, 206, 252),
+            accent_fg: Color32::from_rgb(29, 78, 216),
 
             success: Color32::from_rgb(22, 163, 74),
-            success_surface: Color32::from_rgb(236, 252, 243),
+            success_surface: Color32::from_rgb(236, 252, 242),
             success_fg: Color32::from_rgb(21, 128, 61),
 
-            warning: Color32::from_rgb(217, 119, 6),
-            warning_surface: Color32::from_rgb(254, 247, 232),
-            warning_fg: Color32::from_rgb(180, 83, 9),
+            warning: Color32::from_rgb(202, 138, 4),
+            warning_surface: Color32::from_rgb(254, 249, 229),
+            warning_fg: Color32::from_rgb(161, 98, 7),
+
+            orange: Color32::from_rgb(234, 88, 12),
+            orange_surface: Color32::from_rgb(255, 243, 235),
+            orange_fg: Color32::from_rgb(194, 65, 12),
 
             danger: Color32::from_rgb(220, 38, 38),
             danger_surface: Color32::from_rgb(254, 240, 241),
             danger_fg: Color32::from_rgb(185, 28, 28),
 
-            purple_surface: Color32::from_rgb(244, 239, 255),
+            purple_surface: Color32::from_rgb(245, 240, 255),
             purple_fg: Color32::from_rgb(109, 40, 217),
 
-            diff_add_bg: Color32::from_rgb(234, 251, 240),
+            diff_add_bg: Color32::from_rgb(233, 250, 237),
             diff_add_fg: Color32::from_rgb(21, 101, 52),
-            diff_del_bg: Color32::from_rgb(254, 238, 240),
+            diff_del_bg: Color32::from_rgb(254, 236, 238),
             diff_del_fg: Color32::from_rgb(153, 27, 27),
-            diff_hunk_bg: Color32::from_rgb(238, 245, 255),
-            diff_hunk_fg: Color32::from_rgb(29, 78, 216),
+            diff_hunk_bg: Color32::from_rgb(244, 245, 247),
+            diff_hunk_fg: Color32::from_rgb(92, 102, 118),
         }
     }
 
@@ -173,34 +196,32 @@ impl Palette {
 pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
     let mut style = (*ctx.style()).clone();
 
-    // Crisp 8pt-aligned spacing & tactile hit areas
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.window_margin = egui::Margin::same(16);
-    style.spacing.interact_size = egui::vec2(36.0, 28.0);
+    style.spacing.item_spacing = egui::vec2(7.0, 7.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.window_margin = egui::Margin::same(14);
+    style.spacing.interact_size = egui::vec2(32.0, 26.0);
     style.spacing.scroll = egui::style::ScrollStyle::thin();
 
-    // Clean Apple Sequoia typography scale
     style.text_styles = [
-        (egui::TextStyle::Heading, egui::FontId::new(18.0, FontFamily::Proportional)),
-        (egui::TextStyle::Body, egui::FontId::new(13.5, FontFamily::Proportional)),
-        (egui::TextStyle::Button, egui::FontId::new(13.0, FontFamily::Proportional)),
-        (egui::TextStyle::Small, egui::FontId::new(11.5, FontFamily::Proportional)),
-        (egui::TextStyle::Monospace, egui::FontId::new(12.2, FontFamily::Monospace)),
+        (egui::TextStyle::Heading, egui::FontId::new(16.5, FontFamily::Proportional)),
+        (egui::TextStyle::Body, egui::FontId::new(13.2, FontFamily::Proportional)),
+        (egui::TextStyle::Button, egui::FontId::new(12.5, FontFamily::Proportional)),
+        (egui::TextStyle::Small, egui::FontId::new(11.2, FontFamily::Proportional)),
+        (egui::TextStyle::Monospace, egui::FontId::new(12.0, FontFamily::Monospace)),
     ]
     .into();
 
     let mut v = if p.is_dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    v.panel_fill = p.canvas;
+    v.panel_fill = p.shell;
     v.window_fill = p.card;
     v.extreme_bg_color = p.input_bg;
     v.faint_bg_color = p.card_elevated;
-    v.code_bg_color = p.input_bg;
+    v.code_bg_color = p.card_elevated;
     v.override_text_color = Some(p.fg);
-    v.selection.bg_fill = p.brand_surface;
-    v.selection.stroke = Stroke::new(1.0_f32, p.brand);
+    v.selection.bg_fill = p.accent_surface;
+    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
-    v.window_corner_radius = CornerRadius::same(12);
+    v.window_corner_radius = CornerRadius::same(10);
     v.window_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.menu_corner_radius = CornerRadius::same(8);
 
@@ -208,29 +229,29 @@ pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
     v.widgets.noninteractive.weak_bg_fill = p.card_elevated;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(7);
 
     v.widgets.inactive.bg_fill = p.card_elevated;
     v.widgets.inactive.weak_bg_fill = p.card_elevated;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.inactive.corner_radius = CornerRadius::same(8);
+    v.widgets.inactive.corner_radius = CornerRadius::same(7);
 
     v.widgets.hovered.bg_fill = p.hover_bg;
     v.widgets.hovered.weak_bg_fill = p.hover_bg;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.hovered.corner_radius = CornerRadius::same(8);
+    v.widgets.hovered.corner_radius = CornerRadius::same(7);
 
     v.widgets.active.bg_fill = p.card_selected;
     v.widgets.active.weak_bg_fill = p.card_selected;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.brand);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.active.corner_radius = CornerRadius::same(8);
+    v.widgets.active.corner_radius = CornerRadius::same(7);
 
     v.widgets.open.bg_fill = p.card_elevated;
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.brand);
-    v.widgets.open.corner_radius = CornerRadius::same(8);
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
+    v.widgets.open.corner_radius = CornerRadius::same(7);
 
     style.visuals = v;
     let theme = if p.is_dark { egui::Theme::Dark } else { egui::Theme::Light };
@@ -239,7 +260,7 @@ pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
     ctx.set_style(style);
 }
 
-/// Loads native system CJK + crisp monospace fonts so every Chinese/English character renders razor-sharp.
+/// Loads native system CJK + crisp monospace + symbol fallback fonts.
 pub fn install_studio_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
@@ -272,7 +293,6 @@ pub fn install_studio_fonts(ctx: &egui::Context) {
         }
     }
 
-    // Fallback symbol font so arrows, bullets & checkmarks never render as missing glyphs
     let sym_candidates = [
         "C:\\Windows\\Fonts\\seguisym.ttf",
         "C:\\Windows\\Fonts\\seguiemj.ttf",
@@ -289,7 +309,6 @@ pub fn install_studio_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Decodes embedded FocusDeck Studio 180x180 PNG into an `egui::IconData` for the OS taskbar & window chrome.
 pub fn load_embedded_window_icon() -> Option<egui::IconData> {
     let bytes = include_bytes!("../icon-180.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -301,7 +320,6 @@ pub fn load_embedded_window_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Loads the embedded logo as an `egui::TextureHandle` so it renders crisply in the sidebar brand header.
 pub fn load_brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let bytes = include_bytes!("../icon-180.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
