@@ -1,0 +1,515 @@
+//! Dual-Mode Pure-Rust Agent Engine:
+//! 1. Native Streaming BYOK ReAct Loop (`reqwest` + `rustls`, zero OpenSSL, SSE streaming + tool calls + Token Fuse)
+//! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — Orca/T3Code parity!
+
+use crate::tools::{execute_workspace_tool, workspace_tool_schemas};
+use crate::types::{compute_weighted_tau, CliDriverInfo, ProviderConfig, TokenLedger, ToolCallRecord};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+// ============================================================================
+// External CLI Discovery & Execution (Passive health check per T3 Code)
+// ============================================================================
+
+pub fn discover_cli_drivers() -> Vec<CliDriverInfo> {
+    let specs = [
+        ("dsh", "DeepSeek Harness (dsh)", "dsh", "DeepSeek 官方 Harness CLI"),
+        ("codex", "OpenAI Codex CLI", "codex", "OpenAI 官方终端编码 Agent"),
+        ("gemini", "Google Gemini CLI", "gemini", "Google Gemini 终端编码 Agent"),
+        ("opencode", "OpenCode CLI", "opencode", "开源多模型终端编码 Agent"),
+    ];
+    let finder = if cfg!(target_os = "windows") { "where.exe" } else { "which" };
+    specs
+        .iter()
+        .map(|(id, name, cmd, tagline)| {
+            let resolved = Command::new(finder)
+                .arg(cmd)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .find(|l| !l.is_empty())
+                });
+            CliDriverInfo {
+                id: (*id).into(),
+                name: (*name).into(),
+                command: (*cmd).into(),
+                installed: resolved.is_some(),
+                resolved_path: resolved,
+                tagline: (*tagline).into(),
+            }
+        })
+        .collect()
+}
+
+pub fn run_external_cli(driver_id: &str, cwd: &Path, prompt: &str) -> Result<String, String> {
+    let drivers = discover_cli_drivers();
+    let Some(drv) = drivers.into_iter().find(|d| d.id == driver_id) else {
+        return Err(format!("不支持的 CLI 驱动: {}", driver_id));
+    };
+    let Some(exe) = drv.resolved_path else {
+        return Err(format!("本机未安装 {}，请改用内置 BYOK 模型", drv.command));
+    };
+    let args: Vec<&str> = match driver_id {
+        "codex" => vec!["exec", prompt],
+        "gemini" => vec!["-p", prompt],
+        "opencode" => vec!["run", prompt],
+        "dsh" => vec!["run", "--prompt", prompt],
+        _ => vec![prompt],
+    };
+    let out = Command::new(exe)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("CLI 启动失败: {}", e))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+// ============================================================================
+// Native Pure-Rust Streaming BYOK ReAct Loop
+// ============================================================================
+
+pub struct ByokRequest {
+    pub provider: ProviderConfig,
+    pub model: String,
+    pub cwd: std::path::PathBuf,
+    pub system_prompt: String,
+    pub history: Vec<(String, String)>, // (role, content)
+    pub read_only: bool,
+    pub allow_shell: bool,
+    pub allow_dispatch: bool,
+    pub enforce_guardrails: bool,
+    pub protect_existing_tests: bool,
+    pub max_steps: usize,
+    pub token_cap_tau: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DispatchToolCall {
+    pub title: String,
+    pub prompt: String,
+    pub acceptance_criteria: String,
+    pub expected_files: Vec<String>,
+}
+
+pub struct ByokResult {
+    pub ok: bool,
+    pub content: String,
+    pub tool_calls: Vec<ToolCallRecord>,
+    pub dispatches: Vec<DispatchToolCall>,
+    pub usage: TokenLedger,
+    pub blocked_high_stakes: Option<String>,
+    pub budget_fuse_tripped: bool,
+    pub max_raw_tool_chars: usize,
+    pub aci_chars_saved: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+struct RawToolAcc {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+pub async fn run_byok_agent<FDelta, FBeat>(
+    req: ByokRequest,
+    mut on_delta: FDelta,
+    mut on_heartbeat: FBeat,
+) -> ByokResult
+where
+    FDelta: FnMut(&str),
+    FBeat: FnMut(&str),
+{
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(120)).build() {
+        Ok(c) => c,
+        Err(e) => {
+            return ByokResult {
+                ok: false,
+                content: String::new(),
+                tool_calls: vec![],
+                dispatches: vec![],
+                usage: TokenLedger::default(),
+                blocked_high_stakes: None,
+                budget_fuse_tripped: false,
+                max_raw_tool_chars: 0,
+                aci_chars_saved: 0,
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let tools = workspace_tool_schemas(req.read_only, req.allow_shell, req.allow_dispatch);
+    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": req.system_prompt })];
+    for (r, c) in &req.history {
+        messages.push(json!({ "role": r, "content": c }));
+    }
+
+    let mut tool_records = Vec::new();
+    let mut dispatches = Vec::new();
+    let mut usage = TokenLedger::default();
+    let mut final_text = String::new();
+    let mut max_raw_tool_chars = 0usize;
+    let mut aci_chars_saved = 0u64;
+
+    let endpoint = format!("{}/chat/completions", req.provider.base_url.trim_end_matches('/'));
+
+    for step in 0..req.max_steps.clamp(1, 20) {
+        on_heartbeat(&format!("推理中 ({} · Step {})", req.model, step + 1));
+
+        let mut body = json!({
+            "model": req.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": { "include_usage": true }
+        });
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+            body["tool_choice"] = json!("auto");
+        }
+
+        let mut http_req = client.post(&endpoint).json(&body);
+        if !req.provider.api_key.trim().is_empty() {
+            http_req = http_req.bearer_auth(req.provider.api_key.trim());
+        }
+
+        let resp = match http_req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return ByokResult {
+                    ok: false,
+                    content: final_text,
+                    tool_calls: tool_records,
+                    dispatches,
+                    usage,
+                    blocked_high_stakes: None,
+                    budget_fuse_tripped: false,
+                    max_raw_tool_chars,
+                    aci_chars_saved,
+                    error: Some(format!("网络请求失败: {}", e)),
+                };
+            }
+        };
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let err_txt = resp.text().await.unwrap_or_default();
+            return ByokResult {
+                ok: false,
+                content: final_text,
+                tool_calls: tool_records,
+                dispatches,
+                usage,
+                blocked_high_stakes: None,
+                budget_fuse_tripped: false,
+                max_raw_tool_chars,
+                aci_chars_saved,
+                error: Some(format!(
+                    "模型接口 HTTP {}: {}",
+                    status,
+                    err_txt.chars().take(260).collect::<String>()
+                )),
+            };
+        }
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let mut turn_text = String::new();
+        let mut tool_acc: BTreeMap<usize, RawToolAcc> = BTreeMap::new();
+        let mut prompt_tokens = 0u64;
+        let mut cached_tokens = 0u64;
+        let mut completion_tokens = 0u64;
+
+        if content_type.contains("application/json") && !content_type.contains("event-stream") {
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if let Some(c) = v.pointer("/choices/0/message/content").and_then(|x| x.as_str()) {
+                turn_text.push_str(c);
+                on_delta(c);
+            }
+            if let Some(arr) = v.pointer("/choices/0/message/tool_calls").and_then(|x| x.as_array()) {
+                for (i, tc) in arr.iter().enumerate() {
+                    tool_acc.insert(
+                        i,
+                        RawToolAcc {
+                            id: tc.get("id").and_then(|x| x.as_str()).unwrap_or("call_0").to_string(),
+                            name: tc.pointer("/function/name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            arguments: tc.pointer("/function/arguments").and_then(|x| x.as_str()).unwrap_or("{}").to_string(),
+                        },
+                    );
+                }
+            }
+            prompt_tokens = v.pointer("/usage/prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+            cached_tokens = v
+                .pointer("/usage/prompt_tokens_details/cached_tokens")
+                .or_else(|| v.pointer("/usage/prompt_cache_hit_tokens"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            completion_tokens = v.pointer("/usage/completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+        } else {
+            let mut stream = resp.bytes_stream();
+            let mut buf = String::new();
+            while let Some(chunk_res) = stream.next().await {
+                let Ok(bytes) = chunk_res else { break };
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(nl) = buf.find('\n') {
+                    let line = buf[..nl].trim().to_string();
+                    buf.drain(..=nl);
+                    if !line.starts_with("data:") {
+                        continue;
+                    }
+                    let data = line[5..].trim();
+                    if data == "[DONE]" {
+                        continue;
+                    }
+                    let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+                    if let Some(u) = v.get("usage").filter(|x| !x.is_null()) {
+                        prompt_tokens = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(prompt_tokens);
+                        cached_tokens = u
+                            .pointer("/prompt_tokens_details/cached_tokens")
+                            .or_else(|| u.get("prompt_cache_hit_tokens"))
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(cached_tokens);
+                        completion_tokens = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(completion_tokens);
+                    }
+                    if let Some(delta_txt) = v.pointer("/choices/0/delta/content").and_then(|x| x.as_str()) {
+                        turn_text.push_str(delta_txt);
+                        on_delta(delta_txt);
+                    }
+                    if let Some(tcs) = v.pointer("/choices/0/delta/tool_calls").and_then(|x| x.as_array()) {
+                        for tc in tcs {
+                            let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                            let entry = tool_acc.entry(idx).or_insert_with(|| RawToolAcc {
+                                id: format!("call_{}_{}", idx, &Uuid::new_v4().to_string()[..6]),
+                                name: String::new(),
+                                arguments: String::new(),
+                            });
+                            if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
+                                if !id.is_empty() {
+                                    entry.id = id.to_string();
+                                }
+                            }
+                            if let Some(n) = tc.pointer("/function/name").and_then(|x| x.as_str()) {
+                                entry.name.push_str(n);
+                            }
+                            if let Some(a) = tc.pointer("/function/arguments").and_then(|x| x.as_str()) {
+                                entry.arguments.push_str(a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if prompt_tokens == 0 && completion_tokens == 0 {
+            prompt_tokens = 250;
+            completion_tokens = (turn_text.len() as u64 / 3).max(20);
+        }
+        let uncached = prompt_tokens.saturating_sub(cached_tokens);
+        usage.uncached_input += uncached;
+        usage.cache_read += cached_tokens;
+        usage.output += completion_tokens;
+        usage.weighted_tau = compute_weighted_tau(usage.uncached_input, usage.cache_read, usage.output);
+        usage.requests += 1;
+
+        if !turn_text.is_empty() {
+            if !final_text.is_empty() {
+                final_text.push_str("\n\n");
+            }
+            final_text.push_str(&turn_text);
+        }
+
+        // Per-Task Token Fuse circuit breaker (Honest Exit #2: Budget!)
+        if req.token_cap_tau > 0 && usage.weighted_tau >= req.token_cap_tau {
+            return ByokResult {
+                ok: false,
+                content: final_text,
+                tool_calls: tool_records,
+                dispatches,
+                usage,
+                blocked_high_stakes: None,
+                budget_fuse_tripped: true,
+                max_raw_tool_chars,
+                aci_chars_saved,
+                error: Some("触发单任务 Token 保险丝熔断".into()),
+            };
+        }
+
+        let calls: Vec<RawToolAcc> = tool_acc.into_values().filter(|c| !c.name.is_empty()).collect();
+        if calls.is_empty() {
+            return ByokResult {
+                ok: true,
+                content: if final_text.is_empty() { "已完成。".into() } else { final_text },
+                tool_calls: tool_records,
+                dispatches,
+                usage,
+                blocked_high_stakes: None,
+                budget_fuse_tripped: false,
+                max_raw_tool_chars,
+                aci_chars_saved,
+                error: None,
+            };
+        }
+
+        messages.push(json!({
+            "role": "assistant",
+            "content": turn_text,
+            "tool_calls": calls.iter().map(|c| json!({
+                "id": c.id,
+                "type": "function",
+                "function": { "name": c.name, "arguments": c.arguments }
+            })).collect::<Vec<_>>()
+        }));
+
+        for tc in calls {
+            let parsed_args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let t0 = Instant::now();
+            on_heartbeat(&format!("执行工具 {}", tc.name));
+
+            if tc.name == "dispatch_background_task" && req.allow_dispatch {
+                let d = DispatchToolCall {
+                    title: parsed_args.get("title").and_then(|v| v.as_str()).unwrap_or("后台任务").to_string(),
+                    prompt: parsed_args.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    acceptance_criteria: parsed_args
+                        .get("acceptance_criteria")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    expected_files: parsed_args
+                        .get("expected_files")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default(),
+                };
+                let title_copy = d.title.clone();
+                dispatches.push(d);
+                tool_records.push(ToolCallRecord {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    args_summary: title_copy.clone(),
+                    result_summary: "已加入后台派单队列".into(),
+                    status: "done".into(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    raw_output_chars: 0,
+                    compressed_chars: 0,
+                });
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": format!("已排入后台隔离执行队列：「{}」", title_copy)
+                }));
+                continue;
+            }
+
+            let out = execute_workspace_tool(
+                &req.cwd,
+                &tc.name,
+                &parsed_args,
+                req.read_only,
+                req.allow_shell,
+                req.enforce_guardrails,
+                req.protect_existing_tests,
+            );
+            max_raw_tool_chars = max_raw_tool_chars.max(out.raw_chars);
+            if out.raw_chars > out.compressed_chars {
+                aci_chars_saved += (out.raw_chars - out.compressed_chars) as u64;
+            }
+
+            let status_str = if out.blocked_high_stakes.is_some() {
+                "blocked"
+            } else if out.ok {
+                "done"
+            } else {
+                "error"
+            };
+            tool_records.push(ToolCallRecord {
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                args_summary: parsed_args.to_string().chars().take(60).collect(),
+                result_summary: out.summary.clone(),
+                status: status_str.into(),
+                duration_ms: t0.elapsed().as_millis() as u64,
+                raw_output_chars: out.raw_chars,
+                compressed_chars: out.compressed_chars,
+            });
+
+            if let Some(blocked) = out.blocked_high_stakes {
+                return ByokResult {
+                    ok: false,
+                    content: final_text,
+                    tool_calls: tool_records,
+                    dispatches,
+                    usage,
+                    blocked_high_stakes: Some(blocked),
+                    budget_fuse_tripped: false,
+                    max_raw_tool_chars,
+                    aci_chars_saved,
+                    error: Some("高危红线拦截".into()),
+                };
+            }
+
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": out.output_for_model
+            }));
+        }
+    }
+
+    ByokResult {
+        ok: true,
+        content: if final_text.is_empty() { "已达本轮工具步数上限。".into() } else { final_text },
+        tool_calls: tool_records,
+        dispatches,
+        usage,
+        blocked_high_stakes: None,
+        budget_fuse_tripped: false,
+        max_raw_tool_chars,
+        aci_chars_saved,
+        error: None,
+    }
+}
+
+pub async fn test_provider_connectivity(p: &ProviderConfig) -> Result<String, String> {
+    let t0 = Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("{}/chat/completions", p.base_url.trim_end_matches('/'));
+    let model = if p.fast_model.is_empty() { &p.default_model } else { &p.fast_model };
+    let mut req = client.post(&url).json(&json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": "Reply OK" }],
+        "max_tokens": 8,
+        "stream": false
+    }));
+    if !p.api_key.trim().is_empty() {
+        req = req.bearer_auth(p.api_key.trim());
+    }
+    let resp = req.send().await.map_err(|e| format!("连接失败: {}", e))?;
+    let ms = t0.elapsed().as_millis();
+    if resp.status().is_success() {
+        Ok(format!("连接成功 ({} · {}ms)", model, ms))
+    } else {
+        let code = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        Err(format!("HTTP {}: {}", code, body.chars().take(160).collect::<String>()))
+    }
+}

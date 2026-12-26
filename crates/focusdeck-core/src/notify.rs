@@ -1,0 +1,288 @@
+//! 14-Channel Open-API Notification Dispatcher + Native OS Desktop Notifications (100% Pure Rust).
+
+use crate::types::NotifyChannelConfig;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use serde_json::json;
+use sha2::Sha256;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone)]
+pub struct ChannelSpec {
+    pub channel_type: &'static str,
+    pub label: &'static str,
+    pub supports_two_way: bool,
+    pub hint: &'static str,
+    pub fields: &'static [(&'static str, &'static str, bool)], // (key, label, is_secret)
+}
+
+pub fn all_channel_specs() -> &'static [ChannelSpec] {
+    &[
+        ChannelSpec {
+            channel_type: "feishu",
+            label: "飞书 / Lark 机器人",
+            supports_two_way: false,
+            hint: "群设置 -> 群机器人 -> 添加自定义机器人，复制 Webhook（支持 HMAC 签名校验）",
+            fields: &[("webhookUrl", "Webhook URL", false), ("secret", "签名 Secret（可选）", true)],
+        },
+        ChannelSpec {
+            channel_type: "wecom",
+            label: "企业微信机器人",
+            supports_two_way: false,
+            hint: "企微群 -> 添加群机器人，复制 Webhook URL",
+            fields: &[("webhookUrl", "Webhook URL", false)],
+        },
+        ChannelSpec {
+            channel_type: "dingtalk",
+            label: "钉钉自定义机器人",
+            supports_two_way: false,
+            hint: "钉钉群 -> 智能群助手 -> 复制 Webhook 与加签 Secret",
+            fields: &[("webhookUrl", "Webhook URL", false), ("secret", "加签 Secret", true)],
+        },
+        ChannelSpec {
+            channel_type: "qq_official",
+            label: "QQ 官方机器人",
+            supports_two_way: true,
+            hint: "QQ 开放平台获取 AppID + ClientSecret，支持免公网 IP 双向审批",
+            fields: &[("appId", "AppID", false), ("clientSecret", "ClientSecret", true), ("targetId", "目标 OpenID / 群 ID", false)],
+        },
+        ChannelSpec {
+            channel_type: "qq_onebot",
+            label: "QQ OneBot v11",
+            supports_two_way: true,
+            hint: "兼容 NapCat / LLOneBot / Lagrange 本地 HTTP 服务",
+            fields: &[("httpUrl", "HTTP 地址", false), ("targetId", "QQ 号 / 群号", false), ("accessToken", "Token（可选）", true)],
+        },
+        ChannelSpec {
+            channel_type: "telegram",
+            label: "Telegram Bot",
+            supports_two_way: true,
+            hint: "@BotFather 获取 Bot Token 与 Chat ID",
+            fields: &[("botToken", "Bot Token", true), ("chatId", "Chat ID", false)],
+        },
+        ChannelSpec {
+            channel_type: "discord",
+            label: "Discord Webhook",
+            supports_two_way: false,
+            hint: "频道设置 -> 整合 -> Webhook",
+            fields: &[("webhookUrl", "Webhook URL", false)],
+        },
+        ChannelSpec {
+            channel_type: "slack",
+            label: "Slack Webhook",
+            supports_two_way: false,
+            hint: "Slack Incoming Webhooks URL",
+            fields: &[("webhookUrl", "Webhook URL", false)],
+        },
+        ChannelSpec {
+            channel_type: "bark",
+            label: "Bark (iOS 强提醒)",
+            supports_two_way: false,
+            hint: "填入 Bark 推送地址（含 DeviceKey）",
+            fields: &[("serverUrl", "Bark URL", false)],
+        },
+        ChannelSpec {
+            channel_type: "serverchan",
+            label: "Server酱 (微信)",
+            supports_two_way: false,
+            hint: "sct.ftqq.com 获取 SendKey",
+            fields: &[("sendKey", "SendKey", true)],
+        },
+        ChannelSpec {
+            channel_type: "pushplus",
+            label: "PushPlus (微信)",
+            supports_two_way: false,
+            hint: "pushplus.plus 获取 Token",
+            fields: &[("token", "Token", true)],
+        },
+        ChannelSpec {
+            channel_type: "ntfy",
+            label: "ntfy 自建推送",
+            supports_two_way: false,
+            hint: "填入 ntfy Topic URL",
+            fields: &[("topicUrl", "Topic URL", false), ("token", "Token（可选）", true)],
+        },
+        ChannelSpec {
+            channel_type: "email",
+            label: "邮件 Webhook / SMTP 中继",
+            supports_two_way: false,
+            hint: "填入邮件网关或 Webhook 地址与收件邮箱",
+            fields: &[("url", "邮件网关 URL", false), ("to", "收件邮箱", false), ("token", "密钥（可选）", true)],
+        },
+        ChannelSpec {
+            channel_type: "webhook",
+            label: "通用自定义 Webhook",
+            supports_two_way: false,
+            hint: "POST JSON 载荷（自动携带 X-FocusDeck-Signature HMAC-SHA256）",
+            fields: &[("url", "Webhook URL", false), ("secret", "HMAC Secret（可选）", true)],
+        },
+    ]
+}
+
+fn hmac_sha256_b64(key: &[u8], msg: &[u8]) -> String {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC key");
+    mac.update(msg);
+    BASE64.encode(mac.finalize().into_bytes())
+}
+
+pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &str) -> Result<String, String> {
+    let t0 = Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let text = format!("【FocusDeck Studio】{}\n{}", title, body);
+
+    let resp = match ch.channel_type.as_str() {
+        "feishu" => {
+            let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            if url.is_empty() {
+                return Err("缺少飞书 webhookUrl".into());
+            }
+            let mut payload = json!({ "msg_type": "text", "content": { "text": text } });
+            if let Some(sec) = ch.config.get("secret").filter(|s| !s.trim().is_empty()) {
+                let ts = Utc::now().timestamp().to_string();
+                let key_str = format!("{}\n{}", ts, sec.trim());
+                let sign = hmac_sha256_b64(key_str.as_bytes(), b"");
+                payload["timestamp"] = json!(ts);
+                payload["sign"] = json!(sign);
+            }
+            client.post(&url).json(&payload).send().await
+        }
+        "wecom" => {
+            let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            client
+                .post(&url)
+                .json(&json!({ "msgtype": "markdown", "markdown": { "content": text } }))
+                .send()
+                .await
+        }
+        "dingtalk" => {
+            let mut url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            if let Some(sec) = ch.config.get("secret").filter(|s| !s.trim().is_empty()) {
+                let ts = Utc::now().timestamp_millis();
+                let to_sign = format!("{}\n{}", ts, sec.trim());
+                let sign = hmac_sha256_b64(sec.trim().as_bytes(), to_sign.as_bytes());
+                let sep = if url.contains('?') { '&' } else { '?' };
+                url = format!("{}{}timestamp={}&sign={}", url, sep, ts, sign.replace('+', "%2B").replace('/', "%2F"));
+            }
+            client
+                .post(&url)
+                .json(&json!({ "msgtype": "text", "text": { "content": text } }))
+                .send()
+                .await
+        }
+        "telegram" => {
+            let tok = ch.config.get("botToken").cloned().unwrap_or_default();
+            let cid = ch.config.get("chatId").cloned().unwrap_or_default();
+            let url = format!("https://api.telegram.org/bot{}/sendMessage", tok.trim());
+            client.post(&url).json(&json!({ "chat_id": cid.trim(), "text": text })).send().await
+        }
+        "discord" => {
+            let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            client.post(&url).json(&json!({ "content": text })).send().await
+        }
+        "slack" => {
+            let url = ch.config.get("webhookUrl").cloned().unwrap_or_default();
+            client.post(&url).json(&json!({ "text": text })).send().await
+        }
+        "bark" => {
+            let url = ch.config.get("serverUrl").cloned().unwrap_or_default();
+            client.post(&url).json(&json!({ "title": title, "body": body })).send().await
+        }
+        "serverchan" => {
+            let key = ch.config.get("sendKey").cloned().unwrap_or_default();
+            let url = format!("https://sctapi.ftqq.com/{}.send", key.trim());
+            client.post(&url).json(&json!({ "title": title, "desp": body })).send().await
+        }
+        "pushplus" => {
+            let tok = ch.config.get("token").cloned().unwrap_or_default();
+            client
+                .post("https://www.pushplus.plus/send")
+                .json(&json!({ "token": tok.trim(), "title": title, "content": body }))
+                .send()
+                .await
+        }
+        "ntfy" => {
+            let url = ch.config.get("topicUrl").cloned().unwrap_or_default();
+            let mut r = client.post(&url).header("Title", title).body(body.to_string());
+            if let Some(tok) = ch.config.get("token").filter(|s| !s.trim().is_empty()) {
+                r = r.bearer_auth(tok.trim());
+            }
+            r.send().await
+        }
+        "qq_onebot" => {
+            let base = ch.config.get("httpUrl").cloned().unwrap_or_default();
+            let target = ch.config.get("targetId").cloned().unwrap_or_default();
+            let url = format!("{}/send_private_msg", base.trim_end_matches('/'));
+            let mut r = client.post(&url).json(&json!({ "user_id": target, "message": text }));
+            if let Some(tok) = ch.config.get("accessToken").filter(|s| !s.trim().is_empty()) {
+                r = r.bearer_auth(tok.trim());
+            }
+            r.send().await
+        }
+        _ => {
+            let url = ch.config.get("url").or_else(|| ch.config.get("webhookUrl")).cloned().unwrap_or_default();
+            if url.is_empty() {
+                return Err("缺少目标 URL".into());
+            }
+            let payload_str = json!({ "title": title, "body": body, "ts": Utc::now().to_rfc3339() }).to_string();
+            let mut r = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .body(payload_str.clone());
+            if let Some(sec) = ch.config.get("secret").filter(|s| !s.trim().is_empty()) {
+                let sig = hmac_sha256_b64(sec.trim().as_bytes(), payload_str.as_bytes());
+                r = r.header("X-FocusDeck-Signature", sig);
+            }
+            r.send().await
+        }
+    }
+    .map_err(|e| format!("推送请求失败: {}", e))?;
+
+    let ms = t0.elapsed().as_millis();
+    if resp.status().is_success() {
+        Ok(format!("推送成功 ({}ms)", ms))
+    } else {
+        Err(format!("HTTP {} ({}ms)", resp.status().as_u16(), ms))
+    }
+}
+
+/// Zero-dependency native OS desktop popup notification.
+pub fn send_desktop_popup(title: &str, body: &str) -> Result<(), String> {
+    let clean_t = title.replace('\'', " ").replace('"', " ");
+    let clean_b = body.replace('\'', " ").replace('"', " ").chars().take(160).collect::<String>();
+
+    #[cfg(target_os = "windows")]
+    {
+        let ps = format!(
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+             $n = $t.GetElementsByTagName('text'); \
+             $n.Item(0).AppendChild($t.CreateTextNode('{}')) | Out-Null; \
+             $n.Item(1).AppendChild($t.CreateTextNode('{}')) | Out-Null; \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($t); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FocusDeck Studio').Show($toast)",
+            clean_t, clean_b
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .spawn();
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!("display notification \"{}\" with title \"{}\"", clean_b, clean_t);
+        let _ = Command::new("osascript").args(["-e", &script]).spawn();
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("notify-send").args([&clean_t, &clean_b]).spawn();
+        Ok(())
+    }
+}

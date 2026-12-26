@@ -1,0 +1,14 @@
+[package]
+name = "focusdeck-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "focusdeck"
+path = "src/main.rs"
+
+[dependencies]
+focusdeck-core = { path = "../focusdeck-core" }
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

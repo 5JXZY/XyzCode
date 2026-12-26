@@ -1,0 +1,510 @@
+//! Strongly-typed core domain models for FocusDeck Studio (100% Pure Rust).
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const COORDINATOR_SESSION_ID: &str = "focusdeck-coordinator-main";
+pub const DEFAULT_L2_MAX_CHARS: usize = 450;
+pub const DEFAULT_SOFT_COMPACT_RATIO: f64 = 0.60;
+pub const DEFAULT_TASK_TOKEN_HARD_CAP_TAU: u64 = 300_000;
+pub const DEFAULT_DAILY_BUDGET_TAU: u64 = 2_000_000;
+
+/// Weighted token cost constants (arXiv:2612.13801 Eq. 3): 1.0*uncached + 0.2*cached + 4.0*output
+pub fn compute_weighted_tau(uncached_input: u64, cache_read: u64, output: u64) -> u64 {
+    let tau = (uncached_input as f64) * 1.0 + (cache_read as f64) * 0.2 + (output as f64) * 4.0;
+    tau.round() as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    /// K>=3 Always-On Steward: splits parallel work into isolated workers + L2 pyramid decisions.
+    Steward,
+    /// K=1 Direct Chat: zero coordination tax for quick single-thread fixes.
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    DeepSeek,
+    MiniMax,
+    Zhipu,
+    OpenAI,
+    Gemini,
+    OpenRouter,
+    SiliconFlow,
+    Ollama,
+    Custom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderPreset {
+    pub kind: ProviderKind,
+    pub name: &'static str,
+    pub tagline: &'static str,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    pub fast_model: &'static str,
+    pub requires_key: bool,
+}
+
+pub fn provider_presets() -> Vec<ProviderPreset> {
+    vec![
+        ProviderPreset {
+            kind: ProviderKind::DeepSeek,
+            name: "DeepSeek",
+            tagline: "高性价比主力推理与代码模型（原生前缀缓存优惠）",
+            base_url: "https://api.deepseek.com/v1",
+            default_model: "deepseek-chat",
+            fast_model: "deepseek-chat",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::MiniMax,
+            name: "MiniMax",
+            tagline: "MiniMax M2.5 / M2.7 极速高吞吐与注意力引擎原厂生态",
+            base_url: "https://api.minimaxi.com/v1",
+            default_model: "MiniMax-M2.5",
+            fast_model: "MiniMax-M2.5-highspeed",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::Zhipu,
+            name: "智谱 GLM",
+            tagline: "GLM-4-Plus / Flash 中文长上下文与强工具调用",
+            base_url: "https://open.bigmodel.cn/api/paas/v4",
+            default_model: "glm-4-plus",
+            fast_model: "glm-4-flash",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::OpenAI,
+            name: "OpenAI",
+            tagline: "GPT-4.1 / GPT-4.1-mini / o4-mini 全能编码推理",
+            base_url: "https://api.openai.com/v1",
+            default_model: "gpt-4.1",
+            fast_model: "gpt-4.1-mini",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::Gemini,
+            name: "Google Gemini",
+            tagline: "Gemini 2.5 Pro / Flash 超大上下文与高性价比后台执行",
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+            default_model: "gemini-2.5-pro",
+            fast_model: "gemini-2.5-flash",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::OpenRouter,
+            name: "OpenRouter",
+            tagline: "一个 Key 聚合全球顶级开源与闭源模型",
+            base_url: "https://openrouter.ai/api/v1",
+            default_model: "deepseek/deepseek-chat-v3-0324",
+            fast_model: "google/gemini-2.5-flash",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::SiliconFlow,
+            name: "硅基流动",
+            tagline: "国内直连高速 DeepSeek / Qwen / GLM 托管",
+            base_url: "https://api.siliconflow.cn/v1",
+            default_model: "deepseek-ai/DeepSeek-V3",
+            fast_model: "Qwen/Qwen2.5-Coder-32B-Instruct",
+            requires_key: true,
+        },
+        ProviderPreset {
+            kind: ProviderKind::Ollama,
+            name: "Ollama 本地离线",
+            tagline: "零费用纯本地离线模型（Qwen2.5-Coder / DeepSeek-R1）",
+            base_url: "http://127.0.0.1:11434/v1",
+            default_model: "qwen2.5-coder:14b",
+            fast_model: "qwen2.5-coder:7b",
+            requires_key: false,
+        },
+        ProviderPreset {
+            kind: ProviderKind::Custom,
+            name: "自定义端点",
+            tagline: "任意 vLLM / LiteLLM / OneAPI OpenAI 兼容网关",
+            base_url: "https://api.example.com/v1",
+            default_model: "default-model",
+            fast_model: "default-model",
+            requires_key: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub default_model: String,
+    pub fast_model: String,
+    pub enabled: bool,
+    pub is_default: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl ProviderConfig {
+    pub fn masked_key(&self) -> String {
+        let s = self.api_key.trim();
+        if s.is_empty() {
+            return "无 Key".to_string();
+        }
+        if s.len() <= 8 {
+            return "••••••••".to_string();
+        }
+        format!("{}••••{}", &s[..4], &s[s.len() - 4..])
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CliDriverInfo {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub installed: bool,
+    pub resolved_path: Option<String>,
+    pub tagline: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub id: String,
+    pub name: String,
+    pub args_summary: String,
+    pub result_summary: String,
+    pub status: String, // running | done | blocked | error
+    pub duration_ms: u64,
+    pub raw_output_chars: usize,
+    pub compressed_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub session_id: String,
+    pub turn: u32,
+    pub role: String, // user | assistant | system
+    pub content: String,
+    pub mode: InteractionMode,
+    pub tool_calls: Vec<ToolCallRecord>,
+    pub dispatched_task_ids: Vec<String>,
+    pub model_label: Option<String>,
+    pub compacted: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerbatimRecallHit {
+    pub message_id: String,
+    pub session_id: String,
+    pub turn: u32,
+    pub role: String,
+    pub snippet: String,
+    pub created_at: String,
+    pub surrounding: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Queued,
+    Running,
+    Prechecking,
+    Verifying,
+    NeedsReview,
+    Reworking,
+    Stalled,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl TaskStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaskStatus::Queued => "queued",
+            TaskStatus::Running => "running",
+            TaskStatus::Prechecking => "prechecking",
+            TaskStatus::Verifying => "verifying",
+            TaskStatus::NeedsReview => "needs_review",
+            TaskStatus::Reworking => "reworking",
+            TaskStatus::Stalled => "stalled",
+            TaskStatus::Done => "done",
+            TaskStatus::Failed => "failed",
+            TaskStatus::Stopped => "stopped",
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            TaskStatus::Queued
+                | TaskStatus::Running
+                | TaskStatus::Prechecking
+                | TaskStatus::Verifying
+                | TaskStatus::Reworking
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TokenLedger {
+    pub uncached_input: u64,
+    pub cache_read: u64,
+    pub output: u64,
+    pub weighted_tau: u64,
+    pub requests: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeInfo {
+    pub repo_cwd: String,
+    pub worktree_path: String,
+    pub branch: String,
+    pub merged: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HonestExitKind {
+    Success,
+    Budget,
+    Stall,
+    HighStakesBlocked,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLayer {
+    Harness,
+    Loop,
+    Graph,
+}
+
+impl AgentLayer {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AgentLayer::Harness => "HARNESS (空间层)",
+            AgentLayer::Loop => "LOOP (时间循环层)",
+            AgentLayer::Graph => "GRAPH (结构编排层)",
+        }
+    }
+}
+
+/// Goldmine #4: 0-Token 16-Failure Root-Cause Diagnosis (mapped from @akarixbt's catalog).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FailureDiagnosis {
+    pub code: u8, // 1..=16
+    pub layer: AgentLayer,
+    pub title: String,
+    pub evidence: String,
+    pub one_click_cure: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub session_id: String,
+    pub title: String,
+    pub cwd: String,
+    pub prompt: String,
+    pub acceptance_criteria: String,
+    pub expected_files: Vec<String>,
+    pub check_commands: Vec<String>,
+    pub status: TaskStatus,
+    pub rework_count: u32,
+    pub escalated: bool,
+    pub defect_history: Vec<u32>,
+    pub token_ledger: TokenLedger,
+    pub token_cap_tau: u64,
+    pub routed_model: String,
+    pub worktree: Option<WorktreeInfo>,
+    pub last_summary: String,
+    pub last_diagnosis: Option<FailureDiagnosis>,
+    pub live_heartbeat: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutboxLevel {
+    L0,
+    L1,
+    L2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxItem {
+    pub id: String,
+    pub level: OutboxLevel,
+    pub kind: String, // delivery | decision | error | l5_proposal | brief
+    pub task_id: Option<String>,
+    pub title: String,
+    pub summary: String,
+    pub diagnosis: Option<FailureDiagnosis>,
+    pub checkpoint_id: Option<String>,
+    pub budget_fuse_tripped: bool,
+    pub high_stakes_blocked: bool,
+    pub status: String, // unread | acted | dismissed
+    pub action_note: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerEntry {
+    pub id: String,
+    pub kind: String, // constraint | question
+    pub content: String,
+    pub status: String, // active | resolved
+    pub hit_count: u32,
+    pub last_hit_at: Option<String>,
+    pub created_model: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeadEndEntry {
+    pub id: String,
+    pub cwd: String,
+    pub problem: String,
+    pub attempted_approach: String,
+    pub reason: String,
+    pub hit_count: u32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCheckpoint {
+    pub id: String,
+    pub task_id: String,
+    pub turn: u32,
+    pub repo_cwd: String,
+    pub ref_name: String,
+    pub commit_hash: String,
+    pub summary: String,
+    pub changed_files: usize,
+    pub created_at: String,
+}
+
+/// Goldmine #4: 5-Minute Readable Execution Trace Row (fuels Layer Doctor & L5 Evolution).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskTrace {
+    pub id: String,
+    pub task_id: String,
+    pub step: String,
+    pub attempt: u32,
+    pub passed: bool,
+    pub fail_code: Option<u8>,
+    pub layer: Option<AgentLayer>,
+    pub detail: String,
+    pub weighted_tau: u64,
+    pub duration_ms: u64,
+    pub created_at: String,
+}
+
+/// Goldmine #5: Harness Decay Subtraction Audit item.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecayAuditItem {
+    pub target_id: String,
+    pub target_kind: String, // ledger_rule | custom_workflow
+    pub label: String,
+    pub age_days: i64,
+    pub hit_count: u32,
+    pub recommendation: String,
+}
+
+/// Goldmine #5: L5 Self-Harness Improvement Proposal (always requires human L2 approval!).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct L5Proposal {
+    pub id: String,
+    pub top_failure_code: u8,
+    pub occurrence_count: u32,
+    pub layer: AgentLayer,
+    pub pyramid_level: String, // Codebase | Static Check | Tool/Hook | Prose
+    pub title: String,
+    pub rationale: String,
+    pub suggested_action: String,
+    pub status: String, // pending | approved | dismissed
+    pub created_at: String,
+}
+
+/// Goldmine #7: Cost per Successful Task (real ROI replacing naive per-token pricing).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RealRoiSummary {
+    pub total_tasks: u32,
+    pub accepted_tasks: u32,
+    pub failed_or_stalled_tasks: u32,
+    pub first_pass_rate_pct: u32,
+    pub total_weighted_tau: u64,
+    pub wasted_weighted_tau: u64,
+    pub waste_ratio_pct: u32,
+    pub avg_tau_per_accepted: u64,
+    pub estimated_savings_vs_flagship_pct: u32,
+    pub dead_end_prune_hits: u32,
+    pub aci_chars_saved: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomWorkflow {
+    pub id: String,
+    pub title: String,
+    pub profession_id: String,
+    pub prompt_skeleton: String,
+    pub acceptance_criteria: String,
+    pub expected_files: Vec<String>,
+    pub check_commands: Vec<String>,
+    pub force_flagship: bool,
+    pub use_count: u32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifyChannelConfig {
+    pub id: String,
+    pub name: String,
+    pub channel_type: String,
+    pub enabled: bool,
+    pub two_way_enabled: bool,
+    pub config: HashMap<String, String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardrailSettings {
+    pub auto_verify: bool,
+    pub protect_existing_tests: bool,
+    pub enforce_contract_files: bool,
+    pub enforce_high_stakes: bool,
+    pub auto_worktree_on_overlap: bool,
+    pub max_auto_reworks: u32,
+    pub task_token_hard_cap_tau: u64,
+    pub soft_compact_ratio: f64,
+    pub desktop_popup_enabled: bool,
+    pub default_check_commands: Vec<String>,
+}
+
+impl Default for GuardrailSettings {
+    fn default() -> Self {
+        Self {
+            auto_verify: false,
+            protect_existing_tests: true,
+            enforce_contract_files: true,
+            enforce_high_stakes: true,
+            auto_worktree_on_overlap: true,
+            max_auto_reworks: 3,
+            task_token_hard_cap_tau: DEFAULT_TASK_TOKEN_HARD_CAP_TAU,
+            soft_compact_ratio: DEFAULT_SOFT_COMPACT_RATIO,
+            desktop_popup_enabled: true,
+            default_check_commands: vec![],
+        }
+    }
+}
