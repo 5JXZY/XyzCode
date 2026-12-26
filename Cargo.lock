@@ -1187,6 +1187,7 @@ dependencies = [
  "eframe",
  "egui",
  "focusdeck-core",
+ "image",
  "rfd",
  "serde_json",
  "tokio",
