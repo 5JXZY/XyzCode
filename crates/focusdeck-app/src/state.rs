@@ -2,6 +2,7 @@
 
 use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_texture, Palette};
 use eframe::egui;
+use focusdeck_core::companion::EggArchetype;
 use focusdeck_core::git::{
     get_workspace_diff, list_git_worktrees, list_workspace_entries, FileDiff, LiveWorktree,
     WorkspaceEntry,
@@ -121,6 +122,12 @@ pub(crate) struct FocusDeckApp {
     pub(crate) wt_branch_name: String,
     pub(crate) wt_setup_cmd: String,
 
+    // Digital Egg Companion modals
+    pub(crate) show_companion_adopt: bool,
+    pub(crate) show_companion_hall: bool,
+    pub(crate) adopt_egg_archetype: EggArchetype,
+    pub(crate) adopt_egg_nickname: String,
+
     // Workflow form
     pub(crate) wf_title: String,
     pub(crate) wf_prompt: String,
@@ -188,6 +195,12 @@ impl FocusDeckApp {
         let worktrees = list_git_worktrees(&cwd);
         let flat_files = orch.list_workspace_files_flat(240);
         let show_cmd_palette = std::env::var("FOCUSDECK_SNAPSHOT_PALETTE").ok().as_deref() == Some("1");
+        let comp_st = orch.companion_state();
+        let snap_adopt = std::env::var("FOCUSDECK_SNAPSHOT_ADOPT").ok().as_deref() == Some("1");
+        let snap_hall = std::env::var("FOCUSDECK_SNAPSHOT_HALL").ok().as_deref() == Some("1");
+        let show_companion_adopt = snap_adopt
+            || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
+        let show_companion_hall = snap_hall;
         let left_pane_mode = if std::env::var("FOCUSDECK_SNAPSHOT_TERM").ok().as_deref() == Some("1") {
             LeftPaneMode::Terminal
         } else {
@@ -262,6 +275,10 @@ impl FocusDeckApp {
             show_worktree_modal: false,
             wt_branch_name: String::new(),
             wt_setup_cmd: String::new(),
+            show_companion_adopt,
+            show_companion_hall,
+            adopt_egg_archetype: comp_st.archetype,
+            adopt_egg_nickname: comp_st.nickname,
             wf_title: String::new(),
             wf_prompt: String::new(),
             wf_criteria: String::new(),

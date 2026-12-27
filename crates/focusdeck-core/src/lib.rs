@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod compaction;
+pub mod companion;
 pub mod git;
 pub mod goldmines;
 pub mod notify;
@@ -1031,5 +1032,65 @@ mod tests {
         assert!(blk_hk.blocked_high_stakes.is_some());
 
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_companion_egg_8_stage_evolution_genes_ascension_and_attention_nudge() {
+        use crate::companion::{
+            CompanionAction, CompanionRuntime, EggArchetype, EvolutionStage, GeneAxis,
+        };
+
+        let state = std::env::temp_dir().join(format!("focusdeck-pet-{}", Uuid::new_v4()));
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+
+        // 1. Adopt EmberDragon Digital Egg
+        let st0 = orch.adopt_companion(EggArchetype::EmberDragon, "炽小龙".into()).unwrap();
+        assert!(st0.adopted);
+        assert_eq!(st0.stage(), EvolutionStage::Egg);
+
+        // 2. Verify all 8 evolution thresholds (Egg -> Hatchling -> Rookie -> Champion -> Ultimate -> Mega -> Ultra -> Ascended)
+        let mut st = st0;
+        let (evo1, _) = st.award_merit(CompanionAction::Coding, 100, GeneAxis::Coding, None);
+        assert!(evo1 && st.stage() == EvolutionStage::Hatchling);
+
+        let (evo2, _) = st.award_merit(CompanionAction::Coding, 300, GeneAxis::Coding, None);
+        assert!(evo2 && st.stage() == EvolutionStage::Rookie);
+
+        let (evo3, _) = st.award_merit(CompanionAction::Celebrating, 800, GeneAxis::Command, None);
+        assert!(evo3 && st.stage() == EvolutionStage::Champion);
+
+        let (evo4, _) = st.award_merit(CompanionAction::Guarding, 1800, GeneAxis::Guard, Some("挡下 rm -rf"));
+        assert!(evo4 && st.stage() == EvolutionStage::Ultimate);
+
+        let (evo5, _) = st.award_merit(CompanionAction::Guarding, 4000, GeneAxis::Guard, None);
+        assert!(evo5 && st.stage() == EvolutionStage::Mega);
+
+        let (evo6, _) = st.award_merit(CompanionAction::Guarding, 8000, GeneAxis::Guard, None);
+        assert!(evo6 && st.stage() == EvolutionStage::Ultra);
+        assert_eq!(st.genes.dominant_branch(), "圣盾架构分支");
+
+        let (evo7, line7) = st.award_merit(CompanionAction::Celebrating, 15000, GeneAxis::Guard, None);
+        assert!(evo7 && st.stage() == EvolutionStage::Ascended);
+        assert!(line7.contains("飞升体"));
+        orch.save_companion_state(&st).unwrap();
+
+        // 3. Verify Bunny L0/L1/L2 Attention Nudge respects busy & muted states
+        let mut rt = CompanionRuntime::default();
+        rt.last_nudge_at = std::time::Instant::now() - std::time::Duration::from_secs(900);
+        // Never interrupts when busy!
+        assert!(rt.maybe_attention_nudge(&st, true, 2, 0.70).is_none());
+        // Nudges gently when idle and L2 cards await
+        let nudge = rt.maybe_attention_nudge(&st, false, 2, 0.20).unwrap();
+        assert!(nudge.contains("2 张 L2"));
+
+        // 4. Verify Stage 7 Prestige Ascension -> Generation 2 new egg + Hall of Fame record
+        let gen2 = orch.ascend_companion_new_egg(EggArchetype::ZenCat, "禅喵二代".into()).unwrap();
+        assert_eq!(gen2.generation, 2);
+        assert_eq!(gen2.xp, 0);
+        assert_eq!(gen2.stage(), EvolutionStage::Egg);
+        assert_eq!(gen2.hall_of_fame.len(), 1);
+        assert!(gen2.hall_of_fame[0].contains("炽小龙"));
+
+        let _ = fs::remove_dir_all(&state);
     }
 }

@@ -3,10 +3,12 @@
 use crate::state::{FocusDeckApp, InspectorTab, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    app_rail_icon_btn, btn_ghost, hairline_divider, orca_bot_row, orca_sub_row, studio_text_input,
-    theme_toggle_pill, truncate_chars, NavIcon,
+    app_rail_icon_btn, btn_ghost, companion_sidebar_habitat, hairline_divider, orca_bot_row,
+    orca_sub_row, paint_companion_creature, studio_text_input, theme_toggle_pill, truncate_chars,
+    CompanionHabitatEvent, NavIcon,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use focusdeck_core::companion::CompanionAction;
 use focusdeck_core::git::remove_git_worktree;
 use focusdeck_core::professions::get_profession;
 use focusdeck_core::types::{
@@ -77,11 +79,44 @@ impl FocusDeckApp {
                     }
                 });
 
-                // Bottom Rail: Theme Toggle + User Avatar
+                // Bottom Rail: Theme Toggle + Live Mini Digital Egg / Pet Companion Avatar
                 ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
-                    let (av, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                    ui.painter().circle_filled(av.center(), 13.0, p.card_elevated);
-                    ui.painter().text(av.center(), egui::Align2::CENTER_CENTER, "FD", egui::FontId::monospace(9.5), p.fg_muted);
+                    let comp = self.orch.companion_state();
+                    let (av, av_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                    ui.painter().circle_filled(av.center(), 13.5, p.card_elevated);
+                    let time_secs = ui.input(|i| i.time);
+                    paint_companion_creature(
+                        ui.painter(),
+                        av.center(),
+                        10.0,
+                        comp.archetype,
+                        comp.stage(),
+                        comp.stage_progress(),
+                        CompanionAction::Idle,
+                        time_secs,
+                        active_workers,
+                        av_resp.hovered(),
+                        false,
+                        false,
+                    );
+                    let tip = if !comp.adopted {
+                        "领养你的 FocusDeck 专注数码蛋"
+                    } else if comp.minimized {
+                        "点击展开数码蛋侧栏栖息窝"
+                    } else {
+                        "点击打开数码蛋进化殿堂与图鉴"
+                    };
+                    if av_resp.on_hover_text(tip).clicked() {
+                        if !comp.adopted {
+                            self.show_companion_adopt = true;
+                        } else if comp.minimized {
+                            let mut next = comp;
+                            next.minimized = false;
+                            let _ = self.orch.save_companion_state(&next);
+                        } else {
+                            self.show_companion_hall = true;
+                        }
+                    }
                     ui.add_space(6.0);
                     if theme_toggle_pill(ui, p, self.dark_mode).clicked() {
                         self.toggle_theme(ctx);
@@ -148,8 +183,15 @@ impl FocusDeckApp {
                     }
                     ui.add_space(10.0);
 
-                    // Scrollable Bots + Projects Body (reserving 30px for bottom ROI strip)
-                    let list_h = (ui.available_height() - 34.0).max(160.0);
+                    // Scrollable Bots + Projects Body (reserving clean height for Companion Habitat + bottom ROI strip)
+                    let comp_state = self.orch.companion_state();
+                    let show_habitat = comp_state.visible && !comp_state.minimized;
+                    let reserve_h = if show_habitat {
+                        if comp_state.adopted { 146.0 } else { 94.0 }
+                    } else {
+                        34.0
+                    };
+                    let list_h = (ui.available_height() - reserve_h).max(140.0);
                     egui::ScrollArea::vertical()
                         .id_salt("orca_sidebar_scroll")
                         .auto_shrink([false, false])
@@ -464,8 +506,31 @@ impl FocusDeckApp {
                             }
                         });
 
-                    // Bottom Orca Used/ROI + F4 FS-Direct Status Strip
+                    // Bottom: Digital Egg Companion Habitat + Orca Used/ROI + F4 FS-Direct Status Strip
                     let tel = self.orch.get_decoupled_telemetry();
+                    let wl = self.orch.context_waterline();
+                    let (comp_act, comp_bubble, comp_xp_pop, comp_heart, comp_flash) = self
+                        .orch
+                        .companion_rt
+                        .lock()
+                        .map(|mut rt| {
+                            let _ = rt.maybe_attention_nudge(
+                                &comp_state,
+                                is_busy,
+                                unread_l2.len(),
+                                wl.ratio,
+                            );
+                            let now = std::time::Instant::now();
+                            (
+                                rt.current_action(is_busy),
+                                rt.current_bubble().map(String::from),
+                                rt.last_xp_pop.and_then(|(g, t)| if now < t { Some(g) } else { None }),
+                                rt.heart_pop_until.map(|t| now < t).unwrap_or(false),
+                                rt.evolve_flash_until.map(|t| now < t).unwrap_or(false),
+                            )
+                        })
+                        .unwrap_or((CompanionAction::Idle, None, None, false, false));
+
                     ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("ROI").color(p.fg_subtle).size(10.6));
@@ -483,6 +548,38 @@ impl FocusDeckApp {
                             });
                         });
                         hairline_divider(ui, p);
+                        if show_habitat {
+                            ui.add_space(4.0);
+                            match companion_sidebar_habitat(
+                                ui,
+                                p,
+                                &comp_state,
+                                comp_act,
+                                comp_bubble.as_deref(),
+                                comp_xp_pop,
+                                comp_heart,
+                                comp_flash,
+                                active_workers,
+                            ) {
+                                CompanionHabitatEvent::None => {}
+                                CompanionHabitatEvent::PetClicked => {
+                                    let _ = self.orch.pet_companion();
+                                }
+                                CompanionHabitatEvent::OpenHall => {
+                                    self.show_companion_hall = true;
+                                }
+                                CompanionHabitatEvent::Minimize => {
+                                    let mut next = comp_state.clone();
+                                    next.minimized = true;
+                                    let _ = self.orch.save_companion_state(&next);
+                                    self.set_toast("数码蛋已缩至左下角小头像，点击可随时展开");
+                                }
+                                CompanionHabitatEvent::OpenAdopt => {
+                                    self.show_companion_adopt = true;
+                                }
+                            }
+                            ui.add_space(4.0);
+                        }
                     });
                 });
         }

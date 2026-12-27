@@ -6,6 +6,7 @@ use crate::compaction::{
     build_segment_handoff_header, emergency_rule_trim, evaluate_waterline, extract_rare_clue_terms,
     format_ledger_70_30_buckets, WaterlineMetrics, WaterlineZone, DEFAULT_EFFECTIVE_WINDOW_TOKENS,
 };
+use crate::companion::{CompanionAction, GeneAxis};
 use crate::git::create_hidden_checkpoint;
 use crate::professions::get_profession;
 use crate::tools::{execute_sandboxed_shell, ImageAttachment};
@@ -243,6 +244,7 @@ impl FocusOrchestrator {
         recall_hits.truncate(4);
 
         self.coordinator_busy.store(true, Ordering::SeqCst);
+        self.set_companion_live_action(CompanionAction::Thinking, 12);
         if let Ok(mut sp) = self.streaming_preview.lock() {
             sp.clear();
         }
@@ -348,21 +350,40 @@ impl FocusOrchestrator {
 
             self.aci_chars_saved.fetch_add(res.aci_chars_saved, Ordering::Relaxed);
 
-            // F4: Record FS-Direct vs Compute-Exec decoupled telemetry for every tool call
+            // F4: Record FS-Direct vs Compute-Exec decoupled telemetry + Live Digital Egg Companion Actions!
             for tc in &res.tool_calls {
-                if matches!(
-                    tc.name.as_str(),
-                    "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files" | "inspect_image"
-                ) {
+                if tc.status == "blocked" {
+                    self.record_companion_merit(
+                        CompanionAction::Guarding,
+                        25,
+                        GeneAxis::Guard,
+                        Some(&format!("拦截高危工具调用：{}", tc.name)),
+                    );
+                } else if matches!(tc.name.as_str(), "write_file" | "edit_file") {
                     self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+                    self.record_companion_merit(CompanionAction::Coding, 5, GeneAxis::Coding, None);
+                } else if matches!(tc.name.as_str(), "read_file" | "glob_files" | "grep_files") {
+                    self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+                } else if tc.name == "inspect_image" {
+                    self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
+                    self.record_companion_merit(CompanionAction::Exploring, 4, GeneAxis::Explore, None);
                 } else if matches!(
                     tc.name.as_str(),
-                    "run_shell" | "browser_fetch" | "browser_inspect" | "desktop_screenshot" | "desktop_windows" | "desktop_clipboard" | "desktop_action"
+                    "browser_fetch" | "browser_inspect" | "desktop_screenshot" | "desktop_windows"
                 ) {
                     let attach = (tc.duration_ms / 4).clamp(1, 50);
                     let handoff = (tc.duration_ms / 10).clamp(1, 20);
                     self.store.record_telemetry("compute_exec", "L1 Local", attach, handoff);
+                    self.record_companion_merit(CompanionAction::Exploring, 4, GeneAxis::Explore, None);
+                } else if matches!(tc.name.as_str(), "run_shell" | "desktop_clipboard" | "desktop_action") {
+                    let attach = (tc.duration_ms / 4).clamp(1, 50);
+                    let handoff = (tc.duration_ms / 10).clamp(1, 20);
+                    self.store.record_telemetry("compute_exec", "L1 Local", attach, handoff);
+                    self.record_companion_merit(CompanionAction::RunningShell, 4, GeneAxis::Command, None);
                 }
+            }
+            if res.tool_calls.is_empty() && res.ok {
+                self.record_companion_merit(CompanionAction::Coding, 5, GeneAxis::Coding, None);
             }
 
             // Spawn any background tasks requested by Steward tool calls
@@ -412,6 +433,12 @@ impl FocusOrchestrator {
                             );
                             let _ = orch_bg.store.set_meta("latest_segment_handoff", &header);
                             let _ = orch_bg.store.soft_compact(COORDINATOR_SESSION_ID, keep_recent as u32);
+                            orch_bg.record_companion_merit(
+                                CompanionAction::Compacting,
+                                15,
+                                GeneAxis::Guard,
+                                Some("完成 0.60E 后台无感软压换段"),
+                            );
                         }
                     });
                 }

@@ -206,6 +206,14 @@ impl eframe::App for FocusDeckApp {
             self.render_command_palette(ctx, &p);
         }
 
+        if self.show_companion_adopt {
+            self.render_companion_adopt_modal(ctx, &p);
+        }
+
+        if self.show_companion_hall {
+            self.render_companion_hall_modal(ctx, &p);
+        }
+
         self.render_digest_modal(ctx, &p);
     }
 }

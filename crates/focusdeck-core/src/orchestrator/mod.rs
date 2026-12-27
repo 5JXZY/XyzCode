@@ -9,6 +9,9 @@ mod review;
 mod workers;
 
 use crate::agent::{detect_env_provider_keys, discover_cli_drivers};
+use crate::companion::{
+    CompanionAction, CompanionRuntime, CompanionState, EggArchetype, GeneAxis,
+};
 use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
@@ -41,6 +44,7 @@ pub struct FocusOrchestrator {
     pub live_heartbeat: Mutex<String>,
     pub terminal_history: Mutex<Vec<(String, String, i32)>>, // (command, full raw output, exit_code)
     pub cli_drivers: Mutex<Vec<CliDriverInfo>>,
+    pub companion_rt: Mutex<CompanionRuntime>,
 }
 
 impl FocusOrchestrator {
@@ -97,7 +101,128 @@ impl FocusOrchestrator {
             live_heartbeat: Mutex::new(String::new()),
             terminal_history: Mutex::new(Vec::new()),
             cli_drivers: Mutex::new(drivers),
+            companion_rt: Mutex::new(CompanionRuntime::default()),
         }))
+    }
+
+    // ========================================================================
+    // Digital Egg Companion Persistence & Real-Merit Event Hooks
+    // ========================================================================
+
+    pub fn companion_state(&self) -> CompanionState {
+        self.store
+            .get_meta("companion_state")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_companion_state(&self, st: &CompanionState) -> Result<()> {
+        self.store
+            .set_meta("companion_state", &serde_json::to_string(st)?)
+    }
+
+    pub fn adopt_companion(&self, archetype: EggArchetype, nickname: String) -> Result<CompanionState> {
+        let mut st = self.companion_state();
+        st.adopted = true;
+        st.dismissed_onboarding = true;
+        st.visible = true;
+        st.archetype = archetype;
+        st.nickname = if nickname.trim().is_empty() {
+            archetype.egg_name().into()
+        } else {
+            nickname.trim().to_string()
+        };
+        st.push_diary(format!(
+            "领养了「{} · {}」，开启第 {} 代专注陪伴之旅！",
+            st.display_name(),
+            archetype.creature_name(),
+            st.generation
+        ));
+        self.save_companion_state(&st)?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("契约达成！{} 来陪你一起写代码啦！", st.display_name())),
+                10,
+                false,
+                6,
+            );
+        }
+        Ok(st)
+    }
+
+    pub fn dismiss_companion_onboarding(&self) -> Result<()> {
+        let mut st = self.companion_state();
+        st.dismissed_onboarding = true;
+        self.save_companion_state(&st)
+    }
+
+    pub fn pet_companion(&self) -> String {
+        let mut st = self.companion_state();
+        let line = st.pet_greeting();
+        if st.adopted {
+            let (evolved, evo_line) = st.award_merit(CompanionAction::Idle, 2, GeneAxis::Explore, None);
+            let _ = self.save_companion_state(&st);
+            let out = if evolved { evo_line } else { line };
+            if let Ok(mut rt) = self.companion_rt.lock() {
+                rt.heart_pop_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                rt.trigger_action(
+                    if evolved { CompanionAction::Celebrating } else { CompanionAction::Idle },
+                    Some(out.clone()),
+                    2,
+                    evolved,
+                    4,
+                );
+            }
+            out
+        } else {
+            line
+        }
+    }
+
+    pub fn record_companion_merit(
+        &self,
+        action: CompanionAction,
+        delta_xp: u64,
+        gene: GeneAxis,
+        detail: Option<&str>,
+    ) {
+        let mut st = self.companion_state();
+        if !st.adopted {
+            return;
+        }
+        let (evolved, line) = st.award_merit(action, delta_xp, gene, detail);
+        let _ = self.save_companion_state(&st);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            let bubble = if st.muted && !evolved { None } else { Some(line) };
+            rt.trigger_action(action, bubble, delta_xp, evolved, if evolved { 10 } else { 5 });
+        }
+    }
+
+    pub fn set_companion_live_action(&self, action: CompanionAction, hold_secs: u64) {
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(action, None, 0, false, hold_secs);
+        }
+    }
+
+    pub fn ascend_companion_new_egg(
+        &self,
+        next_archetype: EggArchetype,
+        next_nickname: String,
+    ) -> Result<CompanionState, String> {
+        let mut st = self.companion_state();
+        st.ascend_new_generation(next_archetype, next_nickname)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("🌟 传代成功！第 {} 代新蛋「{}」已就位！", st.generation, st.display_name())),
+                0,
+                true,
+                10,
+            );
+        }
+        Ok(st)
     }
 
     pub fn workspace_dir(&self) -> PathBuf {

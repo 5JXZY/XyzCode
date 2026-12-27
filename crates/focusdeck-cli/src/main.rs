@@ -217,6 +217,33 @@ async fn main() -> Result<()> {
             let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
             println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
         }
+        "pet" => {
+            let st = orch.companion_state();
+            let stage = st.stage();
+            let (lo, hi) = stage.threshold_range();
+            println!("=== FocusDeck 数码蛋伴侣状态 ===");
+            println!(
+                "形态: {} ({} · 第{}代) | 阶段: {} ({}/{} XP)",
+                st.display_name(),
+                st.archetype.creature_name(),
+                st.generation,
+                stage.label(),
+                st.xp,
+                hi.max(lo)
+            );
+            println!(
+                "工程基因: 编码 {} | 守卫 {} | 统御 {} | 探索 {} -> {}",
+                st.genes.coding,
+                st.genes.guard,
+                st.genes.command,
+                st.genes.explore,
+                st.genes.dominant_branch()
+            );
+            println!("当前特权: {}", stage.unlock_perk());
+            if let Some(last) = st.diary.first() {
+                println!("最新日记: {}", last);
+            }
+        }
         "selftest" => {
             println!("=== FocusDeck Studio 五大核心能力生产环境实测 ===");
             let cwd = orch.workspace_dir();

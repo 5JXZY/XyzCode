@@ -199,6 +199,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "Ctrl 2"),
                     ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Ctrl 4"),
                     ("open_providers", "跳转到 BYOK 模型配置 & 本机 CLI 驱动", "Ctrl 7"),
+                    ("open_pet", "打开数码蛋进化殿堂 & 工程基因图鉴", "PET"),
                 ];
 
                 let filtered: Vec<(&str, &str, &str)> = all_commands
@@ -283,6 +284,13 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                             Err(e) => self.set_toast(format!("导出失败: {}", e)),
                         },
                         "open_providers" => self.tab = MainTab::Providers,
+                        "open_pet" => {
+                            if self.orch.companion_state().adopted {
+                                self.show_companion_hall = true;
+                            } else {
+                                self.show_companion_adopt = true;
+                            }
+                        }
                         "toggle_term" => {
                             self.tab = MainTab::Chat;
                             self.left_pane_mode = if self.left_pane_mode == LeftPaneMode::Chat {

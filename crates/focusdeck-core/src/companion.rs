@@ -1,0 +1,549 @@
+//! Digital Egg Companion Engine (100% Pure Rust, Zero Extra LLM Tokens):
+//! - 4 Starter Digital Eggs: EmberDragon, ZenCat, StarFox, IronGolem
+//! - 8 Evolution Stages: Egg -> Hatchling -> Rookie -> Champion -> Ultimate -> Mega -> Ultra -> Ascended
+//! - Real Engineering Merit XP + 4 Engineering Genes (Coding / Guard / Command / Explore)
+//! - 9 Live 60fps Activity States wired directly to orchestrator events
+//! - Bunny L0/L1/L2 Attention-Aware Gentle Nudges (never interrupts deep typing flow!)
+
+use chrono::{Local, Timelike, Utc};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EggArchetype {
+    /// 炽核蛋 · 极客龙 — 热血执行派
+    EmberDragon,
+    /// 静谧蛋 · 禅意灵猫 — 冷静护航派
+    ZenCat,
+    /// 星尘蛋 · 探索狐 — 机灵调研派
+    StarFox,
+    /// 玄铁蛋 · 守望傀儡 — 安全审计派
+    IronGolem,
+}
+
+impl EggArchetype {
+    pub fn all() -> [EggArchetype; 4] {
+        [
+            EggArchetype::EmberDragon,
+            EggArchetype::ZenCat,
+            EggArchetype::StarFox,
+            EggArchetype::IronGolem,
+        ]
+    }
+
+    pub fn egg_name(self) -> &'static str {
+        match self {
+            EggArchetype::EmberDragon => "炽核蛋",
+            EggArchetype::ZenCat => "静谧蛋",
+            EggArchetype::StarFox => "星尘蛋",
+            EggArchetype::IronGolem => "玄铁蛋",
+        }
+    }
+
+    pub fn creature_name(self) -> &'static str {
+        match self {
+            EggArchetype::EmberDragon => "极客龙",
+            EggArchetype::ZenCat => "禅意灵猫",
+            EggArchetype::StarFox => "探索狐",
+            EggArchetype::IronGolem => "守望傀儡",
+        }
+    }
+
+    pub fn tagline(self) -> &'static str {
+        match self {
+            EggArchetype::EmberDragon => "热血执行派 · 越写代码越兴奋",
+            EggArchetype::ZenCat => "冷静护航派 · 守护心流与测试锁",
+            EggArchetype::StarFox => "机灵调研派 · 专精识图与网页冲浪",
+            EggArchetype::IronGolem => "安全审计派 · 誓死格挡高危红线",
+        }
+    }
+
+    pub fn sample_quote(self) -> &'static str {
+        match self {
+            EggArchetype::EmberDragon => "「测试全绿！这波提交太丝滑了！」",
+            EggArchetype::ZenCat => "「稳住心流，既有测试锁我帮你守着。」",
+            EggArchetype::StarFox => "「刚从网页和截图挖出关键线索啦！」",
+            EggArchetype::IronGolem => "「高危 rm -rf 已格挡，工作区零损伤。」",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvolutionStage {
+    Egg,        // 0: 0..100
+    Hatchling,  // 1: 100..400
+    Rookie,     // 2: 400..1200
+    Champion,   // 3: 1200..3000
+    Ultimate,   // 4: 3000..7000
+    Mega,       // 5: 7000..15000
+    Ultra,      // 6: 15000..30000
+    Ascended,   // 7: 30000+
+}
+
+impl EvolutionStage {
+    pub fn all() -> [EvolutionStage; 8] {
+        [
+            EvolutionStage::Egg,
+            EvolutionStage::Hatchling,
+            EvolutionStage::Rookie,
+            EvolutionStage::Champion,
+            EvolutionStage::Ultimate,
+            EvolutionStage::Mega,
+            EvolutionStage::Ultra,
+            EvolutionStage::Ascended,
+        ]
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            EvolutionStage::Egg => 0,
+            EvolutionStage::Hatchling => 1,
+            EvolutionStage::Rookie => 2,
+            EvolutionStage::Champion => 3,
+            EvolutionStage::Ultimate => 4,
+            EvolutionStage::Mega => 5,
+            EvolutionStage::Ultra => 6,
+            EvolutionStage::Ascended => 7,
+        }
+    }
+
+    pub fn from_xp(xp: u64) -> Self {
+        match xp {
+            0..=99 => EvolutionStage::Egg,
+            100..=399 => EvolutionStage::Hatchling,
+            400..=1199 => EvolutionStage::Rookie,
+            1200..=2999 => EvolutionStage::Champion,
+            3000..=6999 => EvolutionStage::Ultimate,
+            7000..=14999 => EvolutionStage::Mega,
+            15000..=29999 => EvolutionStage::Ultra,
+            _ => EvolutionStage::Ascended,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EvolutionStage::Egg => "数码蛋期",
+            EvolutionStage::Hatchling => "幼年期",
+            EvolutionStage::Rookie => "成长期",
+            EvolutionStage::Champion => "成熟期",
+            EvolutionStage::Ultimate => "稳定期",
+            EvolutionStage::Mega => "究极体",
+            EvolutionStage::Ultra => "超极体",
+            EvolutionStage::Ascended => "飞升体",
+        }
+    }
+
+    pub fn threshold_range(self) -> (u64, u64) {
+        match self {
+            EvolutionStage::Egg => (0, 100),
+            EvolutionStage::Hatchling => (100, 400),
+            EvolutionStage::Rookie => (400, 1200),
+            EvolutionStage::Champion => (1200, 3000),
+            EvolutionStage::Ultimate => (3000, 7000),
+            EvolutionStage::Mega => (7000, 15000),
+            EvolutionStage::Ultra => (15000, 30000),
+            EvolutionStage::Ascended => (30000, 30000),
+        }
+    }
+
+    pub fn unlock_perk(self) -> &'static str {
+        match self {
+            EvolutionStage::Egg => "蛋壳发光呼吸，积累真实工程 XP 即可破壳",
+            EvolutionStage::Hatchling => "破壳萌动，对你的指令和轻抚眨眼回应",
+            EvolutionStage::Rookie => "解锁专属小道具与 9 种实时工具动作",
+            EvolutionStage::Champion => "解锁并发伴星：后台每跑 1 个 Worker 浮现 1 颗伴星",
+            EvolutionStage::Ultimate => "解锁数据星环与专注心流光晕",
+            EvolutionStage::Mega => "究极完全形态 + 粒子拖尾与进化里程碑",
+            EvolutionStage::Ultra => "双能量翼 + 4 维工程基因专属分支形态",
+            EvolutionStage::Ascended => "金色飞升星云 + 解锁「传代新蛋」荣誉殿堂",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionAction {
+    #[default]
+    Idle,
+    Thinking,
+    Coding,
+    RunningShell,
+    Exploring,
+    Guarding,
+    Compacting,
+    Celebrating,
+    Comforting,
+}
+
+impl CompanionAction {
+    pub fn status_text(self) -> &'static str {
+        match self {
+            CompanionAction::Idle => "0-Token 休眠陪伴中",
+            CompanionAction::Thinking => "正在深度思索推理...",
+            CompanionAction::Coding => "正在飞速敲代码改文件...",
+            CompanionAction::RunningShell => "正在沙盒施法跑命令...",
+            CompanionAction::Exploring => "正在举镜识图与网页调研...",
+            CompanionAction::Guarding => "已展开护盾格挡高危操作！",
+            CompanionAction::Compacting => "正在后台无感整理记忆...",
+            CompanionAction::Celebrating => "验真通过！原地撒花庆祝！",
+            CompanionAction::Comforting => "遇到难题别急，陪你换路破局",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneAxis {
+    Coding,
+    Guard,
+    Command,
+    Explore,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EngineeringGenes {
+    pub coding: u64,
+    pub guard: u64,
+    pub command: u64,
+    pub explore: u64,
+}
+
+impl EngineeringGenes {
+    pub fn dominant_branch(&self) -> &'static str {
+        let max_v = self.coding.max(self.guard).max(self.command).max(self.explore);
+        if max_v == 0 {
+            return "均衡初生";
+        }
+        if self.guard == max_v {
+            "圣盾架构分支"
+        } else if self.command == max_v {
+            "群星统御分支"
+        } else if self.explore == max_v {
+            "全视先知分支"
+        } else {
+            "极速匠心分支"
+        }
+    }
+
+    pub fn add(&mut self, axis: GeneAxis, amount: u64) {
+        match axis {
+            GeneAxis::Coding => self.coding += amount,
+            GeneAxis::Guard => self.guard += amount,
+            GeneAxis::Command => self.command += amount,
+            GeneAxis::Explore => self.explore += amount,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanionState {
+    pub adopted: bool,
+    pub dismissed_onboarding: bool,
+    pub archetype: EggArchetype,
+    pub nickname: String,
+    pub xp: u64,
+    pub interactions: u64,
+    pub tasks_accepted: u64,
+    pub guardrails_blocked: u64,
+    pub compactions_done: u64,
+    pub genes: EngineeringGenes,
+    pub visible: bool,
+    pub minimized: bool,
+    pub muted: bool,
+    pub generation: u32,
+    pub hall_of_fame: Vec<String>,
+    pub diary: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Default for CompanionState {
+    fn default() -> Self {
+        let now = Utc::now().to_rfc3339();
+        Self {
+            adopted: false,
+            dismissed_onboarding: false,
+            archetype: EggArchetype::EmberDragon,
+            nickname: "小炽核".into(),
+            xp: 0,
+            interactions: 0,
+            tasks_accepted: 0,
+            guardrails_blocked: 0,
+            compactions_done: 0,
+            genes: EngineeringGenes::default(),
+            visible: true,
+            minimized: false,
+            muted: false,
+            generation: 1,
+            hall_of_fame: vec![],
+            diary: vec!["一枚散发微光的数码蛋静静等待与你缔结契约...".into()],
+            created_at: now.clone(),
+            updated_at: now,
+        }
+    }
+}
+
+impl CompanionState {
+    pub fn stage(&self) -> EvolutionStage {
+        EvolutionStage::from_xp(self.xp)
+    }
+
+    /// Progress `[0.0, 1.0]` within the current evolution stage.
+    pub fn stage_progress(&self) -> f32 {
+        let st = self.stage();
+        if st == EvolutionStage::Ascended {
+            return 1.0;
+        }
+        let (lo, hi) = st.threshold_range();
+        let span = (hi - lo).max(1) as f32;
+        ((self.xp.saturating_sub(lo)) as f32 / span).clamp(0.0, 1.0)
+    }
+
+    pub fn display_name(&self) -> String {
+        if !self.nickname.trim().is_empty() {
+            self.nickname.trim().to_string()
+        } else if self.stage() == EvolutionStage::Egg {
+            self.archetype.egg_name().into()
+        } else {
+            self.archetype.creature_name().into()
+        }
+    }
+
+    pub fn push_diary(&mut self, entry: impl Into<String>) {
+        let ts = Local::now().format("%m-%d %H:%M");
+        self.diary.insert(0, format!("[{}] {}", ts, entry.into()));
+        self.diary.truncate(12);
+    }
+
+    /// Awards real engineering XP, updates genes, and returns `(evolved, emotional_bubble_line)`.
+    pub fn award_merit(
+        &mut self,
+        action: CompanionAction,
+        delta_xp: u64,
+        gene: GeneAxis,
+        detail: Option<&str>,
+    ) -> (bool, String) {
+        let prev_stage = self.stage();
+        self.xp = self.xp.saturating_add(delta_xp);
+        self.interactions += 1;
+        self.genes.add(gene, delta_xp.max(1));
+        match action {
+            CompanionAction::Celebrating => self.tasks_accepted += 1,
+            CompanionAction::Guarding => self.guardrails_blocked += 1,
+            CompanionAction::Compacting => self.compactions_done += 1,
+            _ => {}
+        }
+        self.updated_at = Utc::now().to_rfc3339();
+
+        let next_stage = self.stage();
+        let evolved = next_stage > prev_stage;
+        if evolved {
+            let msg = format!(
+                "✨ 进化突破！{} 进化为「{}」({} · {})！",
+                self.display_name(),
+                next_stage.label(),
+                self.archetype.creature_name(),
+                self.genes.dominant_branch()
+            );
+            self.push_diary(msg.clone());
+            return (true, msg);
+        }
+
+        if let Some(d) = detail {
+            if matches!(action, CompanionAction::Guarding | CompanionAction::Celebrating) {
+                self.push_diary(d.to_string());
+            }
+        }
+        (false, self.emotional_line(action, delta_xp))
+    }
+
+    pub fn emotional_line(&self, action: CompanionAction, delta_xp: u64) -> String {
+        let xp_tag = if delta_xp > 0 { format!(" +{}XP", delta_xp) } else { String::new() };
+        match (self.archetype, action) {
+            (EggArchetype::EmberDragon, CompanionAction::Coding) => format!("键盘冒火星啦！代码精准落盘！{}", xp_tag),
+            (EggArchetype::EmberDragon, CompanionAction::RunningShell) => format!("沙盒命令全速跑起来！{}", xp_tag),
+            (EggArchetype::EmberDragon, CompanionAction::Celebrating) => format!("一次验真全绿！咱俩配合无敌！{}", xp_tag),
+            (EggArchetype::EmberDragon, CompanionAction::Guarding) => format!("想搞破坏？先过我炽核护盾这关！{}", xp_tag),
+            (EggArchetype::ZenCat, CompanionAction::Coding) => format!("落笔沉稳，改动干净利落。{}", xp_tag),
+            (EggArchetype::ZenCat, CompanionAction::Compacting) => format!("已在后台无感整理记忆，心流不断。{}", xp_tag),
+            (EggArchetype::ZenCat, CompanionAction::Celebrating) => format!("优雅收网，一次通过的感觉真好。{}", xp_tag),
+            (EggArchetype::ZenCat, CompanionAction::Guarding) => format!("高危操作已安静挡下，不必分心。{}", xp_tag),
+            (EggArchetype::StarFox, CompanionAction::Exploring) => format!("护目镜锁定目标！抓到新鲜情报啦！{}", xp_tag),
+            (EggArchetype::StarFox, CompanionAction::Thinking) => format!("正在顺着线索深挖，灵感马上到～",),
+            (EggArchetype::StarFox, CompanionAction::Celebrating) => format!("耶！探索成功，又解锁一块新拼图！{}", xp_tag),
+            (EggArchetype::IronGolem, CompanionAction::Guarding) => format!("红线护盾生效，工作区与测试锁固若金汤！{}", xp_tag),
+            (EggArchetype::IronGolem, CompanionAction::RunningShell) => format!("密钥已物理剥离，命令安全执行完毕。{}", xp_tag),
+            (EggArchetype::IronGolem, CompanionAction::Celebrating) => format!("零回归交付确认，任务圆满完成。{}", xp_tag),
+            (_, CompanionAction::Thinking) => "正在陪你一起推演方案...".into(),
+            (_, CompanionAction::Coding) => format!("文件精准更新完毕！{}", xp_tag),
+            (_, CompanionAction::RunningShell) => format!("命令安全执行完成！{}", xp_tag),
+            (_, CompanionAction::Exploring) => format!("视觉与网页情报已带回！{}", xp_tag),
+            (_, CompanionAction::Compacting) => format!("0.60E 软压完成，记忆轻盈如新！{}", xp_tag),
+            (_, CompanionAction::Guarding) => format!("已替你拦截高危风险操作！{}", xp_tag),
+            (_, CompanionAction::Comforting) => "遇到棘手瓶颈啦，已记入避坑墓碑，咱们换个角度破局！".into(),
+            (_, CompanionAction::Idle) => self.pet_greeting(),
+        }
+    }
+
+    pub fn pet_greeting(&self) -> String {
+        if self.stage() == EvolutionStage::Egg {
+            let need = 100u64.saturating_sub(self.xp);
+            return format!("蛋壳暖呼呼的～再攒 {} XP 就能破壳见你啦！", need);
+        }
+        match self.archetype {
+            EggArchetype::EmberDragon => format!("嘿！{}随时待命，下一波冲哪块代码？", self.display_name()),
+            EggArchetype::ZenCat => format!("呼噜噜～{}正守着你的专注工作台。", self.display_name()),
+            EggArchetype::StarFox => format!("蹭蹭你！今天要一起探索什么新东西呀？"),
+            EggArchetype::IronGolem => format!("{}核心在线，护栏与测试锁状态正常。", self.display_name()),
+        }
+    }
+
+    /// Stage 7 Ascended Prestige: honors the Ascended partner in Hall of Fame and starts a new generation egg!
+    pub fn ascend_new_generation(&mut self, next_archetype: EggArchetype, next_nickname: String) -> Result<(), String> {
+        if self.stage() != EvolutionStage::Ascended {
+            return Err("达到「飞升体」(30,000 XP) 后即可开启二周目传代新蛋".into());
+        }
+        let record = format!(
+            "第{}代 · {} ({} · {} · {} XP)",
+            self.generation,
+            self.display_name(),
+            self.archetype.creature_name(),
+            self.genes.dominant_branch(),
+            self.xp
+        );
+        self.hall_of_fame.insert(0, record.clone());
+        self.generation += 1;
+        self.archetype = next_archetype;
+        self.nickname = if next_nickname.trim().is_empty() {
+            next_archetype.egg_name().into()
+        } else {
+            next_nickname.trim().to_string()
+        };
+        self.xp = 0;
+        self.genes = EngineeringGenes::default();
+        self.push_diary(format!("🌟 荣登飞升殿堂：{}，开启第 {} 代新蛋旅程！", record, self.generation));
+        self.updated_at = Utc::now().to_rfc3339();
+        Ok(())
+    }
+}
+
+/// Live in-memory 60fps animation & Bunny attention-nudge runtime (never serialized to disk).
+#[derive(Debug, Clone)]
+pub struct CompanionRuntime {
+    pub action: CompanionAction,
+    pub action_until: Instant,
+    pub bubble: Option<String>,
+    pub bubble_until: Instant,
+    pub last_xp_pop: Option<(u64, Instant)>,
+    pub heart_pop_until: Option<Instant>,
+    pub evolve_flash_until: Option<Instant>,
+    pub session_started: Instant,
+    pub last_nudge_at: Instant,
+}
+
+impl Default for CompanionRuntime {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            action: CompanionAction::Idle,
+            action_until: now,
+            bubble: None,
+            bubble_until: now,
+            last_xp_pop: None,
+            heart_pop_until: None,
+            evolve_flash_until: None,
+            session_started: now,
+            last_nudge_at: now,
+        }
+    }
+}
+
+impl CompanionRuntime {
+    pub fn trigger_action(
+        &mut self,
+        action: CompanionAction,
+        bubble: Option<String>,
+        xp_delta: u64,
+        evolved: bool,
+        hold_secs: u64,
+    ) {
+        let now = Instant::now();
+        self.action = action;
+        self.action_until = now + Duration::from_secs(hold_secs.max(3));
+        if let Some(b) = bubble {
+            self.bubble = Some(b);
+            self.bubble_until = now + Duration::from_secs(if evolved { 12 } else { 7 });
+        }
+        if xp_delta > 0 {
+            self.last_xp_pop = Some((xp_delta, now + Duration::from_secs(3)));
+        }
+        if evolved {
+            self.evolve_flash_until = Some(now + Duration::from_secs(6));
+        }
+    }
+
+    pub fn current_action(&self, is_busy: bool) -> CompanionAction {
+        if Instant::now() < self.action_until {
+            self.action
+        } else if is_busy {
+            CompanionAction::Thinking
+        } else {
+            CompanionAction::Idle
+        }
+    }
+
+    pub fn current_bubble(&self) -> Option<&str> {
+        if Instant::now() < self.bubble_until {
+            self.bubble.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// Bunny L0/L1/L2 Attention-Aware Nudge Scheduler:
+    /// Never interrupts active model busy/typing; gently surfaces high-value reminders at natural pauses.
+    pub fn maybe_attention_nudge(
+        &mut self,
+        state: &CompanionState,
+        is_busy: bool,
+        unread_l2_count: usize,
+        waterline_ratio: f64,
+    ) -> Option<String> {
+        if state.muted || !state.adopted || is_busy {
+            return None;
+        }
+        let now = Instant::now();
+        // Minimum 12-minute cooldown between proactive nudges so it NEVER feels nagging
+        if now.duration_since(self.last_nudge_at) < Duration::from_secs(12 * 60) {
+            return None;
+        }
+        let focus_mins = now.duration_since(self.session_started).as_secs() / 60;
+        let hour = Local::now().hour();
+
+        let msg = if unread_l2_count > 0 {
+            Some(format!(
+                "主线有 {} 张 L2 交付卡验真就绪，抽 30 秒拍板就能收网啦～",
+                unread_l2_count
+            ))
+        } else if waterline_ratio >= 0.55 {
+            Some("上下文快到 0.60E 软压线啦，稍后我会在后台无感换段，完全不卡你！".into())
+        } else if focus_mins >= 50 {
+            Some(format!(
+                "已连续专注 {} 分钟啦！趁间隙喝口水、远眺 20 秒护护眼吧～",
+                focus_mins
+            ))
+        } else if hour >= 23 || hour < 5 {
+            Some("夜深啦，高危护栏我替你盯着，收尾完记得早点休息哦～".into())
+        } else {
+            None
+        };
+
+        if let Some(ref m) = msg {
+            self.last_nudge_at = now;
+            self.bubble = Some(m.clone());
+            self.bubble_until = now + Duration::from_secs(9);
+        }
+        msg
+    }
+}

@@ -1,6 +1,7 @@
 //! L2 Outbox decisions, F1 Atomic Fork, F2 Pause Drift Guard, F5 Flat GC, L5 Evolution, ROI & Digest.
 
 use super::FocusOrchestrator;
+use crate::companion::{CompanionAction, GeneAxis};
 use crate::git::{
     compact_hidden_checkpoints, compute_drift_diff_summary, compute_workspace_tree_sha,
     create_hidden_checkpoint, create_isolated_worktree, fork_worktree_from_commit,
@@ -52,6 +53,12 @@ impl FocusOrchestrator {
                         task.status = TaskStatus::Done;
                         task.updated_at = Utc::now().to_rfc3339();
                         self.store.save_task(&task)?;
+                        self.record_companion_merit(
+                            CompanionAction::Celebrating,
+                            40,
+                            GeneAxis::Command,
+                            Some(&format!("拍板通过「{}」", task.title)),
+                        );
                         return Ok(format!("已拍板放行「{}」{}", task.title, extra));
                     }
                     "rework" => {
@@ -59,6 +66,12 @@ impl FocusOrchestrator {
                         task.escalated = true;
                         task.status = TaskStatus::Reworking;
                         self.store.save_task(&task)?;
+                        self.record_companion_merit(
+                            CompanionAction::Comforting,
+                            8,
+                            GeneAxis::Explore,
+                            None,
+                        );
                         let orch = Arc::clone(self);
                         let fb = if note.trim().is_empty() {
                             "用户打回升模返工，请重新核查全部验收标准。".to_string()
