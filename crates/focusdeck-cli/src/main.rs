@@ -11,7 +11,7 @@
 
 use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
-use focusdeck_core::git::list_git_worktrees;
+use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::types::COORDINATOR_SESSION_ID;
 
@@ -138,9 +138,82 @@ async fn main() -> Result<()> {
             println!("[OK] 隐式检查点总数: {} (其中钉选 {} 枚)", ckpts.len(), ckpts.iter().filter(|c| c.pinned).count());
             println!("[OK] 存算分离遥测: FS-Direct {}% | Attach {}ms | Handoff {}ms", tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms);
         }
+        "models" => {
+            let provs = orch.store.list_providers();
+            let effort = orch.reasoning_effort();
+            println!("当前推理档位: {}", effort.label());
+            if provs.is_empty() {
+                println!("尚未配置 BYOK 模型提供商（可运行 GUI 填入 Key，或配置 DEEPSEEK_API_KEY 等环境变量后导入）。");
+            } else {
+                for p in provs {
+                    println!(
+                        "- [{}] {} | 旗舰: {} | 轻量: {} | Key: {} | {}",
+                        if p.is_default { "主力" } else { "备用" },
+                        p.name,
+                        p.default_model,
+                        p.fast_model,
+                        p.masked_key(),
+                        p.base_url
+                    );
+                }
+            }
+        }
+        "worktrees" => {
+            let wts = list_git_worktrees(&orch.workspace_dir());
+            if wts.is_empty() {
+                println!("当前工作区不是 Git 仓库或无活跃 Worktree。");
+            } else {
+                for wt in wts {
+                    println!(
+                        "- [{}] {} -> {} ({})",
+                        if wt.is_primary { "主仓" } else { "隔离" },
+                        wt.branch,
+                        wt.path,
+                        &wt.head[..7.min(wt.head.len())]
+                    );
+                }
+            }
+        }
+        "new-worktree" => {
+            let Some(branch) = args.get(1) else {
+                eprintln!("用法: focusdeck new-worktree <branch_name> [setup_cmd]");
+                std::process::exit(1);
+            };
+            let setup = if args.len() > 2 { Some(args[2..].join(" ")) } else { None };
+            match create_named_worktree(&orch.workspace_dir(), branch, None, setup.as_deref()) {
+                Ok((wt, setup_msg)) => {
+                    println!("已创建隔离 Worktree: {} ({})", wt.branch, wt.worktree_path);
+                    if let Some(m) = setup_msg {
+                        println!("{}", m);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("创建 Worktree 失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "commit" => {
+            let msg = args[1..].join(" ");
+            match git_commit_all(&orch.workspace_dir(), &msg) {
+                Ok(out) => println!("{}", out),
+                Err(e) => {
+                    eprintln!("提交失败: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "export-settings" => {
+            let path = orch.export_portable_settings(args.get(1).map(std::path::Path::new))?;
+            println!("已导出无密便携配置 (Orca Dotfiles 规范): {}", path.display());
+        }
+        "import-settings" => {
+            let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
+            println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
+        }
         _ => {
-            println!("FocusDeck Studio CLI (100% Pure Rust)");
-            println!("子命令: status | doctor | chat <msg> | recall <query> | decay | evolve | digest | drivers | telemetry | fork <turn> | gc-checkpoints [keep]");
+            println!("FocusDeck Studio CLI (100% Pure Rust · Orca CLI Parity)");
+            println!("子命令: status | doctor | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep] | export-settings | import-settings");
         }
     }
     Ok(())

@@ -1,7 +1,9 @@
 //! FocusDeck Studio Pure-Rust Orchestrator — Unifying MiniMax Bunny Attention Engine,
 //! All 7 Reverse-Thinking Goldmines, Orca Diff-Annotations & CLI Parity, and T3 Code Hidden Checkpoints.
 
-use crate::agent::{discover_cli_drivers, run_byok_agent, run_external_cli, ByokRequest};
+use crate::agent::{
+    detect_env_provider_keys, discover_cli_drivers, run_byok_agent, run_external_cli, ByokRequest,
+};
 use crate::git::{
     compact_hidden_checkpoints, compute_drift_diff_summary, compute_workspace_tree_sha,
     create_hidden_checkpoint, create_isolated_worktree, fork_worktree_from_commit,
@@ -20,9 +22,10 @@ use crate::types::{
     AtomicForkResult, ChatMessage, CheckpointGcReport, CliDriverInfo, ComputeProfile, ComputeSpec,
     ContinueMode, CustomWorkflow, DeadEndEntry, DecayAuditItem, DecoupledTelemetry,
     FailureDiagnosis, HonestExitKind, InteractionMode, L5Proposal, LedgerEntry,
-    NotifyChannelConfig, OutboxItem, OutboxLevel, ProviderConfig, ProviderKind, RealRoiSummary,
-    Task, TaskStatus, TaskTrace, TokenLedger, VerbatimRecallHit, WorkspaceDriftReport,
-    COORDINATOR_SESSION_ID, DEFAULT_L2_MAX_CHARS,
+    NotifyChannelConfig, OutboxItem, OutboxLevel, PortableSettings, ProviderConfig, ProviderKind,
+    RealRoiSummary, ReasoningEffort, Task, TaskStatus, TaskTrace, TokenLedger, VerbatimRecallHit,
+    WorkspaceDriftReport, COORDINATOR_SESSION_ID, DEFAULT_L2_MAX_CHARS,
+    provider_presets,
 };
 use anyhow::Result;
 use chrono::Utc;
@@ -168,6 +171,25 @@ impl FocusOrchestrator {
         self.store.set_meta("profession_id", p.id)
     }
 
+    pub fn reasoning_effort(&self) -> ReasoningEffort {
+        match self.store.get_meta("reasoning_effort").as_deref() {
+            Some("low") => ReasoningEffort::Low,
+            Some("medium") => ReasoningEffort::Medium,
+            Some("high") => ReasoningEffort::High,
+            _ => ReasoningEffort::Auto,
+        }
+    }
+
+    pub fn set_reasoning_effort(&self, effort: ReasoningEffort) -> Result<()> {
+        let s = match effort {
+            ReasoningEffort::Auto => "auto",
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        };
+        self.store.set_meta("reasoning_effort", s)
+    }
+
     pub fn save_provider(
         &self,
         kind: ProviderKind,
@@ -179,21 +201,165 @@ impl FocusOrchestrator {
         is_default: bool,
     ) -> Result<ProviderConfig> {
         let now = Utc::now().to_rfc3339();
+        let existing = self.store.list_providers();
         let cfg = ProviderConfig {
             id: format!("prov_{}", &Uuid::new_v4().to_string()[..8]),
             kind,
-            name,
-            base_url,
-            api_key,
-            default_model,
-            fast_model,
+            name: name.trim().to_string(),
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            api_key: api_key.trim().to_string(),
+            default_model: default_model.trim().to_string(),
+            fast_model: fast_model.trim().to_string(),
             enabled: true,
-            is_default: is_default || self.store.list_providers().is_empty(),
+            is_default: is_default || existing.is_empty(),
             created_at: now.clone(),
             updated_at: now,
         };
         self.store.upsert_provider(&cfg)?;
         Ok(cfg)
+    }
+
+    /// Edits an existing provider in-place; leaving `api_key` blank preserves the previously saved key.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_provider(
+        &self,
+        id: &str,
+        kind: ProviderKind,
+        name: String,
+        base_url: String,
+        api_key: String,
+        default_model: String,
+        fast_model: String,
+        is_default: bool,
+    ) -> Result<ProviderConfig> {
+        let existing = self
+            .store
+            .list_providers()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("未找到提供商 {}", id))?;
+        let final_key = if api_key.trim().is_empty() {
+            existing.api_key
+        } else {
+            api_key.trim().to_string()
+        };
+        let cfg = ProviderConfig {
+            id: existing.id,
+            kind,
+            name: name.trim().to_string(),
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            api_key: final_key,
+            default_model: default_model.trim().to_string(),
+            fast_model: fast_model.trim().to_string(),
+            enabled: existing.enabled,
+            is_default,
+            created_at: existing.created_at,
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        self.store.upsert_provider(&cfg)?;
+        Ok(cfg)
+    }
+
+    /// One-click switch default flagship BYOK provider.
+    pub fn set_default_provider(&self, id: &str) -> Result<ProviderConfig> {
+        let mut target = self
+            .store
+            .list_providers()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("未找到提供商 {}", id))?;
+        target.is_default = true;
+        target.enabled = true;
+        target.updated_at = Utc::now().to_rfc3339();
+        self.store.upsert_provider(&target)?;
+        Ok(target)
+    }
+
+    /// Scans local environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.) and imports them cleanly.
+    pub fn import_env_providers(&self) -> Result<Vec<String>> {
+        let found = detect_env_provider_keys();
+        let presets = provider_presets();
+        let existing = self.store.list_providers();
+        let mut imported = Vec::new();
+        for (kind, var_name, key) in found {
+            let Some(preset) = presets.iter().find(|p| p.kind == kind) else { continue };
+            if let Some(prev) = existing.iter().find(|p| p.kind == kind) {
+                let _ = self.update_provider(
+                    &prev.id,
+                    kind,
+                    prev.name.clone(),
+                    prev.base_url.clone(),
+                    key,
+                    prev.default_model.clone(),
+                    prev.fast_model.clone(),
+                    prev.is_default,
+                )?;
+                imported.push(format!("{} (更新自 {})", prev.name, var_name));
+            } else {
+                let is_first = self.store.list_providers().is_empty();
+                let _ = self.save_provider(
+                    kind,
+                    preset.name.to_string(),
+                    preset.base_url.to_string(),
+                    key,
+                    preset.default_model.to_string(),
+                    preset.fast_model.to_string(),
+                    is_first,
+                )?;
+                imported.push(format!("{} (导入自 {})", preset.name, var_name));
+            }
+        }
+        Ok(imported)
+    }
+
+    /// Orca Dotfiles Parity: exports sanitized preferences (zero API keys) to `~/.focusdeck-studio-rs/settings.json` or custom path.
+    pub fn export_portable_settings(&self, custom_path: Option<&Path>) -> Result<PathBuf> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("settings.json"));
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let settings = PortableSettings {
+            version: "1.1.0".into(),
+            interaction_mode: self.mode(),
+            profession_id: self.profession_id(),
+            reasoning_effort: self.reasoning_effort(),
+            default_compute_spec: self.default_compute_spec(),
+            guardrails: self.store.get_guardrails(),
+            ui_dark_mode: self.store.get_meta("ui_dark_mode").map(|v| v != "0").unwrap_or(true),
+            ui_split_ratio: self
+                .store
+                .get_meta("ui_split_ratio")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.50)
+                .clamp(0.32, 0.72),
+            ui_sidebar_open: self.store.get_meta("ui_sidebar_open").map(|v| v != "0").unwrap_or(true),
+            ui_split_diff_open: self.store.get_meta("ui_split_diff_open").map(|v| v != "0").unwrap_or(true),
+            ui_inspector_open: self.store.get_meta("ui_inspector_open").map(|v| v != "0").unwrap_or(true),
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
+        Ok(path)
+    }
+
+    /// Orca Dotfiles Parity: imports sanitized preferences from `settings.json`.
+    pub fn import_portable_settings(&self, custom_path: Option<&Path>) -> Result<PortableSettings> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("settings.json"));
+        let raw = std::fs::read_to_string(&path)?;
+        let s: PortableSettings = serde_json::from_str(&raw)?;
+        self.set_mode(s.interaction_mode)?;
+        self.set_profession_id(&s.profession_id)?;
+        self.set_reasoning_effort(s.reasoning_effort)?;
+        self.set_default_compute_spec(&s.default_compute_spec)?;
+        self.store.save_guardrails(&s.guardrails)?;
+        let _ = self.store.set_meta("ui_dark_mode", if s.ui_dark_mode { "1" } else { "0" });
+        let _ = self.store.set_meta("ui_split_ratio", &format!("{:.3}", s.ui_split_ratio.clamp(0.32, 0.72)));
+        let _ = self.store.set_meta("ui_sidebar_open", if s.ui_sidebar_open { "1" } else { "0" });
+        let _ = self.store.set_meta("ui_split_diff_open", if s.ui_split_diff_open { "1" } else { "0" });
+        let _ = self.store.set_meta("ui_inspector_open", if s.ui_inspector_open { "1" } else { "0" });
+        Ok(s)
     }
 
     pub fn add_ledger_rule(&self, kind: &str, content: &str) -> Result<LedgerEntry> {
@@ -488,10 +654,15 @@ impl FocusOrchestrator {
             }
 
             let model_name = provider.default_model.clone();
-            let label = format!("{}/{}", provider.name, model_name);
+            let effort = self.reasoning_effort();
+            let label = match effort.as_api_str() {
+                Some(e) => format!("{}/{} ({})", provider.name, model_name, e),
+                None => format!("{}/{}", provider.name, model_name),
+            };
             let req = ByokRequest {
                 provider,
                 model: model_name,
+                reasoning_effort: effort.as_api_str().map(String::from),
                 cwd: cwd.clone(),
                 system_prompt: sys_prompt,
                 history,
@@ -856,9 +1027,11 @@ impl FocusOrchestrator {
                 provider.fast_model.clone()
             };
             let prof = get_profession(&self.profession_id());
+            let effort = self.reasoning_effort();
             let req = ByokRequest {
                 provider,
                 model,
+                reasoning_effort: effort.as_api_str().map(String::from),
                 cwd: cwd.clone(),
                 system_prompt: format!(
                     "你是 FocusDeck Studio 后台隔离执行器（职业规范：{}）。直接修改代码并运行验证，严禁修改 Git HEAD 中已有的旧测试文件。",

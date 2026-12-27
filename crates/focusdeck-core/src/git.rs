@@ -505,3 +505,122 @@ pub fn remove_git_worktree(repo_cwd: &Path, wt_path: &str) -> Result<String, Str
     run_git(repo_cwd, &["worktree", "remove", "--force", wt_path])?;
     Ok(format!("已清理隔离 Worktree: {}", wt_path))
 }
+
+/// Orca Worktree-Native Parity: creates a new named isolated Git worktree with optional setup command.
+pub fn create_named_worktree(
+    repo_cwd: &Path,
+    branch_name: &str,
+    base_ref: Option<&str>,
+    setup_cmd: Option<&str>,
+) -> Result<(WorktreeInfo, Option<String>), String> {
+    if !is_git_repo(repo_cwd) {
+        return Err("当前目录不是 Git 仓库，无法新建 Worktree".into());
+    }
+    let clean_branch = branch_name.trim();
+    if clean_branch.is_empty() {
+        return Err("分支名不能为空".into());
+    }
+    let safe_dir: String = clean_branch
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .take(32)
+        .collect();
+    let base_dir = repo_cwd.join(".focusdeck-worktrees");
+    let _ = fs::create_dir_all(&base_dir);
+    let wt_path = base_dir.join(format!("{}-{}", safe_dir, &Uuid::new_v4().to_string()[..5]));
+    let wt_str = wt_path.to_string_lossy().to_string();
+    let start_ref = base_ref.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("HEAD");
+    run_git(repo_cwd, &["worktree", "add", "-b", clean_branch, &wt_str, start_ref])?;
+
+    let mut setup_out = None;
+    if let Some(cmd) = setup_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+        let out = if cfg!(target_os = "windows") {
+            Command::new("powershell")
+                .args(["-NoProfile", "-Command", cmd])
+                .current_dir(&wt_path)
+                .output()
+        } else {
+            Command::new("sh").args(["-c", cmd]).current_dir(&wt_path).output()
+        };
+        match out {
+            Ok(o) => {
+                let s = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )
+                .trim()
+                .to_string();
+                setup_out = Some(if o.status.success() {
+                    format!("Setup 成功: {}", s.chars().take(160).collect::<String>())
+                } else {
+                    format!("Setup 警告(exit {:?}): {}", o.status.code(), s.chars().take(160).collect::<String>())
+                });
+            }
+            Err(e) => setup_out = Some(format!("Setup 启动失败: {}", e)),
+        }
+    }
+
+    Ok((
+        WorktreeInfo {
+            repo_cwd: repo_cwd.to_string_lossy().to_string(),
+            worktree_path: wt_str,
+            branch: clean_branch.to_string(),
+            merged: false,
+        },
+        setup_out,
+    ))
+}
+
+/// Orca Git Workflow Parity: stage all changes and commit in one click.
+pub fn git_commit_all(cwd: &Path, message: &str) -> Result<String, String> {
+    if !is_git_repo(cwd) {
+        return Err("当前目录不是 Git 仓库".into());
+    }
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("Commit 说明不能为空".into());
+    }
+    run_git(cwd, &["add", "-A"])?;
+    run_git(cwd, &["commit", "-m", msg])?;
+    let sha = run_git(cwd, &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|_| "HEAD".into());
+    Ok(format!("已提交 {} ({})", sha.trim(), msg.chars().take(48).collect::<String>()))
+}
+
+/// Orca Git Workflow Parity: push current branch upstream.
+pub fn git_push_current(cwd: &Path) -> Result<String, String> {
+    if !is_git_repo(cwd) {
+        return Err("当前目录不是 Git 仓库".into());
+    }
+    let branch = run_git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "HEAD".into());
+    run_git(cwd, &["push", "-u", "origin", &branch])?;
+    Ok(format!("已推送分支 origin/{}", branch))
+}
+
+/// Orca GitHub PR Parity: create PR via local `gh` CLI (if installed and authenticated).
+pub fn create_github_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
+    if !is_git_repo(cwd) {
+        return Err("当前目录不是 Git 仓库".into());
+    }
+    let t = title.trim();
+    if t.is_empty() {
+        return Err("PR 标题不能为空".into());
+    }
+    let out = Command::new("gh")
+        .args(["pr", "create", "--title", t, "--body", body])
+        .current_dir(cwd)
+        .output()
+        .map_err(|_| "未检测到 GitHub CLI (`gh`)，请先安装并执行 `gh auth login`".to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("gh pr create 失败 (exit {:?})", out.status.code())
+        } else {
+            err
+        })
+    }
+}

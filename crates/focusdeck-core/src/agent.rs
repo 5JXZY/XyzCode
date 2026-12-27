@@ -3,7 +3,9 @@
 //! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — Orca/T3Code parity!
 
 use crate::tools::{execute_workspace_tool, workspace_tool_schemas};
-use crate::types::{compute_weighted_tau, CliDriverInfo, ProviderConfig, TokenLedger, ToolCallRecord};
+use crate::types::{
+    compute_weighted_tau, CliDriverInfo, ProviderConfig, ProviderKind, TokenLedger, ToolCallRecord,
+};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -19,6 +21,7 @@ use uuid::Uuid;
 pub fn discover_cli_drivers() -> Vec<CliDriverInfo> {
     let specs = [
         ("dsh", "DeepSeek Harness (dsh)", "dsh", "DeepSeek 官方 Harness CLI"),
+        ("claude", "Claude Code CLI", "claude", "Anthropic 官方终端编码 Agent（Orca 默认支持）"),
         ("codex", "OpenAI Codex CLI", "codex", "OpenAI 官方终端编码 Agent"),
         ("gemini", "Google Gemini CLI", "gemini", "Google Gemini 终端编码 Agent"),
         ("opencode", "OpenCode CLI", "opencode", "开源多模型终端编码 Agent"),
@@ -33,10 +36,20 @@ pub fn discover_cli_drivers() -> Vec<CliDriverInfo> {
                 .ok()
                 .filter(|o| o.status.success())
                 .and_then(|o| {
-                    String::from_utf8_lossy(&o.stdout)
+                    let lines: Vec<String> = String::from_utf8_lossy(&o.stdout)
                         .lines()
                         .map(|l| l.trim().to_string())
-                        .find(|l| !l.is_empty())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    // On Windows prefer .exe/.cmd over extensionless POSIX shims
+                    lines
+                        .iter()
+                        .find(|l| {
+                            let low = l.to_lowercase();
+                            low.ends_with(".exe") || low.ends_with(".cmd") || low.ends_with(".bat")
+                        })
+                        .cloned()
+                        .or_else(|| lines.into_iter().next())
                 });
             CliDriverInfo {
                 id: (*id).into(),
@@ -59,17 +72,22 @@ pub fn run_external_cli(driver_id: &str, cwd: &Path, prompt: &str) -> Result<Str
         return Err(format!("本机未安装 {}，请改用内置 BYOK 模型", drv.command));
     };
     let args: Vec<&str> = match driver_id {
+        "claude" => vec!["-p", prompt],
         "codex" => vec!["exec", prompt],
         "gemini" => vec!["-p", prompt],
         "opencode" => vec!["run", prompt],
         "dsh" => vec!["run", "--prompt", prompt],
         _ => vec![prompt],
     };
-    let out = Command::new(exe)
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .map_err(|e| format!("CLI 启动失败: {}", e))?;
+    let low_exe = exe.to_lowercase();
+    let out = if cfg!(target_os = "windows") && (low_exe.ends_with(".cmd") || low_exe.ends_with(".bat")) {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.arg("/C").arg(&exe).args(&args).current_dir(cwd);
+        cmd.output()
+    } else {
+        Command::new(&exe).args(&args).current_dir(cwd).output()
+    }
+    .map_err(|e| format!("CLI 启动失败: {}", e))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -82,6 +100,29 @@ pub fn run_external_cli(driver_id: &str, cwd: &Path, prompt: &str) -> Result<Str
     }
 }
 
+/// Scans standard environment variables to 1-click import local API keys without manual copy-paste.
+pub fn detect_env_provider_keys() -> Vec<(ProviderKind, &'static str, String)> {
+    let candidates = [
+        (ProviderKind::DeepSeek, "DEEPSEEK_API_KEY"),
+        (ProviderKind::MiniMax, "MINIMAX_API_KEY"),
+        (ProviderKind::Zhipu, "ZHIPU_API_KEY"),
+        (ProviderKind::OpenAI, "OPENAI_API_KEY"),
+        (ProviderKind::Gemini, "GEMINI_API_KEY"),
+        (ProviderKind::OpenRouter, "OPENROUTER_API_KEY"),
+        (ProviderKind::SiliconFlow, "SILICONFLOW_API_KEY"),
+    ];
+    let mut found = Vec::new();
+    for (kind, var) in candidates {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim().to_string();
+            if !trimmed.is_empty() {
+                found.push((kind, var, trimmed));
+            }
+        }
+    }
+    found
+}
+
 // ============================================================================
 // Native Pure-Rust Streaming BYOK ReAct Loop
 // ============================================================================
@@ -89,6 +130,7 @@ pub fn run_external_cli(driver_id: &str, cwd: &Path, prompt: &str) -> Result<Str
 pub struct ByokRequest {
     pub provider: ProviderConfig,
     pub model: String,
+    pub reasoning_effort: Option<String>,
     pub cwd: std::path::PathBuf,
     pub system_prompt: String,
     pub history: Vec<(String, String)>, // (role, content)
@@ -180,6 +222,11 @@ where
             "stream": true,
             "stream_options": { "include_usage": true }
         });
+        if let Some(ref eff) = req.reasoning_effort {
+            if !eff.trim().is_empty() {
+                body["reasoning_effort"] = json!(eff.trim());
+            }
+        }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
             body["tool_choice"] = json!("auto");
@@ -292,6 +339,11 @@ where
                             .and_then(|x| x.as_u64())
                             .unwrap_or(cached_tokens);
                         completion_tokens = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(completion_tokens);
+                    }
+                    if let Some(reason_txt) = v.pointer("/choices/0/delta/reasoning_content").and_then(|x| x.as_str()) {
+                        if !reason_txt.is_empty() {
+                            on_heartbeat(&format!("深度思考中 ({} · Step {})", req.model, step + 1));
+                        }
                     }
                     if let Some(delta_txt) = v.pointer("/choices/0/delta/content").and_then(|x| x.as_str()) {
                         turn_text.push_str(delta_txt);
@@ -511,10 +563,59 @@ pub async fn test_provider_connectivity(p: &ProviderConfig) -> Result<String, St
     let resp = req.send().await.map_err(|e| format!("连接失败: {}", e))?;
     let ms = t0.elapsed().as_millis();
     if resp.status().is_success() {
-        Ok(format!("连接成功 ({} · {}ms)", model, ms))
+        Ok(format!("{} · {}ms", model, ms))
     } else {
         let code = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
         Err(format!("HTTP {}: {}", code, body.chars().take(160).collect::<String>()))
+    }
+}
+
+/// Fetches live model IDs from any OpenAI-compatible `GET {base_url}/models` endpoint (DeepSeek/OpenAI/MiniMax/Ollama/OpenRouter/vLLM).
+pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("Base URL 不能为空".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("{}/models", base);
+    let mut req = client.get(&url);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+    let resp = req.send().await.map_err(|e| format!("拉取模型列表失败: {}", e))?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("GET /models HTTP {}: {}", code, body.chars().take(160).collect::<String>()));
+    }
+    let v: Value = resp.json().await.map_err(|e| format!("解析 /models JSON 失败: {}", e))?;
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
+                if !id.trim().is_empty() {
+                    ids.push(id.trim().to_string());
+                }
+            }
+        }
+    } else if let Some(arr) = v.get("models").and_then(|x| x.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("name").or_else(|| item.get("id")).and_then(|x| x.as_str()) {
+                if !id.trim().is_empty() {
+                    ids.push(id.trim().to_string());
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        Err("端点返回成功但未解析到模型 ID".into())
+    } else {
+        Ok(ids)
     }
 }

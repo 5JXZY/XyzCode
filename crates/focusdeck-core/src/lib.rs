@@ -570,4 +570,255 @@ mod tests {
         assert_eq!(orch2.store.get_meta("ui_sidebar_open").as_deref(), Some("0"));
         let _ = fs::remove_dir_all(&state);
     }
+
+    #[test]
+    fn test_production_e2e_byok_models_connectivity_and_sse_tool_loop() {
+        use crate::agent::{fetch_provider_models, test_provider_connectivity};
+        use crate::types::{InteractionMode, ProviderKind, ReasoningEffort};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let chat_calls = Arc::new(AtomicUsize::new(0));
+        let chat_calls_srv = Arc::clone(&chat_calls);
+        let saw_reasoning_high = Arc::new(AtomicUsize::new(0));
+        let saw_reasoning_srv = Arc::clone(&saw_reasoning_high);
+
+        // Real local HTTP server handling GET /v1/models, connectivity probe, and 2-step SSE tool loop
+        let srv = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr.lines() {
+                                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if raw.len() >= he + content_len {
+                            break;
+                        }
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&raw).to_string();
+                let first_line = req_str.lines().next().unwrap_or("");
+                let body = header_end.map(|he| &req_str[he..]).unwrap_or("");
+
+                if first_line.starts_with("GET /v1/models") {
+                    let payload = r#"{"object":"list","data":[{"id":"deepseek-reasoner"},{"id":"deepseek-chat"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if body.contains("\"stream\":false") {
+                    let payload = r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    if body.contains("\"reasoning_effort\":\"high\"") {
+                        saw_reasoning_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let turn = chat_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    let sse = if turn == 0 {
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Planning file edit...\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_prod_1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"prod_check.txt\\\",\\\"content\\\":\\\"production verified\\\"}\"}}]}}]}\n\n",
+                            "data: {\"usage\":{\"prompt_tokens\":120,\"prompt_cache_hit_tokens\":80,\"completion_tokens\":25}}\n\n",
+                            "data: [DONE]\n\n"
+                        )
+                    } else {
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"已完成生产验证写入 prod_check.txt。\"}}]}\n\n",
+                            "data: {\"usage\":{\"prompt_tokens\":160,\"prompt_cache_hit_tokens\":120,\"completion_tokens\":18}}\n\n",
+                            "data: [DONE]\n\n"
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let state = std::env::temp_dir().join(format!("focusdeck-prod-byok-state-{}", Uuid::new_v4()));
+        let ws = std::env::temp_dir().join(format!("focusdeck-prod-byok-ws-{}", Uuid::new_v4()));
+        fs::create_dir_all(&ws).unwrap();
+
+        let base_url = format!("http://{}/v1", addr);
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+        orch.set_mode(InteractionMode::Direct).unwrap();
+        orch.set_reasoning_effort(ReasoningEffort::High).unwrap();
+
+        let p1 = orch
+            .save_provider(
+                ProviderKind::DeepSeek,
+                "Prod DeepSeek".into(),
+                base_url.clone(),
+                "sk-prod-test-key-1234".into(),
+                "deepseek-reasoner".into(),
+                "deepseek-chat".into(),
+                true,
+            )
+            .unwrap();
+        // Verify update_provider preserves saved API key when left blank
+        let p1_upd = orch
+            .update_provider(
+                &p1.id,
+                ProviderKind::DeepSeek,
+                "Prod DeepSeek v2".into(),
+                base_url.clone(),
+                String::new(),
+                "deepseek-reasoner".into(),
+                "deepseek-chat".into(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(p1_upd.api_key, "sk-prod-test-key-1234");
+        assert_eq!(p1_upd.masked_key(), "sk-p••••1234");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // 1. Live GET /v1/models discovery
+            let models = fetch_provider_models(&base_url, &p1_upd.api_key).await.unwrap();
+            assert_eq!(models, vec!["deepseek-chat", "deepseek-reasoner"]);
+
+            // 2. Live connectivity test
+            let probe = test_provider_connectivity(&p1_upd).await.unwrap();
+            assert!(probe.contains("deepseek-chat"));
+            assert!(probe.contains("ms"));
+
+            // 3. Full live SSE streaming ReAct tool loop with reasoning_effort=high
+            let reply = orch.send_chat("请写入 prod_check.txt", None, None).await.unwrap();
+            assert!(reply.content.contains("prod_check.txt"));
+            assert_eq!(reply.tool_calls.len(), 1);
+            assert_eq!(reply.tool_calls[0].name, "write_file");
+            assert_eq!(reply.tool_calls[0].status, "done");
+        });
+
+        assert_eq!(fs::read_to_string(ws.join("prod_check.txt")).unwrap(), "production verified");
+        assert!(saw_reasoning_high.load(Ordering::SeqCst) >= 1);
+        assert!(orch.get_decoupled_telemetry().fs_direct_calls >= 1);
+
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_production_e2e_orca_worktree_setup_and_commit_flow() {
+        use crate::git::{create_named_worktree, git_commit_all, list_git_worktrees, remove_git_worktree};
+
+        let repo = std::env::temp_dir().join(format!("focusdeck-orca-wt-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap()
+        };
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "prod@focusdeck.dev"]);
+        git(&repo, &["config", "user.name", "FocusDeck Prod"]);
+        fs::write(repo.join("README.md"), "# Init\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "initial commit"]);
+
+        let (wt, setup_msg) = create_named_worktree(
+            &repo,
+            "feat/orca-prod-check",
+            None,
+            Some("echo setup_ok > setup_done.txt"),
+        )
+        .unwrap();
+        assert!(setup_msg.unwrap_or_default().contains("Setup 成功"));
+        let wt_dir = std::path::PathBuf::from(&wt.worktree_path);
+        assert!(wt_dir.join("setup_done.txt").exists());
+        assert_eq!(list_git_worktrees(&repo).len(), 2);
+
+        fs::write(wt_dir.join("feature.rs"), "pub fn ready() -> bool { true }\n").unwrap();
+        let commit_out = git_commit_all(&wt_dir, "feat: add ready check").unwrap();
+        assert!(commit_out.contains("已提交"));
+
+        let log_out = git(&wt_dir, &["log", "-1", "--pretty=%s"]);
+        assert_eq!(String::from_utf8_lossy(&log_out.stdout).trim(), "feat: add ready check");
+
+        remove_git_worktree(&repo, &wt.worktree_path).unwrap();
+        assert_eq!(list_git_worktrees(&repo).len(), 1);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn test_production_e2e_portable_settings_dotfiles_zero_secret_leak() {
+        use crate::types::{InteractionMode, ProviderKind, ReasoningEffort};
+
+        let state1 = std::env::temp_dir().join(format!("focusdeck-set1-{}", Uuid::new_v4()));
+        let state2 = std::env::temp_dir().join(format!("focusdeck-set2-{}", Uuid::new_v4()));
+        let settings_path = state1.join("settings.json");
+
+        let orch1 = FocusOrchestrator::open(Some(state1.clone()), None).unwrap();
+        orch1.set_mode(InteractionMode::Direct).unwrap();
+        orch1.set_profession_id("security").unwrap();
+        orch1.set_reasoning_effort(ReasoningEffort::High).unwrap();
+        orch1.store.set_meta("ui_dark_mode", "0").unwrap();
+        orch1.store.set_meta("ui_split_ratio", "0.610").unwrap();
+        orch1
+            .save_provider(
+                ProviderKind::OpenAI,
+                "OpenAI Prod".into(),
+                "https://api.openai.com/v1".into(),
+                "sk-super-secret-never-export-9999".into(),
+                "gpt-4.1".into(),
+                "gpt-4.1-mini".into(),
+                true,
+            )
+            .unwrap();
+
+        let exported = orch1.export_portable_settings(Some(&settings_path)).unwrap();
+        let raw_json = fs::read_to_string(&exported).unwrap();
+        // Zero secret leakage guarantee!
+        assert!(!raw_json.contains("sk-super-secret"));
+        assert!(raw_json.contains("\"reasoning_effort\": \"high\""));
+
+        let orch2 = FocusOrchestrator::open(Some(state2.clone()), None).unwrap();
+        let imported = orch2.import_portable_settings(Some(&exported)).unwrap();
+        assert_eq!(imported.profession_id, "security");
+        assert_eq!(orch2.mode(), InteractionMode::Direct);
+        assert_eq!(orch2.reasoning_effort(), ReasoningEffort::High);
+        assert_eq!(orch2.store.get_meta("ui_dark_mode").as_deref(), Some("0"));
+        assert_eq!(orch2.store.get_meta("ui_split_ratio").as_deref(), Some("0.610"));
+
+        let _ = fs::remove_dir_all(&state1);
+        let _ = fs::remove_dir_all(&state2);
+    }
 }

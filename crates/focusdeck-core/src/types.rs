@@ -135,6 +135,61 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    pub fn as_api_str(&self) -> Option<&'static str> {
+        match self {
+            ReasoningEffort::Auto => None,
+            ReasoningEffort::Low => Some("low"),
+            ReasoningEffort::Medium => Some("medium"),
+            ReasoningEffort::High => Some("high"),
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ReasoningEffort::Auto => "推理:默认",
+            ReasoningEffort::Low => "推理:低",
+            ReasoningEffort::Medium => "推理:中",
+            ReasoningEffort::High => "推理:高",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            ReasoningEffort::Auto => ReasoningEffort::Low,
+            ReasoningEffort::Low => ReasoningEffort::Medium,
+            ReasoningEffort::Medium => ReasoningEffort::High,
+            ReasoningEffort::High => ReasoningEffort::Auto,
+        }
+    }
+}
+
+/// Orca-parity Dotfiles-friendly portable settings (`~/.focusdeck/settings.json`, zero API secrets).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortableSettings {
+    pub version: String,
+    pub interaction_mode: InteractionMode,
+    pub profession_id: String,
+    pub reasoning_effort: ReasoningEffort,
+    pub default_compute_spec: ComputeSpec,
+    pub guardrails: GuardrailSettings,
+    pub ui_dark_mode: bool,
+    pub ui_split_ratio: f32,
+    pub ui_sidebar_open: bool,
+    pub ui_split_diff_open: bool,
+    pub ui_inspector_open: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub id: String,

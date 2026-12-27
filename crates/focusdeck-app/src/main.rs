@@ -21,9 +21,12 @@ use crate::widgets::{
     syntax_highlight_code_job, theme_toggle_pill, tinted_card, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::agent::{discover_cli_drivers, test_provider_connectivity};
+use focusdeck_core::agent::{
+    discover_cli_drivers, fetch_provider_models, test_provider_connectivity,
+};
 use focusdeck_core::git::{
-    create_hidden_checkpoint, get_workspace_diff, list_git_worktrees, list_workspace_entries,
+    create_github_pr, create_hidden_checkpoint, create_named_worktree, get_workspace_diff,
+    git_commit_all, git_push_current, list_git_worktrees, list_workspace_entries,
     remove_git_worktree, revert_single_file, FileDiff, LiveWorktree, WorkspaceEntry,
 };
 use focusdeck_core::goldmines::{stage_permission_boundary, PipelineStage};
@@ -31,12 +34,15 @@ use focusdeck_core::notify::{all_channel_specs, send_channel_message, send_deskt
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::professions::{all_professions, get_profession};
 use focusdeck_core::types::{
-    provider_presets, ComputeProfile, ComputeSpec, ContinueMode, InteractionMode, ProviderKind,
+    provider_presets, ComputeProfile, ComputeSpec, ContinueMode, InteractionMode, ReasoningEffort,
     Task, TaskStatus, VerbatimRecallHit, COORDINATOR_SESSION_ID,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainTab {
@@ -126,6 +132,7 @@ struct FocusDeckApp {
     outbox_notes: HashMap<String, String>,
 
     // Provider form
+    editing_prov_id: Option<String>,
     prov_preset_idx: usize,
     prov_name: String,
     prov_base_url: String,
@@ -133,6 +140,14 @@ struct FocusDeckApp {
     prov_model: String,
     prov_fast_model: String,
     prov_is_default: bool,
+    fetched_models: Arc<Mutex<Vec<String>>>,
+    fetching_models: Arc<AtomicBool>,
+
+    // Orca Git / Worktree workflow
+    git_commit_msg: String,
+    show_worktree_modal: bool,
+    wt_branch_name: String,
+    wt_setup_cmd: String,
 
     // Workflow form
     wf_title: String,
@@ -260,6 +275,7 @@ impl FocusDeckApp {
             recall_query: String::new(),
             recall_hits: Vec::new(),
             outbox_notes: HashMap::new(),
+            editing_prov_id: None,
             prov_preset_idx: 0,
             prov_name: first.name.into(),
             prov_base_url: first.base_url.into(),
@@ -267,6 +283,12 @@ impl FocusDeckApp {
             prov_model: first.default_model.into(),
             prov_fast_model: first.fast_model.into(),
             prov_is_default: true,
+            fetched_models: Arc::new(Mutex::new(Vec::new())),
+            fetching_models: Arc::new(AtomicBool::new(false)),
+            git_commit_msg: String::new(),
+            show_worktree_modal: false,
+            wt_branch_name: String::new(),
+            wt_setup_cmd: String::new(),
             wf_title: String::new(),
             wf_prompt: String::new(),
             wf_criteria: String::new(),
@@ -730,7 +752,7 @@ impl eframe::App for FocusDeckApp {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Projects").color(p.fg_subtle).strong().size(11.2));
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, &p, "+").on_hover_text("切换工作区目录").clicked() {
+                                    if btn_ghost(ui, &p, "+").on_hover_text("打开/切换本地工作区目录").clicked() {
                                         if let Some(dir) = rfd::FileDialog::new()
                                             .set_directory(self.orch.workspace_dir())
                                             .pick_folder()
@@ -741,6 +763,12 @@ impl eframe::App for FocusDeckApp {
                                             self.refresh_workspace_views();
                                             self.set_toast(format!("已切换工作区: {}", dir.display()));
                                         }
+                                    }
+                                    if btn_ghost(ui, &p, "+ 分支")
+                                        .on_hover_text("新建隔离 Git Worktree 分支（Orca 同款并行分支 + Setup 脚本）")
+                                        .clicked()
+                                    {
+                                        self.show_worktree_modal = true;
                                     }
                                 });
                             });
@@ -1018,6 +1046,10 @@ impl eframe::App for FocusDeckApp {
 
         if self.show_dispatch_modal {
             self.render_dispatch_modal(ctx, &p);
+        }
+
+        if self.show_worktree_modal {
+            self.render_worktree_modal(ctx, &p);
         }
 
         if self.show_cmd_palette {
@@ -1597,6 +1629,18 @@ impl FocusDeckApp {
                                     self.set_toast(format!("显式算力档位已切换为：{}", next_prof.label()));
                                 }
 
+                                // Orca Reasoning Effort quick cycle (`推理:默认` / `低` / `中` / `高`)
+                                let cur_effort = self.orch.reasoning_effort();
+                                if ui.add(
+                                    egui::Button::new(RichText::new(cur_effort.label()).color(p.fg_muted).size(11.0))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                ).on_hover_text("点击切换推理深度档位（reasoning_effort: 默认 / low / medium / high）").clicked() {
+                                    let next_eff = cur_effort.next();
+                                    let _ = self.orch.set_reasoning_effort(next_eff);
+                                    self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                                }
+
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     let can_send = !is_busy && !self.chat_input.trim().is_empty();
                                     let clicked = orca_send_circle_btn(ui, p, can_send).clicked();
@@ -1608,16 +1652,17 @@ impl FocusDeckApp {
                                     }
 
                                     let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
-                                    let active_model = self
-                                        .orch
-                                        .store
-                                        .list_providers()
-                                        .into_iter()
+                                    let all_provs = self.orch.store.list_providers();
+                                    let active_prov = all_provs
+                                        .iter()
                                         .find(|x| x.is_default)
-                                        .map(|x| x.default_model)
+                                        .or_else(|| all_provs.first());
+                                    let active_model = active_prov
+                                        .map(|x| truncate_chars(&x.default_model, 14))
                                         .unwrap_or_else(|| "BYOK".into());
+                                    let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
                                     egui::ComboBox::from_id_salt("orca_model_combo")
-                                        .width(92.0)
+                                        .width(102.0)
                                         .selected_text(
                                             RichText::new(if self.selected_cli.is_empty() {
                                                 active_model
@@ -1625,12 +1670,31 @@ impl FocusDeckApp {
                                                 format!("CLI:{}", self.selected_cli)
                                             })
                                             .color(p.fg_muted)
-                                            .size(11.4),
+                                            .size(11.2),
                                         )
                                         .show_ui(ui, |ui| {
-                                            ui.selectable_value(&mut self.selected_cli, String::new(), "内置纯 Rust BYOK");
+                                            if all_provs.is_empty() {
+                                                if ui.selectable_label(self.selected_cli.is_empty(), "去配置 BYOK 模型...").clicked() {
+                                                    self.selected_cli.clear();
+                                                    self.tab = MainTab::Providers;
+                                                }
+                                            } else {
+                                                for pr in &all_provs {
+                                                    let sel = self.selected_cli.is_empty() && pr.id == active_prov_id;
+                                                    let lbl = format!("{} · {}", pr.name, pr.default_model);
+                                                    if ui.selectable_label(sel, lbl).clicked() {
+                                                        self.selected_cli.clear();
+                                                        let _ = self.orch.set_default_provider(&pr.id);
+                                                        self.set_toast(format!("已切换主力模型：{} ({})", pr.name, pr.default_model));
+                                                    }
+                                                }
+                                            }
                                             for d in drivers.iter().filter(|d| d.installed) {
                                                 ui.selectable_value(&mut self.selected_cli, d.id.clone(), format!("CLI: {}", d.name));
+                                            }
+                                            ui.separator();
+                                            if ui.button("⚙ 管理模型与 CLI...").clicked() {
+                                                self.tab = MainTab::Providers;
                                             }
                                         });
                                 });
@@ -1983,14 +2047,18 @@ impl FocusDeckApp {
     fn render_inspector(&mut self, ui: &mut egui::Ui, p: &Palette) {
         match self.inspector_tab {
             InspectorTab::Changes => {
-                let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+                let branch = if self.diff_cache.1.is_empty() {
+                    "main".to_string()
+                } else {
+                    self.diff_cache.1.clone()
+                };
                 let total_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
                 let total_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
 
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     paint_icon(ui.painter(), r.center(), NavIcon::GitBranch, p.fg_muted);
-                    ui.label(RichText::new(branch).color(p.fg).strong().size(12.2));
+                    ui.label(RichText::new(&branch).color(p.fg).strong().size(12.2));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(11.2));
                         ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(11.2));
@@ -2012,6 +2080,65 @@ impl FocusDeckApp {
                         self.refresh_workspace_views();
                     }
                 });
+                // Orca Inline Git Commit / Push / PR Action Strip
+                if self.diff_cache.0 {
+                    ui.add_space(6.0);
+                    Frame::NONE
+                        .fill(p.input_bg)
+                        .corner_radius(CornerRadius::same(6))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.git_commit_msg)
+                                    .hint_text(RichText::new("Commit 说明 / PR 标题...").color(p.fg_subtle).size(11.0))
+                                    .font(egui::FontId::proportional(11.2))
+                                    .text_color(p.fg)
+                                    .frame(false)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let can_commit = !self.diff_cache.2.is_empty() && !self.git_commit_msg.trim().is_empty();
+                        if btn_primary_kbd(ui, p, "Commit", None, can_commit)
+                            .on_hover_text("暂存全部改动并提交到本地 Git 分支")
+                            .clicked()
+                            && can_commit
+                        {
+                            let msg = std::mem::take(&mut self.git_commit_msg);
+                            match git_commit_all(&self.orch.workspace_dir(), &msg) {
+                                Ok(out) => {
+                                    self.set_toast(out);
+                                    self.refresh_workspace_views();
+                                }
+                                Err(e) => self.set_toast(format!("提交失败: {}", e)),
+                            }
+                        }
+                        if btn_secondary(ui, p, "Push").on_hover_text("推送当前分支到 origin").clicked() {
+                            match git_push_current(&self.orch.workspace_dir()) {
+                                Ok(out) => self.set_toast(out),
+                                Err(e) => self.set_toast(format!("Push 失败: {}", e)),
+                            }
+                        }
+                        if btn_ghost(ui, p, "PR").on_hover_text("调用本机 gh CLI 创建 GitHub Pull Request").clicked() {
+                            let title = if self.git_commit_msg.trim().is_empty() {
+                                format!("feat: {}", branch)
+                            } else {
+                                self.git_commit_msg.trim().to_string()
+                            };
+                            match create_github_pr(
+                                &self.orch.workspace_dir(),
+                                &title,
+                                "Created via FocusDeck Studio (100% Pure Rust Orca Edition).",
+                            ) {
+                                Ok(url) => self.set_toast(format!("PR 已创建: {}", url)),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                    });
+                }
                 ui.add_space(10.0);
 
                 // Orca `FILES N        View all` header
@@ -2840,14 +2967,108 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            "BYOK 模型提供商 · 本机 CLI 驱动 · 护栏策略",
-            "双引擎热插拔：既可填 API Key 零依赖开跑，也可统管本机已装 dsh / codex / gemini / opencode",
-            |_| {},
+            "BYOK 模型提供商 · 本机 CLI 驱动 · 护栏与便携配置",
+            "双引擎热插拔：支持远端 /models 拉取、推理档位控制、环境变量一键导入与 Orca settings.json",
+            |ui| {
+                if btn_secondary(ui, p, "导入环境变量 Key")
+                    .on_hover_text("自动读取本机 DEEPSEEK_API_KEY / OPENAI_API_KEY / MINIMAX_API_KEY / GEMINI_API_KEY 等环境变量")
+                    .clicked()
+                {
+                    match self.orch.import_env_providers() {
+                        Ok(list) if !list.is_empty() => {
+                            self.set_toast(format!("已从环境变量自动导入 {} 项：{}", list.len(), list.join("、")));
+                        }
+                        Ok(_) => self.set_toast("未检测到常见模型 API Key 环境变量"),
+                        Err(e) => self.set_toast(format!("导入失败: {}", e)),
+                    }
+                }
+                if btn_ghost(ui, p, "导出 settings.json")
+                    .on_hover_text("导出 Orca Dotfiles 规范的无密便携配置（不含 API Key）")
+                    .clicked()
+                {
+                    match self.orch.export_portable_settings(None) {
+                        Ok(path) => self.set_toast(format!("已导出无密配置: {}", path.display())),
+                        Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                    }
+                }
+                if btn_ghost(ui, p, "导入 settings.json").clicked() {
+                    match self.orch.import_portable_settings(None) {
+                        Ok(s) => {
+                            self.dark_mode = s.ui_dark_mode;
+                            self.palette = Palette::from_dark(self.dark_mode);
+                            apply_studio_theme(ctx, &self.palette);
+                            self.split_ratio = s.ui_split_ratio;
+                            self.sidebar_open = s.ui_sidebar_open;
+                            self.split_diff_open = s.ui_split_diff_open;
+                            self.inspector_open = s.ui_inspector_open;
+                            self.set_toast(format!("已还原便携配置（职业: {} · {}）", s.profession_id, s.reasoning_effort.label()));
+                        }
+                        Err(e) => self.set_toast(format!("导入失败: {}", e)),
+                    }
+                }
+            },
         );
         let presets = provider_presets();
         egui::ScrollArea::vertical().show(ui, |ui| {
             surface_card(ui, p, |ui| {
-                ui.label(RichText::new("1. 添加 / 更新 BYOK 模型提供商").color(p.fg).strong().size(14.0));
+                ui.horizontal(|ui| {
+                    let heading = if self.editing_prov_id.is_some() {
+                        "1. 编辑 BYOK 模型提供商（留空 API Key 则保留原密钥）"
+                    } else {
+                        "1. 添加 / 更新 BYOK 模型提供商"
+                    };
+                    ui.label(RichText::new(heading).color(p.fg).strong().size(14.0));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if self.editing_prov_id.is_some() && btn_ghost(ui, p, "取消编辑").clicked() {
+                            self.editing_prov_id = None;
+                            self.prov_api_key.clear();
+                        }
+                        let is_fetching = self.fetching_models.load(Ordering::SeqCst);
+                        let fetch_lbl = if is_fetching { "拉取中..." } else { "拉取可用模型 (/models)" };
+                        if btn_secondary(ui, p, fetch_lbl)
+                            .on_hover_text("向当前 Base URL 发起 GET /models 自动发现可用模型 ID")
+                            .clicked()
+                            && !is_fetching
+                        {
+                            let base = self.prov_base_url.clone();
+                            let key = if self.prov_api_key.trim().is_empty() {
+                                self.editing_prov_id
+                                    .as_deref()
+                                    .and_then(|eid| self.orch.store.list_providers().into_iter().find(|x| x.id == eid))
+                                    .map(|x| x.api_key)
+                                    .unwrap_or_default()
+                            } else {
+                                self.prov_api_key.clone()
+                            };
+                            let fetched = Arc::clone(&self.fetched_models);
+                            let flag = Arc::clone(&self.fetching_models);
+                            let toast = Arc::clone(&self.toast);
+                            let c = ctx.clone();
+                            flag.store(true, Ordering::SeqCst);
+                            self.rt.spawn(async move {
+                                let res = fetch_provider_models(&base, &key).await;
+                                flag.store(false, Ordering::SeqCst);
+                                match res {
+                                    Ok(ids) => {
+                                        let cnt = ids.len();
+                                        if let Ok(mut fm) = fetched.lock() {
+                                            *fm = ids;
+                                        }
+                                        if let Ok(mut t) = toast.lock() {
+                                            *t = Some(format!("已从端点拉取 {} 个可用模型，点击下方标签快速填入！", cnt));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if let Ok(mut t) = toast.lock() {
+                                            *t = Some(format!("拉取失败: {}", e));
+                                        }
+                                    }
+                                }
+                                c.request_repaint();
+                            });
+                        }
+                    });
+                });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for (i, pr) in presets.iter().enumerate() {
@@ -2866,11 +3087,18 @@ impl FocusDeckApp {
                     cols[0].label(RichText::new("显示名称").color(p.fg_muted).size(11.8));
                     studio_text_input(&mut cols[0], p, &mut self.prov_name, "DeepSeek / MiniMax", false, f32::INFINITY);
                     cols[1].label(RichText::new("API Key（外部密钥代理隔离存储）").color(p.fg_muted).size(11.8));
-                    studio_text_input(&mut cols[1], p, &mut self.prov_api_key, "sk-...", true, f32::INFINITY);
+                    let key_hint = if self.editing_prov_id.is_some() {
+                        "留空则保留当前已存密钥，或填入新 Key"
+                    } else if presets[self.prov_preset_idx].requires_key {
+                        "sk-..."
+                    } else {
+                        "本地 Ollama / 无鉴权端点可留空"
+                    };
+                    studio_text_input(&mut cols[1], p, &mut self.prov_api_key, key_hint, true, f32::INFINITY);
                 });
                 ui.add_space(8.0);
                 ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("Base URL").color(p.fg_muted).size(11.8));
+                    cols[0].label(RichText::new("Base URL（兼容 OpenAI /v1 协议）").color(p.fg_muted).size(11.8));
                     studio_text_input(&mut cols[0], p, &mut self.prov_base_url, "https://api.deepseek.com/v1", false, f32::INFINITY);
                     cols[1].label(RichText::new("10% 旗舰模型 / 90% 轻量模型").color(p.fg_muted).size(11.8));
                     cols[1].columns(2, |mcols| {
@@ -2878,23 +3106,97 @@ impl FocusDeckApp {
                         studio_text_input(&mut mcols[1], p, &mut self.prov_fast_model, "轻量模型 ID", false, f32::INFINITY);
                     });
                 });
+
+                // Discovered models clickable chips (from live GET /models)
+                let discovered = self.fetched_models.lock().map(|m| m.clone()).unwrap_or_default();
+                if !discovered.is_empty() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("远端发现 {} 个模型（点击设旗舰 · 右键设轻量）：", discovered.len())).color(p.fg_subtle).size(11.0));
+                        if btn_ghost(ui, p, "清空列表").clicked() {
+                            if let Ok(mut fm) = self.fetched_models.lock() {
+                                fm.clear();
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for mid in discovered.iter().take(18) {
+                            let r = btn_secondary(ui, p, mid);
+                            if r.clicked() {
+                                self.prov_model = mid.clone();
+                                self.set_toast(format!("已设为旗舰模型: {}", mid));
+                            } else if r.secondary_clicked() {
+                                self.prov_fast_model = mid.clone();
+                                self.set_toast(format!("已设为轻量模型: {}", mid));
+                            }
+                        }
+                    });
+                }
+
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.prov_is_default, "设为默认主力提供商");
-                    if btn_primary(ui, p, "保存提供商配置").clicked() {
-                        let kind: ProviderKind = presets[self.prov_preset_idx].kind;
-                        let _ = self.orch.save_provider(
-                            kind,
-                            self.prov_name.clone(),
-                            self.prov_base_url.clone(),
-                            self.prov_api_key.clone(),
-                            self.prov_model.clone(),
-                            self.prov_fast_model.clone(),
-                            self.prov_is_default,
-                        );
-                        self.prov_api_key.clear();
-                        self.set_toast(format!("已保存模型提供商「{}」", self.prov_name));
+                    ui.add_space(12.0);
+                    // Orca Reasoning Effort selector
+                    ui.label(RichText::new("推理深度:").color(p.fg_muted).size(11.6));
+                    let cur_eff = self.orch.reasoning_effort();
+                    for (eff, lbl) in [
+                        (ReasoningEffort::Auto, "默认"),
+                        (ReasoningEffort::Low, "Low"),
+                        (ReasoningEffort::Medium, "Medium"),
+                        (ReasoningEffort::High, "High"),
+                    ] {
+                        let r = if cur_eff == eff { btn_primary(ui, p, lbl) } else { btn_ghost(ui, p, lbl) };
+                        if r.clicked() {
+                            let _ = self.orch.set_reasoning_effort(eff);
+                            self.set_toast(format!("推理深度档位已设为：{}", eff.label()));
+                        }
                     }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let save_lbl = if self.editing_prov_id.is_some() { "更新提供商配置" } else { "保存提供商配置" };
+                        if btn_primary(ui, p, save_lbl).clicked() {
+                            let preset = &presets[self.prov_preset_idx];
+                            if self.prov_base_url.trim().is_empty() || self.prov_model.trim().is_empty() {
+                                self.set_toast("Base URL 与旗舰模型 ID 不能为空");
+                            } else if self.editing_prov_id.is_none() && preset.requires_key && self.prov_api_key.trim().is_empty() {
+                                self.set_toast(format!("「{}」需要填写 API Key（本地离线模型请选择 Ollama）", preset.name));
+                            } else if let Some(eid) = self.editing_prov_id.take() {
+                                match self.orch.update_provider(
+                                    &eid,
+                                    preset.kind,
+                                    self.prov_name.clone(),
+                                    self.prov_base_url.clone(),
+                                    self.prov_api_key.clone(),
+                                    self.prov_model.clone(),
+                                    self.prov_fast_model.clone(),
+                                    self.prov_is_default,
+                                ) {
+                                    Ok(cfg) => {
+                                        self.prov_api_key.clear();
+                                        self.set_toast(format!("已更新模型提供商「{}」", cfg.name));
+                                    }
+                                    Err(e) => self.set_toast(format!("更新失败: {}", e)),
+                                }
+                            } else {
+                                match self.orch.save_provider(
+                                    preset.kind,
+                                    self.prov_name.clone(),
+                                    self.prov_base_url.clone(),
+                                    self.prov_api_key.clone(),
+                                    self.prov_model.clone(),
+                                    self.prov_fast_model.clone(),
+                                    self.prov_is_default,
+                                ) {
+                                    Ok(cfg) => {
+                                        self.prov_api_key.clear();
+                                        self.set_toast(format!("已保存模型提供商「{}」", cfg.name));
+                                    }
+                                    Err(e) => self.set_toast(format!("保存失败: {}", e)),
+                                }
+                            }
+                        }
+                    });
                 });
             });
 
@@ -2902,16 +3204,44 @@ impl FocusDeckApp {
             if !provs.is_empty() {
                 ui.add_space(10.0);
                 surface_card(ui, p, |ui| {
-                    for pr in provs {
+                    ui.label(RichText::new(format!("已配置 BYOK 提供商 ({})", provs.len())).color(p.fg_muted).strong().size(12.2));
+                    ui.add_space(6.0);
+                    for (idx, pr) in provs.iter().enumerate() {
+                        if idx > 0 {
+                            hairline_divider(ui, p);
+                            ui.add_space(6.0);
+                        }
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&pr.name).color(p.fg).strong());
+                            ui.label(RichText::new(&pr.name).color(p.fg).strong().size(13.0));
                             if pr.is_default {
-                                pill_badge(ui, p, "主力", Tone::Success);
+                                pill_badge(ui, p, "默认主力", Tone::Success);
                             }
-                            ui.label(RichText::new(format!("{} / {}", pr.default_model, pr.fast_model)).monospace().color(p.fg_muted).size(11.4));
+                            pill_badge(ui, p, &pr.masked_key(), Tone::Neutral);
+                            ui.label(RichText::new(format!("{} / {}", pr.default_model, pr.fast_model)).monospace().color(p.fg_muted).size(11.2));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_tone(ui, p, "删除", Tone::Danger).clicked() {
+                                    if self.editing_prov_id.as_deref() == Some(pr.id.as_str()) {
+                                        self.editing_prov_id = None;
+                                    }
                                     let _ = self.orch.store.delete_provider(&pr.id);
+                                    self.set_toast(format!("已删除提供商「{}」", pr.name));
+                                }
+                                if btn_secondary(ui, p, "编辑").clicked() {
+                                    self.editing_prov_id = Some(pr.id.clone());
+                                    if let Some(pidx) = presets.iter().position(|x| x.kind == pr.kind) {
+                                        self.prov_preset_idx = pidx;
+                                    }
+                                    self.prov_name = pr.name.clone();
+                                    self.prov_base_url = pr.base_url.clone();
+                                    self.prov_api_key.clear();
+                                    self.prov_model = pr.default_model.clone();
+                                    self.prov_fast_model = pr.fast_model.clone();
+                                    self.prov_is_default = pr.is_default;
+                                    self.set_toast(format!("已载入「{}」进入编辑模式", pr.name));
+                                }
+                                if !pr.is_default && btn_secondary(ui, p, "设为主力").clicked() {
+                                    let _ = self.orch.set_default_provider(&pr.id);
+                                    self.set_toast(format!("已将「{}」设为默认主力提供商", pr.name));
                                 }
                                 if btn_secondary(ui, p, "连通测试").clicked() {
                                     let pr_c = pr.clone();
@@ -2921,8 +3251,8 @@ impl FocusDeckApp {
                                         let r = test_provider_connectivity(&pr_c).await;
                                         if let Ok(mut t) = toast.lock() {
                                             *t = Some(match r {
-                                                Ok(ms) => format!("「{}」连通正常 ({}ms)", pr_c.name, ms),
-                                                Err(e) => format!("连通失败: {}", e),
+                                                Ok(info) => format!("「{}」连通正常 ({})", pr_c.name, info),
+                                                Err(e) => format!("「{}」连通失败: {}", pr_c.name, e),
                                             });
                                         }
                                         c.request_repaint();
@@ -2930,6 +3260,8 @@ impl FocusDeckApp {
                                 }
                             });
                         });
+                        ui.label(RichText::new(&pr.base_url).monospace().color(p.fg_subtle).size(10.6));
+                        ui.add_space(4.0);
                     }
                 });
             }
@@ -2937,7 +3269,7 @@ impl FocusDeckApp {
             ui.add_space(10.0);
             surface_card(ui, p, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("2. 本机外部 CLI 驱动（Orca 同款多订阅统管）").color(p.fg).strong().size(14.0));
+                    ui.label(RichText::new("2. 本机外部 CLI 驱动（Orca 全系订阅统管：dsh / claude / codex / gemini / opencode）").color(p.fg).strong().size(13.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_secondary(ui, p, "重新探测").clicked() {
                             let found = discover_cli_drivers();
@@ -2968,7 +3300,8 @@ impl FocusDeckApp {
                                             });
                                         });
                                         ui.add_space(2.0);
-                                        ui.label(RichText::new(&d.tagline).color(p.fg_muted).size(11.4));
+                                        let sub = d.resolved_path.as_deref().unwrap_or(&d.tagline);
+                                        ui.label(RichText::new(sub).color(p.fg_muted).size(11.2));
                                     });
                                 });
                         }
@@ -3073,6 +3406,47 @@ impl FocusDeckApp {
             });
     }
 
+    fn render_worktree_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        egui::Window::new("+ 新建隔离 Git Worktree（Orca 并行分支）")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("新分支名（将在 .focusdeck-worktrees/ 创建独立目录）").color(p.fg_muted).size(11.8));
+                studio_text_input(ui, p, &mut self.wt_branch_name, "例如：feat/auth-refactor", false, f32::INFINITY);
+                ui.add_space(8.0);
+                ui.label(RichText::new("可选 Setup 脚本（创建后自动执行，如 cargo fetch / npm ci）").color(p.fg_muted).size(11.8));
+                studio_text_input(ui, p, &mut self.wt_setup_cmd, "留空则直接切入新分支", false, f32::INFINITY);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let ready = !self.wt_branch_name.trim().is_empty();
+                        if btn_primary_kbd(ui, p, "创建并切入", None, ready).clicked() && ready {
+                            let b = std::mem::take(&mut self.wt_branch_name);
+                            let sc = std::mem::take(&mut self.wt_setup_cmd);
+                            let sc_opt = if sc.trim().is_empty() { None } else { Some(sc.as_str()) };
+                            match create_named_worktree(&self.orch.workspace_dir(), &b, None, sc_opt) {
+                                Ok((wt, setup_msg)) => {
+                                    let _ = self.orch.set_workspace_dir(std::path::Path::new(&wt.worktree_path));
+                                    self.rel_dir.clear();
+                                    self.selected_diff_file = None;
+                                    self.refresh_workspace_views();
+                                    self.show_worktree_modal = false;
+                                    let extra = setup_msg.map(|m| format!(" · {}", m)).unwrap_or_default();
+                                    self.set_toast(format!("已创建并切入 Worktree「{}」{}", wt.branch, extra));
+                                }
+                                Err(e) => self.set_toast(format!("创建 Worktree 失败: {}", e)),
+                            }
+                        }
+                        if btn_secondary(ui, p, "取消").clicked() {
+                            self.show_worktree_modal = false;
+                        }
+                    });
+                });
+            });
+    }
+
     /// Orca / Raycast / Spotlight Style Floating Keyboard Command Palette (`Ctrl+P`) with dim scrim & keycap pills.
     fn render_command_palette(&mut self, ctx: &egui::Context, p: &Palette) {
         // Full-window translucent scrim backdrop (click outside to close!)
@@ -3133,6 +3507,7 @@ impl FocusDeckApp {
                 let q = self.cmd_palette_query.trim().to_lowercase();
                 let all_commands: Vec<(&str, &str, &str)> = vec![
                     ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K"),
+                    ("new_worktree", "新建隔离 Git Worktree 分支（支持 Setup 脚本）", "+ 分支"),
                     ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Ctrl J"),
                     ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Ctrl \\"),
                     ("toggle_sidebar", "展开 / 收起左侧 Agents & Projects 边栏", "Ctrl B"),
@@ -3141,10 +3516,12 @@ impl FocusDeckApp {
                     ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "/compact"),
                     ("l5_evolve", "运行 L5 护栏自进化分析", "/evolve"),
                     ("digest", "生成零 Token 工作日报", "/digest"),
+                    ("export_settings", "导出无密便携配置 (Orca settings.json)", "JSON"),
                     ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
                     ("toggle_theme", "切换明暗主题：Orca Carbon ↔ Paper", "/theme"),
                     ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "Ctrl 2"),
                     ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Ctrl 4"),
+                    ("open_providers", "跳转到 BYOK 模型配置 & 本机 CLI 驱动", "Ctrl 7"),
                 ];
 
                 let filtered: Vec<(&str, &str, &str)> = all_commands
@@ -3223,6 +3600,12 @@ impl FocusDeckApp {
                     self.show_cmd_palette = false;
                     match cmd {
                         "dispatch" => self.show_dispatch_modal = true,
+                        "new_worktree" => self.show_worktree_modal = true,
+                        "export_settings" => match self.orch.export_portable_settings(None) {
+                            Ok(path) => self.set_toast(format!("已导出无密配置: {}", path.display())),
+                            Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                        },
+                        "open_providers" => self.tab = MainTab::Providers,
                         "toggle_term" => {
                             self.tab = MainTab::Chat;
                             self.left_pane_mode = if self.left_pane_mode == LeftPaneMode::Chat {
