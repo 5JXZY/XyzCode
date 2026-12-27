@@ -827,7 +827,7 @@ pub fn companion_sidebar_habitat(
                     });
                 });
 
-                // Multi-Session Worker Pet Squad strip (appears calmly ONLY when background workers run!)
+                // Multi-Session Worker Pet Squad OR Pasture Buddies / Visiting Pet strip!
                 if active_workers > 0 {
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
@@ -859,6 +859,21 @@ pub fn companion_sidebar_habitat(
                                 .color(p.fg_subtle)
                                 .size(9.6),
                         );
+                    });
+                } else if st.current_visitor_id.is_some() || st.pasture_roster.len() > 1 {
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        for &bid in st.pasture_roster.iter().filter(|&&id| id != sp.id).take(2) {
+                            let buddy = get_species_by_id(bid);
+                            let (hr, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            paint_species_creature(ui.painter(), hr.center(), 7.0, &buddy, 0.5, CompanionAction::Idle, time_secs, 0, false, false, false);
+                        }
+                        if let Some(vid) = st.current_visitor_id {
+                            let vsp = get_species_by_id(vid);
+                            let (vr, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            paint_species_creature(ui.painter(), vr.center(), 7.0, &vsp, 0.5, CompanionAction::Celebrating, time_secs + 0.5, 0, true, false, false);
+                            ui.label(RichText::new(format!("访客 {}", truncate_chars(&vsp.name, 5))).color(p.fg_subtle).size(9.4));
+                        }
                     });
                 }
 

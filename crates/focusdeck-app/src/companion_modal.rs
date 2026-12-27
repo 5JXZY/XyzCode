@@ -165,22 +165,23 @@ impl FocusDeckApp {
             .default_height(590.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                // Clean 4-tab bar: Partner | 240 Dex | Studio & Chests | Recipes & Jogress
+                // Clean 5-tab bar: Partner | 240 Dex | Pasture & Duck | Studio & Chests | Recipes & Jogress
                 ui.horizontal(|ui| {
                     let tabs = [
                         (CompanionHallTab::Partner, "伙伴与孵化".to_string()),
                         (CompanionHallTab::Dex240, format!("240 图鉴 ({})", st.unlocked_species.len())),
+                        (CompanionHallTab::PastureSkills, "牧场·排错·技能".to_string()),
                         (
                             CompanionHallTab::StudioDecor,
                             if st.pending_chests > 0 {
-                                format!("工坊与礼盒 ({})", st.pending_chests)
+                                format!("工坊 ({})", st.pending_chests)
                             } else {
-                                "工坊与软装".into()
+                                "工坊软装".into()
                             },
                         ),
                         (
                             CompanionHallTab::RecipesJogress,
-                            format!("奇遇与联展 ({}/12)", st.unlocked_recipes.len()),
+                            format!("奇遇联展 ({}/12)", st.unlocked_recipes.len()),
                         ),
                     ];
                     for (t_id, t_lbl) in tabs {
@@ -190,7 +191,7 @@ impl FocusDeckApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, p, "更换数码蛋").clicked() {
+                        if btn_ghost(ui, p, "换蛋").on_hover_text("更换数码蛋血统").clicked() {
                             self.show_companion_hall = false;
                             self.show_companion_adopt = true;
                         }
@@ -200,6 +201,10 @@ impl FocusDeckApp {
                 hairline_divider(ui, p);
                 ui.add_space(10.0);
 
+                if self.companion_hall_tab == CompanionHallTab::PastureSkills {
+                    self.render_companion_pasture_tab(ui, p, &st, time_secs);
+                    return;
+                }
                 if self.companion_hall_tab == CompanionHallTab::StudioDecor {
                     self.render_companion_studio_tab(ui, p, &st);
                     return;

@@ -507,7 +507,12 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     }
                 });
                 if let Some(hq) = hash_query {
-                    let bank_hits = self.orch.search_bank_entries(&hq, 5);
+                    let bank_lim = if self.orch.has_companion_skill(focusdeck_core::pet_ecosystem::PetSkill::MemorySniffer) {
+                        8
+                    } else {
+                        5
+                    };
+                    let bank_hits = self.orch.search_bank_entries(&hq, bank_lim);
                     if !bank_hits.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);

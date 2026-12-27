@@ -380,6 +380,32 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
+                "feed-git" => match orch.feed_companion_from_git() {
+                    Ok(Some(rpt)) => println!("{}", rpt.message),
+                    Ok(None) => println!("最新 Commit 已投喂过，或当前目录暂无新提交"),
+                    Err(e) => eprintln!("读取 Git 提交失败: {}", e),
+                },
+                "duck" => {
+                    let q = args[2..].join(" ");
+                    if q.trim().is_empty() {
+                        eprintln!("用法: focusdeck pet duck <描述卡住的问题>");
+                        std::process::exit(1);
+                    }
+                    let r = orch.rubber_duck_with_companion(&q);
+                    println!("{}\n{}\n{}\n{}", r.opening, r.questions[0], r.questions[1], r.questions[2]);
+                }
+                "visitor" => match orch.check_companion_visitor() {
+                    Ok(msg) => println!("{}", msg),
+                    Err(e) => println!("{}", e),
+                },
+                "skills" => {
+                    let st = orch.companion_state();
+                    println!("=== 宠物实用工位技能 ({}/4) ===", st.unlocked_skills.len());
+                    for sk in focusdeck_core::pet_ecosystem::PetSkill::ALL {
+                        let mark = if st.unlocked_skills.contains(&sk) { "● 已学会" } else { "○ 未解锁" };
+                        println!("- [{}] {} ({} · {} 星尘): {}", mark, sk.label(), sk.required_stage().label(), sk.cost(), sk.desc());
+                    }
+                }
                 "card" => match orch.export_companion_card_svg(args.get(2).map(std::path::Path::new)) {
                     Ok(path) => {
                         println!("已导出宠物档案卡 (SVG): {}", path.display());

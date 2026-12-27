@@ -224,6 +224,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("open_pet", "打开宠物伙伴与孵化巢", "PET"),
                     ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
                     ("open_pet_studio", "打开工坊软装、随身配饰与盲盒礼盒", "DECOR"),
+                    ("open_pet_pasture", "打开 3 宠牧场、抛球解压、小黄鸭排错与技能", "PASTURE"),
                     ("open_pet_recipes", "打开 12 条奇遇配方与离线联展分享", "JOGRESS"),
                     ("hatch_pet", "破壳孵化当前数码蛋", "HATCH"),
                 ];
@@ -325,6 +326,10 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                         }
                         "open_pet_studio" => {
                             self.companion_hall_tab = CompanionHallTab::StudioDecor;
+                            self.show_companion_hall = true;
+                        }
+                        "open_pet_pasture" => {
+                            self.companion_hall_tab = CompanionHallTab::PastureSkills;
                             self.show_companion_hall = true;
                         }
                         "open_pet_recipes" => {

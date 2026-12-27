@@ -21,6 +21,12 @@ use crate::oracle::{
     OracleCalibration, SpeculativeMove, TaskPrediction,
 };
 use crate::pet_dex::{resolve_species, PetFamily, PetSpecies};
+use crate::pet_ecosystem::{
+    breed_chroma_egg, check_anniversary_and_holiday, check_or_invite_visitor,
+    feed_pet_from_git_commit, mark_daily_delight, place_snack_in_bowl, rubber_duck_analyze,
+    toggle_pasture_member, unlock_pet_skill, CommitFeastReport, DailyTaskKind, PetSkill,
+    RubberDuckReply, SnackItem,
+};
 use crate::pet_retention::{
     advance_adventure, apply_jogress_code, check_warm_return, encode_jogress_code,
     evaluate_secret_recipes, export_profile_svg, open_mystery_chest, render_profile_markdown,
@@ -124,12 +130,26 @@ impl FocusOrchestrator {
             cli_drivers: Mutex::new(drivers),
             companion_rt: Mutex::new(CompanionRuntime::default()),
         });
-        // Non-punitive 48h warm return greeting + reunion chest (Finch principle: never dies!)
+        // Non-punitive 48h warm return + real-world holiday/anniversary check
         let mut comp_st = orch.companion_state();
+        let mut dirty = false;
+        let mut greeting = None;
         if let Some(reunion_line) = check_warm_return(&mut comp_st) {
+            greeting = Some(reunion_line);
+            dirty = true;
+        }
+        if let Some(hol_line) = check_anniversary_and_holiday(&mut comp_st) {
+            if greeting.is_none() {
+                greeting = Some(hol_line);
+            }
+            dirty = true;
+        }
+        if dirty {
             let _ = orch.save_companion_state(&comp_st);
-            if let Ok(mut rt) = orch.companion_rt.lock() {
-                rt.trigger_action(CompanionAction::Celebrating, Some(reunion_line), 0, false, 12);
+            if let Some(line) = greeting {
+                if let Ok(mut rt) = orch.companion_rt.lock() {
+                    rt.trigger_action(CompanionAction::Celebrating, Some(line), 0, false, 12);
+                }
             }
         }
         Ok(orch)
@@ -415,8 +435,10 @@ impl FocusOrchestrator {
         let mut st = self.companion_state();
         st.focus_sessions_done = st.focus_sessions_done.saturating_add(1);
         let xp_bonus = (minutes as u64).max(10) * 2;
-        st.stardust = st.stardust.saturating_add(30);
+        let base_dust = if st.unlocked_skills.contains(&PetSkill::OracleTuner) { 35 } else { 30 };
+        st.stardust = st.stardust.saturating_add(base_dust);
         st.pending_chests = st.pending_chests.saturating_add(1);
+        let _ = mark_daily_delight(&mut st, DailyTaskKind::Focus);
         let _ = advance_adventure(&mut st, 50);
         let (evolved, _) = st.award_merit(
             CompanionAction::Celebrating,
@@ -427,14 +449,139 @@ impl FocusOrchestrator {
         let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
         let _ = self.save_companion_state(&st);
         let msg = format!(
-            "{} 分钟专注陪读完成！获 +{} XP、+30 星尘与 1 个工坊礼盒，起身喝口水歇 2 分钟吧",
-            minutes, xp_bonus
+            "{} 分钟专注陪读完成！获 +{} XP、+{} 星尘与 1 个工坊礼盒，起身喝口水歇 2 分钟吧",
+            minutes, xp_bonus, base_dust
         );
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.focus_timer_end = None;
             rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), xp_bonus, evolved, 10);
         }
         msg
+    }
+
+    // ---- Ecosystem v2 APIs: Snacks/Visitors, Pasture/Breeding, Git Feast, Rubber Duck, Skills, Ball ----
+
+    pub fn place_companion_snack(&self, snack: SnackItem) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = place_snack_in_bowl(&mut st, snack)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(msg)
+    }
+
+    pub fn check_companion_visitor(&self) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = check_or_invite_visitor(&mut st)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, false, 8);
+        }
+        Ok(msg)
+    }
+
+    pub fn toggle_companion_pasture(&self, species_id: u16) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = toggle_pasture_member(&mut st, species_id)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(msg)
+    }
+
+    pub fn breed_companion_chroma_egg(&self, parent_a: u16, parent_b: u16) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = breed_chroma_egg(&mut st, parent_a, parent_b)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, true, 10);
+        }
+        Ok(msg)
+    }
+
+    pub fn feed_companion_from_git(&self) -> Result<Option<CommitFeastReport>, String> {
+        let mut st = self.companion_state();
+        if !st.adopted {
+            return Ok(None);
+        }
+        let rpt = feed_pet_from_git_commit(&mut st, &self.workspace_dir())?;
+        if let Some(ref r) = rpt {
+            self.save_companion_state(&st).map_err(|e| e.to_string())?;
+            if let Ok(mut rt) = self.companion_rt.lock() {
+                rt.trigger_action(
+                    if r.is_spaghetti_feast { CompanionAction::Celebrating } else { CompanionAction::Coding },
+                    Some(r.message.clone()),
+                    if r.is_spaghetti_feast { 28 } else { 14 },
+                    false,
+                    8,
+                );
+            }
+        }
+        Ok(rpt)
+    }
+
+    pub fn rubber_duck_with_companion(&self, issue: &str) -> RubberDuckReply {
+        let st = self.companion_state();
+        let reply = rubber_duck_analyze(&st, issue);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Thinking, Some(reply.opening.clone()), 0, false, 6);
+        }
+        reply
+    }
+
+    pub fn unlock_companion_skill(&self, skill: PetSkill) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = unlock_pet_skill(&mut st, skill)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(msg)
+    }
+
+    pub fn has_companion_skill(&self, skill: PetSkill) -> bool {
+        self.companion_state().unlocked_skills.contains(&skill)
+    }
+
+    /// AutoForager skill: opens all pending mystery chests in one click!
+    pub fn forage_all_companion_chests(&self) -> Result<String, String> {
+        let mut st = self.companion_state();
+        if !st.unlocked_skills.contains(&PetSkill::AutoForager) {
+            return Err("需先学会「静默拾荒」技能后才可一键连开全部礼盒".into());
+        }
+        let n = st.pending_chests;
+        if n == 0 {
+            return Ok("当前暂无待拾取的礼盒".into());
+        }
+        let mut last = String::new();
+        for _ in 0..n {
+            if let Ok(m) = open_mystery_chest(&mut st) {
+                last = m;
+            }
+        }
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(format!("静默拾荒完成：已自动连开 {} 个礼盒（最新：{}）", n, last))
+    }
+
+    /// PitfallSentinel skill: checks whether text overlaps with any known Dead-End tombstone.
+    pub fn check_pitfall_sentinel(&self, text: &str) -> Option<String> {
+        if !self.has_companion_skill(PetSkill::PitfallSentinel) {
+            return None;
+        }
+        let low = text.to_lowercase();
+        for de in self.store.list_dead_ends().into_iter().take(20) {
+            let sig = de.problem.to_lowercase();
+            let kw: String = sig.chars().take(12).collect();
+            if kw.len() >= 4 && low.contains(&kw) {
+                return Some(format!("防踩坑哨兵提醒：此前踩过类似坑「{}」→ 原因：{}", de.problem, de.reason));
+            }
+        }
+        None
+    }
+
+    pub fn record_ball_juggle_score(&self, bounces: u32) -> Option<String> {
+        let mut st = self.companion_state();
+        if bounces > st.ball_best_bounces {
+            st.ball_best_bounces = bounces;
+            let bonus = (bounces * 2).min(20);
+            st.stardust = st.stardust.saturating_add(bonus);
+            let _ = self.save_companion_state(&st);
+            return Some(format!("颠球新纪录 {} 连击！获 +{} 星尘", bounces, bonus));
+        }
+        None
     }
 
     pub fn companion_jogress_code(&self) -> String {
@@ -562,6 +709,7 @@ impl FocusOrchestrator {
         let mut st = self.companion_state();
         if st.adopted {
             st.bank_uses_count = st.bank_uses_count.saturating_add(1);
+            let _ = mark_daily_delight(&mut st, DailyTaskKind::Bank);
             let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
             let _ = self.save_companion_state(&st);
         }
@@ -798,6 +946,9 @@ impl FocusOrchestrator {
                     let mut st = self.companion_state();
                     if st.adopted {
                         st.oracle_combos_count = st.oracle_combos_count.saturating_add(1);
+                        if st.unlocked_skills.contains(&PetSkill::OracleTuner) {
+                            st.stardust = st.stardust.saturating_add(10);
+                        }
                         let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
                         let _ = self.save_companion_state(&st);
                     }

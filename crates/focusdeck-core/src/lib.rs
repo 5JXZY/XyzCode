@@ -10,6 +10,7 @@ pub mod notify;
 pub mod oracle;
 pub mod orchestrator;
 pub mod pet_dex;
+pub mod pet_ecosystem;
 pub mod pet_retention;
 pub mod professions;
 pub mod store;
@@ -1490,5 +1491,102 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
 
         let _ = fs::remove_dir_all(&state1);
         let _ = fs::remove_dir_all(&state2);
+    }
+
+    #[test]
+    fn test_pet_ecosystem_visitors_pasture_breeding_git_feast_duck_skills_and_dailies() {
+        use crate::pet_dex::PetFamily;
+        use crate::pet_ecosystem::{
+            mark_daily_delight, CircadianPhase, DailyTaskKind, PetSkill, SnackItem,
+        };
+        use std::process::Command;
+
+        let state = std::env::temp_dir().join(format!("focusdeck-eco-{}", Uuid::new_v4()));
+        let repo = std::env::temp_dir().join(format!("focusdeck-ecorepo-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+
+        // Init real tiny git repo with 1st large commit + 2nd "Delete-Spaghetti" net-negative commit!
+        let git_ok = Command::new("git").args(["init"]).current_dir(&repo).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(git_ok);
+        let _ = Command::new("git").args(["config", "user.email", "dev@focusdeck.local"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "user.name", "FocusDeck"]).current_dir(&repo).output();
+        let big_code: String = (0..40).map(|i| format!("let line_{} = {};\n", i, i)).collect();
+        fs::write(repo.join("legacy.rs"), &big_code).unwrap();
+        let _ = Command::new("git").args(["add", "."]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["commit", "-m", "feat: add initial legacy code"]).current_dir(&repo).output();
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        let _ = orch.adopt_egg_family(PetFamily::Ember, String::new()).unwrap();
+        let _ = orch.hatch_companion_egg(true).unwrap();
+
+        // 1. Real Git Commit feeding + Delete-Spaghetti Feast (net negative LOC!)
+        let rpt1 = orch.feed_companion_from_git().unwrap().unwrap();
+        assert!(!rpt1.is_spaghetti_feast);
+        // Duplicate call on same HEAD returns None (deduped!)
+        assert!(orch.feed_companion_from_git().unwrap().is_none());
+
+        // Delete 35 lines -> triggers "删屎山盛宴" double stardust!
+        fs::write(repo.join("legacy.rs"), "let clean = 1;\n").unwrap();
+        let _ = Command::new("git").args(["add", "."]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["commit", "-m", "refactor: delete spaghetti"]).current_dir(&repo).output();
+        let rpt2 = orch.feed_companion_from_git().unwrap().unwrap();
+        assert!(rpt2.is_spaghetti_feast, "Net deletion commit must trigger Delete-Spaghetti Feast!");
+        assert!(rpt2.message.contains("删屎山盛宴"));
+        assert_eq!(orch.companion_state().git_commits_fed, 2);
+
+        // 2. Neko Atsume Snack Bowl -> 3 visits -> Memento + Permanent 240-Dex unlock!
+        let _ = orch.place_companion_snack(SnackItem::ColdBrewBeans).unwrap();
+        let v1 = orch.check_companion_visitor().unwrap();
+        assert!(v1.contains("星尘小费"));
+        assert!(orch.companion_state().current_visitor_id.is_some());
+
+        // 3. 3-Pet Pasture Roster + Chao Garden Chroma Cross-Breeding (inherits 10% genes + 15% XP boost)
+        let st_now = orch.companion_state();
+        let p_a = st_now.unlocked_species[0];
+        let p_b = *st_now.unlocked_species.last().unwrap();
+        let _ = orch.toggle_companion_pasture(p_a).unwrap();
+        assert!(orch.companion_state().pasture_roster.contains(&p_a));
+        // Ensure enough stardust for breeding + skills
+        let mut rich = orch.companion_state();
+        rich.stardust += 200;
+        rich.xp = 600; // Rookie stage so AutoForager unlocks too
+        orch.save_companion_state(&rich).unwrap();
+
+        let _ = orch.unlock_companion_skill(PetSkill::MemorySniffer).unwrap();
+        let _ = orch.unlock_companion_skill(PetSkill::AutoForager).unwrap();
+        assert!(orch.has_companion_skill(PetSkill::MemorySniffer));
+        let forage_msg = orch.forage_all_companion_chests().unwrap();
+        assert!(forage_msg.contains("静默拾荒") || forage_msg.contains("暂无"));
+
+        let breed_msg = orch.breed_companion_chroma_egg(p_a, p_b).unwrap();
+        assert!(breed_msg.contains("虹彩"));
+        let bred_st = orch.companion_state();
+        assert!(bred_st.chroma_xp_boost);
+        assert!(!bred_st.chroma_species.is_empty());
+
+        // 4. Zero-Token Socratic Rubber Duck Debugger
+        let duck = orch.rubber_duck_with_companion("异步任务 timeout 卡死阻塞了");
+        assert_eq!(duck.questions.len(), 3);
+        assert!(duck.questions[0].contains("await") || duck.questions[0].contains("超时"));
+
+        // 5. Circadian Phase & Daily 3 Guilt-Free Cozies completion reward
+        assert_eq!(CircadianPhase::from_hour(23), CircadianPhase::Night);
+        assert_eq!(CircadianPhase::from_hour(14), CircadianPhase::Day);
+        let mut d_st = orch.companion_state();
+        let _ = mark_daily_delight(&mut d_st, DailyTaskKind::Commit);
+        let _ = mark_daily_delight(&mut d_st, DailyTaskKind::Bank);
+        let daily_reward = mark_daily_delight(&mut d_st, DailyTaskKind::Focus);
+        assert!(daily_reward.is_some());
+        assert!(d_st.daily_reward_claimed);
+
+        // 6. 2D Physics Ball Toy bounce & record tracking
+        let mut ball = crate::companion::BallToyState::default();
+        ball.toss(0.5);
+        assert!(ball.active);
+        let rec_msg = orch.record_ball_juggle_score(5).unwrap();
+        assert!(rec_msg.contains("5 连击"));
+
+        let _ = fs::remove_dir_all(&state);
+        let _ = fs::remove_dir_all(&repo);
     }
 }

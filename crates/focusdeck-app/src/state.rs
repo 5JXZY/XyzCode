@@ -51,6 +51,7 @@ pub(crate) enum CompanionHallTab {
     Dex240,
     StudioDecor,
     RecipesJogress,
+    PastureSkills,
 }
 
 pub(crate) struct FocusDeckApp {
@@ -146,6 +147,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) dex_selected_species: Option<u16>,
     pub(crate) ascend_next_family: PetFamily,
     pub(crate) jogress_code_input: String,
+    pub(crate) duck_issue_input: String,
+    pub(crate) duck_reply: Option<focusdeck_core::pet_ecosystem::RubberDuckReply>,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -238,15 +241,18 @@ impl FocusDeckApp {
         let snap_dex = std::env::var("FOCUSDECK_SNAPSHOT_DEX").ok().as_deref() == Some("1");
         let snap_studio = std::env::var("FOCUSDECK_SNAPSHOT_STUDIO").ok().as_deref() == Some("1");
         let snap_recipes = std::env::var("FOCUSDECK_SNAPSHOT_RECIPES").ok().as_deref() == Some("1");
+        let snap_pasture = std::env::var("FOCUSDECK_SNAPSHOT_PASTURE").ok().as_deref() == Some("1");
         let show_companion_adopt = snap_adopt
             || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
-        let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes;
+        let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes || snap_pasture;
         let companion_hall_tab = if snap_dex {
             CompanionHallTab::Dex240
         } else if snap_studio {
             CompanionHallTab::StudioDecor
         } else if snap_recipes {
             CompanionHallTab::RecipesJogress
+        } else if snap_pasture {
+            CompanionHallTab::PastureSkills
         } else {
             CompanionHallTab::Partner
         };
@@ -335,6 +341,8 @@ impl FocusDeckApp {
             dex_selected_species: Some(comp_st.species_id.max(1)),
             ascend_next_family: PetFamily::Frost,
             jogress_code_input: String::new(),
+            duck_issue_input: String::new(),
+            duck_reply: None,
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

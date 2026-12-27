@@ -6,6 +6,7 @@
 //! - Bunny L0/L1/L2 Attention-Aware Gentle Nudges (never interrupts deep typing flow!)
 
 use crate::pet_dex::{get_species_by_id, resolve_species, PetFamily, PetSpecies};
+use crate::pet_ecosystem::{PetSkill, SnackItem, VisitorRecord};
 use crate::pet_retention::{
     advance_adventure, evaluate_secret_recipes, HabitatDecor, PetAccessory, PetNature,
 };
@@ -302,6 +303,41 @@ pub struct CompanionState {
     pub oracle_combos_count: u32,
     #[serde(default)]
     pub warm_reunions: u32,
+    // --- Ecosystem v2 (Visitors, 3-Pet Pasture, Chroma Breeding, Git Feast, Skills, Dailies) ---
+    #[serde(default)]
+    pub active_snack: Option<SnackItem>,
+    #[serde(default)]
+    pub snack_uses_left: u8,
+    #[serde(default)]
+    pub visitors: Vec<VisitorRecord>,
+    #[serde(default)]
+    pub current_visitor_id: Option<u16>,
+    #[serde(default)]
+    pub pasture_roster: Vec<u16>,
+    #[serde(default)]
+    pub chroma_species: Vec<u16>,
+    #[serde(default)]
+    pub chroma_xp_boost: bool,
+    #[serde(default)]
+    pub last_fed_commit_hash: Option<String>,
+    #[serde(default)]
+    pub git_commits_fed: u32,
+    #[serde(default)]
+    pub unlocked_skills: Vec<PetSkill>,
+    #[serde(default)]
+    pub daily_date: String,
+    #[serde(default)]
+    pub daily_commit: bool,
+    #[serde(default)]
+    pub daily_bank: bool,
+    #[serde(default)]
+    pub daily_focus: bool,
+    #[serde(default)]
+    pub daily_reward_claimed: bool,
+    #[serde(default)]
+    pub milestones_claimed: Vec<String>,
+    #[serde(default)]
+    pub ball_best_bounces: u32,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -356,6 +392,23 @@ impl Default for CompanionState {
             bank_uses_count: 0,
             oracle_combos_count: 0,
             warm_reunions: 0,
+            active_snack: None,
+            snack_uses_left: 0,
+            visitors: vec![],
+            current_visitor_id: None,
+            pasture_roster: vec![],
+            chroma_species: vec![],
+            chroma_xp_boost: false,
+            last_fed_commit_hash: None,
+            git_commits_fed: 0,
+            unlocked_skills: vec![],
+            daily_date: String::new(),
+            daily_commit: false,
+            daily_bank: false,
+            daily_focus: false,
+            daily_reward_claimed: false,
+            milestones_claimed: vec![],
+            ball_best_bounces: 0,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -456,9 +509,14 @@ impl CompanionState {
         detail: Option<&str>,
     ) -> (bool, String) {
         let prev_stage = self.stage();
-        self.xp = self.xp.saturating_add(delta_xp);
+        let eff_xp = if self.chroma_xp_boost {
+            delta_xp.saturating_add((delta_xp * 15) / 100)
+        } else {
+            delta_xp
+        };
+        self.xp = self.xp.saturating_add(eff_xp);
         self.interactions += 1;
-        self.genes.add(gene, delta_xp.max(1));
+        self.genes.add(gene, eff_xp.max(1));
         // Passive Stardust + Code-World Adventure progression (zero-interruption retention loop)
         let dust_gain = ((delta_xp / 4).max(1)).min(20) as u32;
         self.stardust = self.stardust.saturating_add(dust_gain);
@@ -621,6 +679,92 @@ impl CompanionState {
     }
 }
 
+/// Real-time 60fps 2D physics bouncing ball toy for 5-second micro-breaks!
+#[derive(Debug, Clone)]
+pub struct BallToyState {
+    pub active: bool,
+    pub x: f32, // normalized 0.0..1.0 inside arena
+    pub y: f32, // normalized 0.0..1.0 (1.0 = floor)
+    pub vx: f32,
+    pub vy: f32,
+    pub pet_x: f32,
+    pub bounces: u32,
+    pub last_tick: Instant,
+}
+
+impl Default for BallToyState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            x: 0.5,
+            y: 0.25,
+            vx: 0.42,
+            vy: -0.15,
+            pet_x: 0.5,
+            bounces: 0,
+            last_tick: Instant::now(),
+        }
+    }
+}
+
+impl BallToyState {
+    pub fn toss(&mut self, from_x: f32) {
+        self.active = true;
+        self.x = from_x.clamp(0.12, 0.88);
+        self.y = 0.20;
+        self.vx = if self.x < 0.5 { 0.48 } else { -0.48 };
+        self.vy = -0.35;
+        self.bounces = 0;
+        self.last_tick = Instant::now();
+    }
+
+    /// Advances 2D gravity, elastic walls, and pet chasing/heading the ball! Returns `Some(bounces)` on each header.
+    pub fn step(&mut self) -> Option<u32> {
+        if !self.active {
+            return None;
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.last_tick = now;
+
+        self.vy += 1.45 * dt; // gentle gravity
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+
+        // Elastic side walls
+        if self.x < 0.08 {
+            self.x = 0.08;
+            self.vx = self.vx.abs() * 0.92;
+        } else if self.x > 0.92 {
+            self.x = 0.92;
+            self.vx = -self.vx.abs() * 0.92;
+        }
+
+        // Pet chases ball smoothly along the floor
+        let dx = self.x - self.pet_x;
+        self.pet_x += dx.clamp(-0.95 * dt, 0.95 * dt);
+
+        let mut headed = None;
+        // Pet heads the ball up when ball descends near pet!
+        if self.y >= 0.72 && self.vy > 0.0 && (self.x - self.pet_x).abs() < 0.16 {
+            self.y = 0.72;
+            self.vy = -0.92 - (self.bounces.min(5) as f32) * 0.03;
+            self.vx = ((self.x - self.pet_x) * 3.2 + if self.vx >= 0.0 { 0.18 } else { -0.18 }).clamp(-0.75, 0.75);
+            self.bounces += 1;
+            headed = Some(self.bounces);
+        } else if self.y >= 0.92 {
+            // Floor bounce with damping
+            self.y = 0.92;
+            self.vy = -self.vy.abs() * 0.68;
+            self.vx *= 0.88;
+            if self.vy.abs() < 0.12 {
+                self.active = false;
+            }
+        }
+        headed
+    }
+}
+
 /// Live in-memory 60fps animation & Bunny attention-nudge runtime (never serialized to disk).
 #[derive(Debug, Clone)]
 pub struct CompanionRuntime {
@@ -636,6 +780,7 @@ pub struct CompanionRuntime {
     /// Zero-token Focus Companion Pomodoro timer (auto-equips headphones & silences L1 nudges while active)
     pub focus_timer_end: Option<Instant>,
     pub focus_timer_mins: u32,
+    pub ball: BallToyState,
 }
 
 impl Default for CompanionRuntime {
@@ -653,6 +798,7 @@ impl Default for CompanionRuntime {
             last_nudge_at: now,
             focus_timer_end: None,
             focus_timer_mins: 25,
+            ball: BallToyState::default(),
         }
     }
 }
