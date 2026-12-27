@@ -167,11 +167,22 @@ impl eframe::App for FocusDeckApp {
                     .inner_margin(Margin { left: 2, right: 2, top: 6, bottom: 6 }),
             )
             .show(ctx, |ui| {
-                // Calm physical floating workspace canvas (no decorative glowing top neon strip!)
+                // Calm physical floating workspace canvas (harmonized 14px concentric radius + whisper shadow)
                 let card_rect = ui.available_rect_before_wrap();
+                let canvas_shadow = egui::Shadow {
+                    offset: [0, 2],
+                    blur: 12,
+                    spread: 0,
+                    color: if p.is_dark {
+                        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 64)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(15, 23, 42, 10)
+                    },
+                };
                 Frame::NONE
                     .fill(p.canvas)
-                    .corner_radius(CornerRadius::same(18))
+                    .corner_radius(CornerRadius::same(14))
+                    .shadow(canvas_shadow)
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .show(ui, |ui| {
                         ui.set_min_size(card_rect.size());

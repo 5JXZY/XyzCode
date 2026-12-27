@@ -66,15 +66,17 @@ pub fn app_rail_icon_btn(
                 Stroke::new(1.0_f32, p.accent_border),
                 egui::StrokeKind::Inside,
             );
-            // Arc/Linear-inspired sleek 3px vertical Seafoam Mint active indicator pill on far-left edge
-            pnt.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(rect.left() - 5.0, rect.center().y - 8.0),
-                    Vec2::new(3.0, 16.0),
-                ),
-                CornerRadius::same(2),
-                p.accent,
-            );
+            // Arc/Linear-inspired sleek 3px vertical Seafoam Mint active indicator pill (ONLY on far-left vertical App Rail!)
+            if rect.left() < 24.0 {
+                pnt.rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left() - 5.0, rect.center().y - 8.0),
+                        Vec2::new(3.0, 16.0),
+                    ),
+                    CornerRadius::same(2),
+                    p.accent,
+                );
+            }
         }
         let col = if active {
             p.accent
@@ -282,19 +284,38 @@ pub fn orca_pane_tab(
     resp.clicked()
 }
 
-/// Orca signature circular up-arrow Send button (`↑`).
+/// Tactile circular up-arrow Send button (`↑`) with press depression & subtle elevation glow.
 pub fn orca_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let c = if pressed { rect.center() + Vec2::new(0.0, 0.7) } else { rect.center() };
         let (bg, arrow_col) = if enabled {
-            (if resp.hovered() { p.primary_hover } else { p.primary_bg }, p.primary_fg)
+            (
+                if pressed {
+                    p.accent
+                } else if resp.hovered() {
+                    p.primary_hover
+                } else {
+                    p.primary_bg
+                },
+                p.primary_fg,
+            )
         } else {
             (p.card_elevated, p.fg_subtle)
         };
-        let c = rect.center();
+        if enabled && !pressed {
+            pnt.circle_filled(c + Vec2::new(0.0, 1.5), 14.0, Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 70 } else { 26 }));
+        }
         pnt.circle_filled(c, 14.0, bg);
+        if !enabled {
+            pnt.circle_stroke(c, 13.5, Stroke::new(1.0_f32, p.border));
+        }
         let st = Stroke::new(1.8_f32, arrow_col);
         pnt.line_segment([egui::pos2(c.x, c.y + 4.8), egui::pos2(c.x, c.y - 4.8)], st);
         pnt.line_segment([egui::pos2(c.x - 4.2, c.y - 0.8), egui::pos2(c.x, c.y - 5.0)], st);
@@ -303,19 +324,35 @@ pub fn orca_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> eg
     resp
 }
 
-/// Orca right-aligned dark pill bubble for user messages.
+/// Apple iMessage / Arc-crafted right-aligned Seafoam-frosted user bubble with subtle directional corner (`se: 5`).
 pub fn orca_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-        let max_w = (ui.available_width() * 0.78).max(160.0);
+        let max_w = (ui.available_width() * 0.80).max(160.0);
+        let bubble_fill = if p.is_dark {
+            Color32::from_rgb(20, 44, 43)
+        } else {
+            p.accent_surface
+        };
+        let bubble_shadow = egui::Shadow {
+            offset: [0, 1],
+            blur: 6,
+            spread: 0,
+            color: if p.is_dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 48)
+            } else {
+                Color32::from_rgba_unmultiplied(13, 148, 136, 14)
+            },
+        };
         Frame::NONE
-            .fill(p.card_elevated)
-            .corner_radius(CornerRadius::same(14))
-            .stroke(Stroke::new(1.0_f32, p.border))
-            .inner_margin(Margin::symmetric(14, 9))
+            .fill(bubble_fill)
+            .corner_radius(CornerRadius { nw: 15, ne: 15, sw: 15, se: 5 })
+            .shadow(bubble_shadow)
+            .stroke(Stroke::new(1.0_f32, p.accent_border))
+            .inner_margin(Margin::symmetric(13, 8))
             .show(ui, |ui| {
                 ui.set_max_width(max_w);
                 ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).color(p.fg).size(13.2)).wrap());
+                    ui.add(egui::Label::new(RichText::new(text).color(p.fg).size(13.0)).wrap());
                 });
             });
     });

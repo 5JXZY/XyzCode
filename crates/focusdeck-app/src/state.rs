@@ -305,6 +305,24 @@ impl FocusDeckApp {
         if std::env::var("FOCUSDECK_SNAPSHOT_AGY_DEMO").ok().as_deref() == Some("1") {
             use focusdeck_core::types::{ArtifactRef, ChatMessage, PlanStep, ToolCallRecord, TurnMetrics};
             let _ = orch.store.soft_compact(COORDINATOR_SESSION_ID, 0);
+            let demo_user = ChatMessage {
+                id: "msg_agy_demo_user".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 98,
+                role: "user".into(),
+                content: "请完成 AGY 级输出对齐包并核验核心模块".into(),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: None,
+                reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
+                compacted: false,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let _ = orch.store.append_message(&demo_user);
             let demo_msg = ChatMessage {
                 id: "msg_agy_demo_1".into(),
                 session_id: COORDINATOR_SESSION_ID.into(),

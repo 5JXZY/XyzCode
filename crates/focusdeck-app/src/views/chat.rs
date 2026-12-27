@@ -105,10 +105,10 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         pane_w: f32,
         pane_h: f32,
     ) {
-        // 36px Airy Pane Tab Strip
+        // 36px Airy Pane Tab Strip (harmonized 14px outer radius matching Diff pane)
         Frame::NONE
             .fill(p.tab_strip)
-            .corner_radius(CornerRadius { nw: 18, ne: if self.split_diff_open { 0 } else { 18 }, sw: 0, se: 0 })
+            .corner_radius(CornerRadius { nw: 14, ne: if self.split_diff_open { 0 } else { 14 }, sw: 0, se: 0 })
             .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
@@ -661,8 +661,22 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         for m in &msgs {
                             if m.role == "user" {
                                 orca_user_bubble(ui, p, &m.content);
-                                ui.add_space(14.0);
+                                ui.add_space(12.0);
                             } else {
+                                // Subtle Assistant Turn Identity Eyebrow (`● XyzCode · Model`)
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_r.center(), 3.2, p.accent);
+                                    ui.label(RichText::new("XyzCode").color(p.fg).strong().size(11.6));
+                                    if let Some(ref ml) = m.model_label {
+                                        if !ml.trim().is_empty() {
+                                            ui.label(RichText::new(format!("· {}", ml)).color(p.fg_subtle).size(10.6));
+                                        }
+                                    }
+                                });
+                                ui.add_space(5.0);
+
                                 // AGY-Style Collapsible Thinking Process Drawer (`reasoning_summary`)
                                 if let Some(ref think_txt) = m.reasoning_summary {
                                     if !think_txt.trim().is_empty() {
@@ -833,7 +847,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     });
                                 }
 
-                                // AGY-Style Expandable Tool Call Detail Cards!
+                                // AGY-Style Expandable Tool Call Micro-Cards (sleek single-row frosted capsule, expands on click!)
                                 if !m.tool_calls.is_empty() {
                                     ui.add_space(6.0);
                                     for (t_idx, tc) in m.tool_calls.iter().enumerate() {
@@ -847,28 +861,50 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                             _ => p.warning,
                                         };
                                         Frame::NONE
-                                            .fill(if is_open { p.card_elevated } else { Color32::TRANSPARENT })
-                                            .corner_radius(CornerRadius::same(7))
-                                            .stroke(if is_open { Stroke::new(1.0_f32, p.border) } else { Stroke::NONE })
-                                            .inner_margin(Margin::symmetric(if is_open { 8 } else { 2 }, if is_open { 5 } else { 2 }))
+                                            .fill(if is_open { p.card_elevated } else { p.card })
+                                            .corner_radius(CornerRadius::same(8))
+                                            .stroke(Stroke::new(1.0_f32, if is_open { p.border_strong } else { p.border }))
+                                            .inner_margin(Margin::symmetric(9, 5))
                                             .show(ui, |ui| {
                                                 ui.vertical(|ui| {
                                                     ui.set_width(ui.available_width());
                                                     let hdr_resp = ui
                                                         .horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
                                                             let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                                                             ui.painter().circle_filled(dr.center(), 3.0, dot_col);
                                                             let arrow = if is_open { "▾" } else { "›" };
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(format!("{} {}", arrow, tc.name))
-                                                                        .monospace()
-                                                                        .color(p.fg)
-                                                                        .size(11.4),
+                                                            let lbl = ui
+                                                                .add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format!("{} {}", arrow, tc.name))
+                                                                            .monospace()
+                                                                            .color(p.fg)
+                                                                            .strong()
+                                                                            .size(11.2),
+                                                                    )
+                                                                    .sense(Sense::click()),
                                                                 )
-                                                                .sense(Sense::click()),
-                                                            )
-                                                            .on_hover_text("点击展开/收起工具入参与输出详情")
+                                                                .on_hover_text("点击展开/收起工具入参与输出详情");
+                                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                                if saved > 0 {
+                                                                    ui.label(
+                                                                        RichText::new(format!("ACI -{} chars", saved))
+                                                                            .monospace()
+                                                                            .color(p.success_fg)
+                                                                            .size(10.0),
+                                                                    );
+                                                                    ui.label(RichText::new("·").color(p.fg_subtle).size(10.0));
+                                                                }
+                                                                ui.label(
+                                                                    RichText::new(format!("{}ms · {}", tc.duration_ms, tc.status))
+                                                                        .monospace()
+                                                                        .color(p.fg_subtle)
+                                                                        .size(10.0),
+                                                                );
+                                                            });
+                                                            lbl
                                                         })
                                                         .inner;
                                                     if hdr_resp.clicked() {
@@ -878,25 +914,9 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                                             self.expanded_tool_calls.insert(tc_key.clone());
                                                         }
                                                     }
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                                        ui.label(
-                                                            RichText::new(format!("  {}ms · {}", tc.duration_ms, tc.status))
-                                                                .monospace()
-                                                                .color(p.fg_subtle)
-                                                                .size(10.2),
-                                                        );
-                                                        if saved > 0 {
-                                                            ui.label(RichText::new("·").color(p.fg_subtle).size(10.2));
-                                                            ui.label(
-                                                                RichText::new(format!("ACI -{} chars", saved))
-                                                                    .monospace()
-                                                                    .color(p.success_fg)
-                                                                    .size(10.2),
-                                                            );
-                                                        }
-                                                    });
                                                     if is_open {
+                                                        ui.add_space(5.0);
+                                                        hairline_divider(ui, p);
                                                         ui.add_space(4.0);
                                                         if !tc.args_summary.is_empty() {
                                                             ui.label(
@@ -917,6 +937,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                                     }
                                                 });
                                             });
+                                        ui.add_space(3.0);
                                     }
                                 }
                                 ui.add_space(6.0);

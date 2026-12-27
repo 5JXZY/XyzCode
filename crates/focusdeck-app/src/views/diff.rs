@@ -21,10 +21,10 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
         pane_w: f32,
         pane_h: f32,
     ) {
-        // 36px Tab Strip ("All Changes")
+        // 36px Tab Strip ("All Changes" — symmetric 14px outer radius matching Chat pane!)
         Frame::NONE
             .fill(p.tab_strip)
-            .corner_radius(CornerRadius { nw: 0, ne: 10, sw: 0, se: 0 })
+            .corner_radius(CornerRadius { nw: 0, ne: 14, sw: 0, se: 0 })
             .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {

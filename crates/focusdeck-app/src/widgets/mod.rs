@@ -196,9 +196,20 @@ pub fn hairline_divider(ui: &mut egui::Ui, p: &Palette) {
 }
 
 pub fn surface_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let sh = egui::Shadow {
+        offset: [0, 2],
+        blur: 10,
+        spread: 0,
+        color: if p.is_dark {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 44)
+        } else {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 8)
+        },
+    };
     Frame::NONE
         .fill(p.card)
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(CornerRadius::same(14))
+        .shadow(sh)
         .stroke(Stroke::new(1.0_f32, p.border))
         .inner_margin(Margin::symmetric(18, 15))
         .show(ui, |ui| {
@@ -233,24 +244,43 @@ pub fn btn_accent(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response
     let w = (28.0 + lg0.size().x).max(68.0);
     let h = 30.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let pressed = resp.is_pointer_button_down_on();
+        let draw_rect = if pressed { rect.translate(Vec2::new(0.0, 0.8)) } else { rect };
         let (bg, fg) = if p.is_dark {
-            (if resp.hovered() { Color32::from_rgb(45, 212, 191) } else { Color32::from_rgb(20, 184, 166) }, Color32::from_rgb(6, 20, 19))
+            let c = if pressed {
+                Color32::from_rgb(13, 148, 136)
+            } else if resp.hovered() {
+                Color32::from_rgb(45, 212, 191)
+            } else {
+                Color32::from_rgb(20, 184, 166)
+            };
+            (c, Color32::from_rgb(6, 20, 19))
         } else {
-            (if resp.hovered() { Color32::from_rgb(15, 118, 110) } else { Color32::from_rgb(13, 148, 136) }, Color32::WHITE)
+            let c = if pressed {
+                Color32::from_rgb(17, 94, 89)
+            } else if resp.hovered() {
+                Color32::from_rgb(15, 118, 110)
+            } else {
+                Color32::from_rgb(13, 148, 136)
+            };
+            (c, Color32::WHITE)
         };
-        // Subtle tactile elevation shadow
-        let sh = rect.translate(Vec2::new(0.0, 1.5));
-        pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(13, 148, 136, if p.is_dark { 55 } else { 36 }));
-        pnt.rect_filled(rect, CornerRadius::same(10), bg);
-        // Subtle 1px top specular sheen
+        if !pressed {
+            let sh = draw_rect.translate(Vec2::new(0.0, 1.5));
+            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(13, 148, 136, if p.is_dark { 55 } else { 34 }));
+        }
+        pnt.rect_filled(draw_rect, CornerRadius::same(9), bg);
         pnt.line_segment(
-            [egui::pos2(rect.left() + 8.0, rect.top() + 1.0), egui::pos2(rect.right() - 8.0, rect.top() + 1.0)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+            [egui::pos2(draw_rect.left() + 8.0, draw_rect.top() + 1.0), egui::pos2(draw_rect.right() - 8.0, draw_rect.top() + 1.0)],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if pressed { 18 } else { 44 })),
         );
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
-        pnt.galley(egui::pos2(rect.center().x - lg.size().x / 2.0, rect.center().y - lg.size().y / 2.0), lg, fg);
+        pnt.galley(egui::pos2(draw_rect.center().x - lg.size().x / 2.0, draw_rect.center().y - lg.size().y / 2.0), lg, fg);
     }
     resp
 }
@@ -314,37 +344,44 @@ pub fn btn_primary_kbd(
     let h = 30.0;
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let draw_rect = if pressed { rect.translate(Vec2::new(0.0, 0.8)) } else { rect };
         let (bg, fg, stroke) = if !enabled {
             (p.card_elevated, p.fg_subtle, Stroke::new(1.0_f32, p.border))
+        } else if pressed {
+            (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
         } else if resp.hovered() {
             (p.primary_hover, p.primary_fg, Stroke::new(1.0_f32, p.primary_hover))
         } else {
             (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
         };
-        if enabled {
-            let sh = rect.translate(Vec2::new(0.0, 1.5));
-            pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 60 } else { 28 }));
+        if enabled && !pressed {
+            let sh = draw_rect.translate(Vec2::new(0.0, 1.5));
+            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 60 } else { 26 }));
         }
-        pnt.rect_filled(rect, CornerRadius::same(10), bg);
-        pnt.rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
+        pnt.rect_filled(draw_rect, CornerRadius::same(9), bg);
+        pnt.rect_stroke(draw_rect, CornerRadius::same(9), stroke, egui::StrokeKind::Inside);
         if enabled {
             // Crisp 1px Apple-style top inner highlight sheen
             pnt.line_segment(
-                [egui::pos2(rect.left() + 8.0, rect.top() + 1.0), egui::pos2(rect.right() - 8.0, rect.top() + 1.0)],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
+                [egui::pos2(draw_rect.left() + 8.0, draw_rect.top() + 1.0), egui::pos2(draw_rect.right() - 8.0, draw_rect.top() + 1.0)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if pressed { 14 } else { 36 })),
             );
         }
 
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
         let total = lg.size().x + kbd_w;
-        let sx = rect.center().x - total / 2.0;
-        pnt.galley(egui::pos2(sx, rect.center().y - lg.size().y / 2.0), lg.clone(), fg);
+        let sx = draw_rect.center().x - total / 2.0;
+        pnt.galley(egui::pos2(sx, draw_rect.center().y - lg.size().y / 2.0), lg.clone(), fg);
         if let Some(kg) = kbd_g {
             let cap_rect = egui::Rect::from_min_size(
-                egui::pos2(sx + lg.size().x + 6.0, rect.center().y - 8.5),
+                egui::pos2(sx + lg.size().x + 6.0, draw_rect.center().y - 8.5),
                 Vec2::new(kg.size().x + 8.0, 17.0),
             );
             pnt.rect_filled(cap_rect, CornerRadius::same(4), fg.gamma_multiply(0.14));
@@ -364,16 +401,23 @@ pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respo
     let w = (24.0 + lg0.size().x).max(52.0);
     let h = 29.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
-        let sh = rect.translate(Vec2::new(0.0, 1.0));
-        pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 36 } else { 14 }));
-        let fill = if resp.hovered() { p.hover_bg } else { p.card };
-        let bdr = if resp.hovered() { p.border_strong } else { p.border };
-        pnt.rect_filled(rect, CornerRadius::same(10), fill);
-        pnt.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
+        let pressed = resp.is_pointer_button_down_on();
+        let draw_rect = if pressed { rect.translate(Vec2::new(0.0, 0.7)) } else { rect };
+        if !pressed {
+            let sh = draw_rect.translate(Vec2::new(0.0, 1.0));
+            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 36 } else { 12 }));
+        }
+        let fill = if pressed { p.card_elevated } else if resp.hovered() { p.hover_bg } else { p.card };
+        let bdr = if resp.hovered() || pressed { p.border_strong } else { p.border };
+        pnt.rect_filled(draw_rect, CornerRadius::same(9), fill);
+        pnt.rect_stroke(draw_rect, CornerRadius::same(9), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.fg);
-        pnt.galley(egui::pos2(rect.center().x - lg.size().x / 2.0, rect.center().y - lg.size().y / 2.0), lg, p.fg);
+        pnt.galley(egui::pos2(draw_rect.center().x - lg.size().x / 2.0, draw_rect.center().y - lg.size().y / 2.0), lg, p.fg);
     }
     resp
 }
@@ -384,7 +428,7 @@ pub fn btn_tone(ui: &mut egui::Ui, p: &Palette, label: &str, tone: Tone) -> egui
         egui::Button::new(RichText::new(label).color(fg).strong().size(12.0))
             .fill(bg)
             .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.24)))
-            .corner_radius(CornerRadius::same(10))
+            .corner_radius(CornerRadius::same(9))
             .min_size(Vec2::new(0.0, 29.0)),
     )
 }
@@ -395,10 +439,15 @@ pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response 
     let w = (16.0 + lg0.size().x).max(26.0);
     let h = 26.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
-        if resp.hovered() {
-            pnt.rect_filled(rect, CornerRadius::same(8), p.hover_bg);
+        if resp.is_pointer_button_down_on() {
+            pnt.rect_filled(rect, CornerRadius::same(7), p.card_elevated);
+        } else if resp.hovered() {
+            pnt.rect_filled(rect, CornerRadius::same(7), p.hover_bg);
         }
         let col = if resp.hovered() { p.fg } else { p.fg_muted };
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), col);
@@ -421,11 +470,11 @@ pub fn studio_text_input(
     let stroke = if has_focus {
         Stroke::new(1.5_f32, p.accent)
     } else {
-        Stroke::new(1.0_f32, p.border_strong)
+        Stroke::new(1.0_f32, p.border)
     };
-    Frame::NONE
+    let out = Frame::NONE
         .fill(p.input_bg)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(9))
         .stroke(stroke)
         .inner_margin(Margin::symmetric(11, 6))
         .show(ui, |ui| {
@@ -437,8 +486,23 @@ pub fn studio_text_input(
                     .hint_text(RichText::new(hint).color(p.fg_subtle))
                     .desired_width(width),
             )
-        })
-        .inner
+        });
+    if has_focus {
+        ui.painter().rect_stroke(
+            out.response.rect.expand(1.5),
+            CornerRadius::same(10),
+            Stroke::new(2.5_f32, p.accent.gamma_multiply(0.18)),
+            egui::StrokeKind::Outside,
+        );
+    } else if out.response.hovered() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            CornerRadius::same(9),
+            Stroke::new(1.0_f32, p.border_strong),
+            egui::StrokeKind::Inside,
+        );
+    }
+    out.inner
 }
 
 pub fn studio_multiline_input(
@@ -453,11 +517,11 @@ pub fn studio_multiline_input(
     let stroke = if has_focus {
         Stroke::new(1.5_f32, p.accent)
     } else {
-        Stroke::new(1.0_f32, p.border_strong)
+        Stroke::new(1.0_f32, p.border)
     };
-    Frame::NONE
+    let out = Frame::NONE
         .fill(p.input_bg)
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(11))
         .stroke(stroke)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -469,8 +533,23 @@ pub fn studio_multiline_input(
                     .hint_text(RichText::new(hint).color(p.fg_subtle))
                     .desired_width(f32::INFINITY),
             )
-        })
-        .inner
+        });
+    if has_focus {
+        ui.painter().rect_stroke(
+            out.response.rect.expand(1.5),
+            CornerRadius::same(12),
+            Stroke::new(2.5_f32, p.accent.gamma_multiply(0.18)),
+            egui::StrokeKind::Outside,
+        );
+    } else if out.response.hovered() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            CornerRadius::same(11),
+            Stroke::new(1.0_f32, p.border_strong),
+            egui::StrokeKind::Inside,
+        );
+    }
+    out.inner
 }
 
 pub fn studio_toggle_row(
