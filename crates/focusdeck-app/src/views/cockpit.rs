@@ -144,6 +144,12 @@ impl FocusDeckApp {
                         self.d_files = self.oracle_draft_files.clone();
                         self.show_dispatch_modal = true;
                     }
+                    if !self.oracle_draft_prompt.trim().is_empty()
+                        && btn_ghost(ui, p, "×").on_hover_text("清空草案预言").clicked()
+                    {
+                        self.oracle_draft_prompt.clear();
+                        self.oracle_draft_files.clear();
+                    }
                 });
                 if self.oracle_draft_prompt.trim().is_empty() {
                     ui.add_space(4.0);

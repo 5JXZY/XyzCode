@@ -382,7 +382,7 @@ fn stdio_jsonrpc(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "XyzCode", "version": "2.0.0" }
+            "clientInfo": { "name": "XyzCode", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     let init_notif = json!({

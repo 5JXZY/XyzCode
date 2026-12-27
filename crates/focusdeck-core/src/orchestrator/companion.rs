@@ -83,6 +83,8 @@ impl FocusOrchestrator {
     pub fn hatch_companion_egg(&self, force_incubator: bool) -> Result<PetSpecies, String> {
         let mut st = self.companion_state();
         let sp = st.hatch_into_pet(force_incubator)?;
+        st.boost_mood(12);
+        let _ = evaluate_pet_achievements(&mut st);
         self.save_companion_state(&st).map_err(|e| e.to_string())?;
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.trigger_action(
@@ -190,6 +192,7 @@ impl FocusOrchestrator {
         };
         let mut st = self.companion_state();
         st.ascend_new_family(next_family, next_archetype, next_nickname)?;
+        let _ = evaluate_pet_achievements(&mut st);
         self.save_companion_state(&st).map_err(|e| e.to_string())?;
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.trigger_action(
@@ -316,6 +319,8 @@ impl FocusOrchestrator {
             Some(&format!("完成 {} 分钟宠物陪读专注钟", minutes)),
         );
         let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+        st.boost_mood(10);
+        let _ = evaluate_pet_achievements(&mut st);
         let _ = self.save_companion_state(&st);
         let msg = format!(
             "{} 分钟专注陪读完成！获 +{} XP、+{} 星尘与 1 个工坊礼盒，起身喝口水歇 2 分钟吧",

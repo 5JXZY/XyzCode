@@ -728,12 +728,25 @@ impl FocusDeckApp {
                     cols[1].horizontal_wrapped(|ui| {
                         for ach in ALL_PET_ACHIEVEMENTS {
                             let got = st.achievements.iter().any(|a| a == ach.id);
-                            pill_badge(
-                                ui,
-                                p,
-                                if got { ach.title } else { ach.title },
-                                if got { Tone::Success } else { Tone::Neutral },
-                            );
+                            let lbl = if got {
+                                format!("✓ {}", ach.title)
+                            } else {
+                                format!("○ {}", ach.title)
+                            };
+                            let resp = ui.scope(|ui| {
+                                pill_badge(
+                                    ui,
+                                    p,
+                                    &lbl,
+                                    if got { Tone::Success } else { Tone::Neutral },
+                                );
+                            }).response;
+                            resp.on_hover_text(format!(
+                                "{} · 奖励 +{} 星尘{}",
+                                ach.condition_text,
+                                ach.reward_stardust,
+                                if got { " (已解锁)" } else { "" }
+                            ));
                         }
                     });
                     cols[1].add_space(6.0);

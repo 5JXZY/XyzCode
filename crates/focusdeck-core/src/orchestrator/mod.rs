@@ -442,7 +442,7 @@ impl FocusOrchestrator {
             let _ = std::fs::create_dir_all(parent);
         }
         let settings = PortableSettings {
-            version: "1.1.0".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
             interaction_mode: self.mode(),
             profession_id: self.profession_id(),
             reasoning_effort: self.reasoning_effort(),

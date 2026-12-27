@@ -257,6 +257,13 @@ impl FocusDeckApp {
                                 Err(e) => self.set_toast(format!("保存失败: {}", e)),
                             }
                         }
+                        if self.bank_editing_id.is_some() && btn_ghost(ui, p, "取消编辑").clicked() {
+                            self.bank_editing_id = None;
+                            self.bank_shortcut.clear();
+                            self.bank_title.clear();
+                            self.bank_content.clear();
+                            self.bank_distill_preview = None;
+                        }
                     });
                 });
             });

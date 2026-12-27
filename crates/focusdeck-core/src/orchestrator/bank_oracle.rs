@@ -12,7 +12,7 @@ use crate::oracle::{
     MoveStatus, NextMoveDecision, OracleCalibration, OracleScenario, SpeculativeMove,
     TaskPrediction,
 };
-use crate::pet_ecosystem::{mark_daily_delight, DailyTaskKind, PetSkill};
+use crate::pet_ecosystem::{evaluate_pet_achievements, mark_daily_delight, DailyTaskKind, PetSkill};
 use crate::pet_retention::evaluate_secret_recipes;
 use anyhow::Result;
 use chrono::{Timelike, Utc};
@@ -130,6 +130,7 @@ impl FocusOrchestrator {
             st.bank_uses_count = st.bank_uses_count.saturating_add(1);
             let _ = mark_daily_delight(&mut st, DailyTaskKind::Bank);
             let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+            let _ = evaluate_pet_achievements(&mut st);
             let _ = self.save_companion_state(&st);
         }
         self.record_companion_merit(CompanionAction::Exploring, 3, GeneAxis::Explore, None);
@@ -368,6 +369,11 @@ impl FocusOrchestrator {
                     m.updated_at = Utc::now().to_rfc3339();
                     let cloned = m.clone();
                     let _ = self.store.save_speculative_move(&cloned);
+                    let mut cal = self.oracle_calibration();
+                    cal.total_tau_saved_by_prequeue = cal.total_tau_saved_by_prequeue.saturating_add(2_400);
+                    if let Ok(raw) = serde_json::to_string(&cal) {
+                        let _ = self.store.set_meta("oracle_calibration", &raw);
+                    }
                     let mut st = self.companion_state();
                     if st.adopted {
                         st.oracle_combos_count = st.oracle_combos_count.saturating_add(1);
@@ -375,6 +381,7 @@ impl FocusOrchestrator {
                             st.stardust = st.stardust.saturating_add(10);
                         }
                         let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+                        let _ = evaluate_pet_achievements(&mut st);
                         let _ = self.save_companion_state(&st);
                     }
                     self.record_companion_merit(
