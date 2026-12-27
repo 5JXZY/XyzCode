@@ -3,13 +3,11 @@
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    accent_card, btn_primary, btn_primary_kbd, btn_secondary, btn_tone, page_header, pill_badge,
+    accent_card, btn_primary, btn_primary_kbd, btn_secondary, page_header,
     studio_multiline_input, studio_text_input, surface_card, Tone,
 };
-use eframe::egui::{self, Align, RichText};
-use focusdeck_core::notify::{all_channel_specs, send_channel_message, send_desktop_popup};
+use eframe::egui::{self, RichText};
 use focusdeck_core::professions::{all_professions, get_profession};
-use std::sync::Arc;
 
 impl FocusDeckApp {    pub(super) fn render_workflows_view(&mut self, ui: &mut egui::Ui, p: &Palette) {
         page_header(
@@ -80,84 +78,4 @@ impl FocusDeckApp {    pub(super) fn render_workflows_view(&mut self, ui: &mut e
             });
         });
     }
-
-    pub(super) fn render_notify_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
-        page_header(
-            ui,
-            p,
-            "消息提醒",
-            "配置桌面弹窗与飞书、企微、钉钉、QQ、邮件等推送渠道",
-            |ui| {
-                if btn_primary(ui, p, "测试原生系统弹窗").clicked() {
-                    let _ = send_desktop_popup("XyzCode", "原生桌面通知链路正常，待拍板交付卡将第一时间送达！");
-                    self.set_toast("已发送原生系统桌面弹窗测试");
-                }
-            },
-        );
-        let specs = all_channel_specs();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            surface_card(ui, p, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (i, sp) in specs.iter().enumerate() {
-                        let label = if sp.supports_two_way { format!("{} · 双向", sp.label) } else { sp.label.to_string() };
-                        let resp = if self.ch_spec_idx == i { btn_primary(ui, p, &label) } else { btn_secondary(ui, p, &label) };
-                        if resp.clicked() {
-                            self.ch_spec_idx = i;
-                            self.ch_name = sp.label.into();
-                            self.ch_fields.clear();
-                            self.ch_two_way = sp.supports_two_way;
-                        }
-                    }
-                });
-                let sp = &specs[self.ch_spec_idx];
-                ui.add_space(10.0);
-                ui.label(RichText::new(sp.hint).color(p.fg_muted).size(12.0));
-                ui.add_space(8.0);
-                for (fk, fl, secret) in sp.fields {
-                    let val = self.ch_fields.entry((*fk).to_string()).or_default();
-                    ui.label(RichText::new(*fl).color(p.fg_muted).size(11.6));
-                    studio_text_input(ui, p, val, *fl, *secret, 440.0);
-                    ui.add_space(4.0);
-                }
-                ui.add_space(6.0);
-                if btn_primary(ui, p, "保存并启用渠道").clicked() {
-                    let _ = self.orch.save_notify_channel(self.ch_name.clone(), sp.channel_type.into(), self.ch_two_way, self.ch_fields.clone());
-                    self.set_toast(format!("已保存提醒渠道「{}」", self.ch_name));
-                }
-            });
-            let chs = self.orch.store.list_notify_channels();
-            if !chs.is_empty() {
-                ui.add_space(10.0);
-                surface_card(ui, p, |ui| {
-                    for ch in chs {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&ch.name).color(p.fg).strong());
-                            pill_badge(ui, p, &ch.channel_type, Tone::Neutral);
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if btn_tone(ui, p, "删除", Tone::Danger).clicked() {
-                                    let _ = self.orch.store.delete_notify_channel(&ch.id);
-                                }
-                                if btn_secondary(ui, p, "测试推送").clicked() {
-                                    let ch_c = ch.clone();
-                                    let toast = Arc::clone(&self.toast);
-                                    let c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        let r = send_channel_message(&ch_c, "XyzCode 联调测试", "100% 纯 Rust 通知链路正常！").await;
-                                        if let Ok(mut t) = toast.lock() {
-                                            *t = Some(match r {
-                                                Ok(m) => format!("推送成功: {}", m),
-                                                Err(e) => format!("推送失败: {}", e),
-                                            });
-                                        }
-                                        c.request_repaint();
-                                    });
-                                }
-                            });
-                        });
-                    }
-                });
-            }
-        });
-    }
-
 }

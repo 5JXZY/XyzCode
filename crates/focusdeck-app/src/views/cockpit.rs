@@ -4,12 +4,14 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_secondary, btn_tone, empty_state, hairline_divider, kpi_tile,
-    orca_worker_update_card, page_header, pill_badge, rich_markdown_block, studio_text_input,
-    surface_card, tinted_card, truncate_chars, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, btn_tone, empty_state, hairline_divider,
+    kpi_tile, orca_worker_update_card, page_header, pill_badge, rich_markdown_block,
+    studio_text_input, surface_card, tinted_card, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Rect, RichText, Sense, Vec2};
-use focusdeck_core::oracle::{format_eta_range, MoveCondition, MoveStatus, OracleRiskLevel};
+use focusdeck_core::oracle::{
+    format_eta_range, speculative_combo_presets, MoveCondition, MoveStatus, OracleRiskLevel,
+};
 use focusdeck_core::types::{ContinueMode, Task, TaskStatus};
 
 impl FocusDeckApp {
@@ -97,7 +99,81 @@ impl FocusDeckApp {
                         .color(p.fg_subtle)
                         .size(11.4),
                     );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if cal.samples > 0 && btn_ghost(ui, p, "重置校准").clicked() {
+                            let _ = self.orch.reset_oracle_calibration();
+                            self.set_toast("已重置预言机 EWMA 校准基线");
+                        }
+                    });
                 });
+
+                // Pre-Flight Draft Oracle (0 LLM Tokens): forecast ETA/Token/Risk BEFORE dispatching!
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    studio_text_input(
+                        ui,
+                        p,
+                        &mut self.oracle_draft_prompt,
+                        "派单前 0-Token 草案预言：输入打算执行的任务，立刻预估 ETA、Token 成本与返工风险...",
+                        false,
+                        (ui.available_width() - 252.0).max(180.0),
+                    );
+                    studio_text_input(ui, p, &mut self.oracle_draft_files, "涉及文件(逗号分隔)", false, 130.0);
+                    if btn_accent(ui, p, "带入派单").clicked() && !self.oracle_draft_prompt.trim().is_empty() {
+                        self.d_prompt = self.oracle_draft_prompt.clone();
+                        self.d_files = self.oracle_draft_files.clone();
+                        self.show_dispatch_modal = true;
+                    }
+                });
+                if !self.oracle_draft_prompt.trim().is_empty() {
+                    let f_list: Vec<String> = self
+                        .oracle_draft_files
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let c_list: Vec<String> = self
+                        .oracle_draft_checks
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let draft_pred = self.orch.predict_draft_oracle(
+                        &self.oracle_draft_prompt,
+                        &f_list,
+                        &c_list,
+                        self.orch.default_compute_spec().profile,
+                    );
+                    let r_tone = match draft_pred.risk_level {
+                        OracleRiskLevel::Low => Tone::Success,
+                        OracleRiskLevel::Medium => Tone::Warning,
+                        OracleRiskLevel::High => Tone::Danger,
+                    };
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("预估 ETA {}", format_eta_range(draft_pred.eta_p50_secs, draft_pred.eta_p90_secs)),
+                            Tone::Brand,
+                        );
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("一次通过率 {}% · {}", draft_pred.predicted_pass_pct, draft_pred.risk_level.label()),
+                            r_tone,
+                        );
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("~{:.1}k τ", draft_pred.expected_tau as f64 / 1000.0),
+                            Tone::Neutral,
+                        );
+                        if let Some(first_reason) = draft_pred.risk_reasons.first() {
+                            ui.label(RichText::new(first_reason).color(p.fg_muted).size(11.0));
+                        }
+                    });
+                }
 
                 // Active / Recent Worker Oracle Predictions
                 let active_or_recent: Vec<&Task> = tasks.iter().take(4).collect();
@@ -192,7 +268,7 @@ impl FocusDeckApp {
                         &mut self.oracle_move_prompt,
                         "不等本轮结束，提前输入第 N+1 / N+2 轮指令（本轮绿灯自动连招或失败切 B 方案）...",
                         false,
-                        (ui.available_width() - 108.0).max(200.0),
+                        (ui.available_width() - 128.0).max(180.0),
                     );
                     let ready = !self.oracle_move_prompt.trim().is_empty();
                     if btn_primary(ui, p, "+ 提前出招").clicked() && ready {
@@ -203,6 +279,30 @@ impl FocusDeckApp {
                         }
                     }
                 });
+                // One-Click Multi-Step Speculative Combo Presets (Step +1 -> Step +2)
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("一键多步连招模板:").color(p.fg_subtle).size(10.6));
+                    for preset in speculative_combo_presets() {
+                        if btn_secondary(ui, p, preset.title)
+                            .on_hover_text(preset.subtitle)
+                            .clicked()
+                        {
+                            let mut added = 0;
+                            for (cond, ptxt) in preset.steps {
+                                if self
+                                    .orch
+                                    .enqueue_speculative_move(&self.oracle_target_id, *cond, ptxt)
+                                    .is_ok()
+                                {
+                                    added += 1;
+                                }
+                            }
+                            self.set_toast(format!("已一键排入 {} 步连招「{}」", added, preset.title));
+                        }
+                    }
+                });
+
                 // Quick-fill from top Context Bank shortcuts
                 let top_bank = self.orch.search_bank_entries("", 4);
                 if !top_bank.is_empty() {
@@ -288,7 +388,7 @@ impl FocusDeckApp {
                                 .size(12.0),
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if btn_secondary(ui, p, "+ 派发并发任务").clicked() {
+                            if btn_secondary(ui, p, "+ 派发任务").clicked() {
                                 self.show_dispatch_modal = true;
                             }
                         });

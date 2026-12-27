@@ -175,11 +175,15 @@ pub(crate) struct FocusDeckApp {
     pub(crate) bank_search: String,
     pub(crate) bank_filter_cat: Option<BankCategory>,
     pub(crate) bank_distill_preview: Option<String>,
+    pub(crate) bank_var_values: HashMap<String, String>,
 
     // Task Oracle & Speculative Next-Move Queue input state
     pub(crate) oracle_target_id: String,
     pub(crate) oracle_move_cond: MoveCondition,
     pub(crate) oracle_move_prompt: String,
+    pub(crate) oracle_draft_prompt: String,
+    pub(crate) oracle_draft_files: String,
+    pub(crate) oracle_draft_checks: String,
 
     // Workflow form
     pub(crate) wf_title: String,
@@ -187,15 +191,17 @@ pub(crate) struct FocusDeckApp {
     pub(crate) wf_criteria: String,
     pub(crate) wf_checks: String,
 
-    // Notify channel form
+    // Notify channel & inbox state
     pub(crate) ch_spec_idx: usize,
     pub(crate) ch_name: String,
     pub(crate) ch_fields: HashMap<String, String>,
     pub(crate) ch_two_way: bool,
+    pub(crate) notify_only_unread: bool,
 
     // Optional native GPU snapshot hook (env FOCUSDECK_SNAPSHOT_OUT)
     pub(crate) snapshot_out: Option<String>,
     pub(crate) snapshot_frame: u32,
+    pub(crate) snapshot_force_floating_overlay: bool,
 }
 
 impl FocusDeckApp {
@@ -247,6 +253,8 @@ impl FocusDeckApp {
             orch.desktop_control_active.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
+        let snapshot_force_floating_overlay =
+            std::env::var("FOCUSDECK_SNAPSHOT_FLOAT").ok().as_deref() == Some("1");
 
         let cwd = orch.workspace_dir();
         let diff_cache = get_workspace_diff(&cwd);
@@ -390,9 +398,13 @@ impl FocusDeckApp {
             bank_search: String::new(),
             bank_filter_cat: None,
             bank_distill_preview: None,
+            bank_var_values: HashMap::new(),
             oracle_target_id: "coordinator".into(),
             oracle_move_cond: MoveCondition::OnSuccess,
             oracle_move_prompt: String::new(),
+            oracle_draft_prompt: String::new(),
+            oracle_draft_files: String::new(),
+            oracle_draft_checks: String::new(),
             wf_title: String::new(),
             wf_prompt: String::new(),
             wf_criteria: String::new(),
@@ -401,8 +413,10 @@ impl FocusDeckApp {
             ch_name: specs[0].label.into(),
             ch_fields: HashMap::new(),
             ch_two_way: specs[0].supports_two_way,
+            notify_only_unread: false,
             snapshot_out,
             snapshot_frame: 0,
+            snapshot_force_floating_overlay,
         }
     }
 

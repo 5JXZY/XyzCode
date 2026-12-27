@@ -394,3 +394,154 @@ pub fn format_eta_range(p50: u64, p90: u64) -> String {
         format!("{}–{}", fmt(p50), fmt(p90))
     }
 }
+
+/// Pre-Flight Draft Oracle (0 LLM Tokens): predicts ETA P50/P90, expected Token cost,
+/// First-Pass probability, and concrete risk attribution BEFORE dispatching a task!
+pub fn predict_draft_prompt(
+    prompt: &str,
+    expected_files: &[String],
+    check_commands: &[String],
+    profile: ComputeProfile,
+    dead_ends: &[DeadEndEntry],
+    cal: &OracleCalibration,
+) -> TaskPrediction {
+    let prompt_chars = prompt.chars().count();
+    let lower = prompt.to_lowercase();
+    let inferred_files = expected_files.len().max(if prompt_chars > 320 {
+        4
+    } else if prompt_chars > 140 {
+        2
+    } else {
+        1
+    });
+
+    let profile_overhead = match profile {
+        ComputeProfile::FsDirect => 4.0,
+        ComputeProfile::LocalShell => 10.0,
+        ComputeProfile::IsolatedWorktree => 16.0,
+        ComputeProfile::RemoteSshGpu => 34.0,
+    };
+    let complexity_mult = if lower.contains("重构")
+        || lower.contains("refactor")
+        || lower.contains("迁移")
+        || lower.contains("migrate")
+        || lower.contains("并发")
+    {
+        1.32
+    } else if lower.contains("修复") || lower.contains("fix") || lower.contains("bug") {
+        1.08
+    } else {
+        1.0
+    };
+
+    let raw_p50 = ((cal.ewma_base_secs
+        + (inferred_files as f64) * cal.ewma_secs_per_file
+        + (check_commands.len() as f64) * 14.0
+        + profile_overhead)
+        * complexity_mult)
+        .clamp(8.0, 900.0);
+    let eta_p50_secs = raw_p50.round() as u64;
+    let eta_p90_secs = ((raw_p50 * 1.48) + cal.mae_secs.min(60.0)).round() as u64;
+
+    let mut pass_prob = cal.ewma_pass_rate;
+    let mut risk_reasons = Vec::new();
+    if inferred_files >= 4 {
+        pass_prob -= 0.12;
+        risk_reasons.push(format!("预计改动 {}+ 文件，建议开启 L2 Worktree 隔离或拆分为 2 个并行子任务", inferred_files));
+    }
+    if check_commands.is_empty() {
+        pass_prob -= 0.06;
+        risk_reasons.push("未指定自动校验命令（如 cargo test），建议补 1 条确定性验真命令提升一次通过率".into());
+    }
+    if complexity_mult > 1.2 {
+        pass_prob -= 0.08;
+        risk_reasons.push("涉及架构重构/迁移关键词，建议预先在预言机挂入「失败兜底」B 方案".into());
+    }
+    for de in dead_ends.iter().take(10) {
+        let key = de.problem.to_lowercase();
+        if key.chars().count() >= 4 && lower.contains(&key) {
+            pass_prob -= 0.10;
+            risk_reasons.push(format!("命中历史避坑墓碑：「{}」（避开：{}）", de.problem, de.attempted_approach));
+            break;
+        }
+    }
+    if risk_reasons.is_empty() {
+        risk_reasons.push("契约范围清晰且未命中历史坑点，适合直接派发或绿灯自动连招".into());
+    }
+
+    let predicted_pass_pct = (pass_prob.clamp(0.18, 0.96) * 100.0).round() as u32;
+    let risk_level = if predicted_pass_pct >= 74 {
+        OracleRiskLevel::Low
+    } else if predicted_pass_pct >= 54 {
+        OracleRiskLevel::Medium
+    } else {
+        OracleRiskLevel::High
+    };
+    let expected_tau = (inferred_files as u64) * 6_500 + (check_commands.len() as u64) * 2_800 + 8_000;
+    let expected_outcome = format!(
+        "草案预估改动 {} 文件 · ~{:.1}k τ · {}",
+        inferred_files,
+        expected_tau as f64 / 1000.0,
+        if risk_level == OracleRiskLevel::Low {
+            "推荐直接启动并预排下一轮"
+        } else if risk_level == OracleRiskLevel::Medium {
+            "建议配 1 条失败兜底招式"
+        } else {
+            "建议先拆分再并发派发"
+        }
+    );
+
+    TaskPrediction {
+        task_id: "draft_preview".into(),
+        eta_p50_secs,
+        eta_p90_secs,
+        elapsed_secs: 0,
+        remaining_p50_secs: eta_p50_secs,
+        remaining_p90_secs: eta_p90_secs,
+        progress_pct: 0,
+        predicted_pass_pct,
+        expected_tau,
+        expected_files: inferred_files,
+        risk_level,
+        risk_reasons,
+        expected_outcome,
+        overtime_alert: false,
+    }
+}
+
+/// Curated multi-step speculative combo templates (1-click Step +1 / +2 pre-queue!).
+#[derive(Debug, Clone, Copy)]
+pub struct SpeculativeComboPreset {
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub steps: &'static [(MoveCondition, &'static str)],
+}
+
+pub fn speculative_combo_presets() -> &'static [SpeculativeComboPreset] {
+    &[
+        SpeculativeComboPreset {
+            title: "绿灯自测 + 交付简报",
+            subtitle: "完工自动跑测试，全绿后整理变更摘要",
+            steps: &[
+                (MoveCondition::OnSuccess, "运行核心单测与构建校验，确保零警告、零回归。"),
+                (MoveCondition::OnSuccess, "按 450 字金字塔格式输出本次修改文件清单、验证结果与风险点。"),
+            ],
+        },
+        SpeculativeComboPreset {
+            title: "安全推进 + 失败只读排查",
+            subtitle: "成功继续收尾，失败自动切换只读定位根因",
+            steps: &[
+                (MoveCondition::OnSuccess, "复核 git diff 边界与边界条件，补充 1 个关键回归测试。"),
+                (MoveCondition::OnFailFallback, "暂停修改，仅用只读工具定位报错根因并给出最小修复方案。"),
+            ],
+        },
+        SpeculativeComboPreset {
+            title: "实现联调 + 同步文档草稿",
+            subtitle: "代码通过后暂存 README / 变更日志草稿待确认",
+            steps: &[
+                (MoveCondition::OnSuccess, "执行端到端冒烟验证，确认接口与交互链路全部正常。"),
+                (MoveCondition::DraftHold, "起草本次功能升级的简明使用说明与变更记录（先预览待确认）。"),
+            ],
+        },
+    ]
+}

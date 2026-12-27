@@ -4,12 +4,126 @@ use crate::types::NotifyChannelConfig;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyEventKind {
+    L2Decision,
+    TaskDone,
+    HighStakes,
+    BudgetOrOvertime,
+    SystemTest,
+}
+
+impl NotifyEventKind {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::L2Decision => "待拍板 (L2)",
+            Self::TaskDone => "任务完工",
+            Self::HighStakes => "高危拦截",
+            Self::BudgetOrOvertime => "预算/超时预警",
+            Self::SystemTest => "系统自测",
+        }
+    }
+
+    pub fn is_urgent(self) -> bool {
+        matches!(self, Self::HighStakes | Self::BudgetOrOvertime)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifyPolicy {
+    pub desktop_popup_enabled: bool,
+    pub in_app_feed_enabled: bool,
+    pub on_l2_decision: bool,
+    pub on_task_done: bool,
+    pub on_high_stakes: bool,
+    pub on_budget_or_overtime: bool,
+    pub quiet_hours_enabled: bool,
+    pub quiet_start_hour: u8,
+    pub quiet_end_hour: u8,
+    pub urgent_bypass_quiet: bool,
+}
+
+impl Default for NotifyPolicy {
+    fn default() -> Self {
+        Self {
+            desktop_popup_enabled: true,
+            in_app_feed_enabled: true,
+            on_l2_decision: true,
+            on_task_done: true,
+            on_high_stakes: true,
+            on_budget_or_overtime: true,
+            quiet_hours_enabled: false,
+            quiet_start_hour: 23,
+            quiet_end_hour: 8,
+            urgent_bypass_quiet: true,
+        }
+    }
+}
+
+impl NotifyPolicy {
+    pub fn is_event_subscribed(&self, kind: NotifyEventKind) -> bool {
+        match kind {
+            NotifyEventKind::L2Decision => self.on_l2_decision,
+            NotifyEventKind::TaskDone => self.on_task_done,
+            NotifyEventKind::HighStakes => self.on_high_stakes,
+            NotifyEventKind::BudgetOrOvertime => self.on_budget_or_overtime,
+            NotifyEventKind::SystemTest => true,
+        }
+    }
+
+    pub fn is_in_quiet_hours(&self, local_hour: u8) -> bool {
+        if !self.quiet_hours_enabled {
+            return false;
+        }
+        let h = local_hour % 24;
+        let s = self.quiet_start_hour % 24;
+        let e = self.quiet_end_hour % 24;
+        if s == e {
+            return false;
+        }
+        if s < e {
+            h >= s && h < e
+        } else {
+            // Overnight span e.g. 23:00 -> 08:00
+            h >= s || h < e
+        }
+    }
+
+    /// Returns `(should_push_external_or_popup, reason_label)`.
+    pub fn should_interrupt(&self, kind: NotifyEventKind, local_hour: u8) -> (bool, &'static str) {
+        if !self.is_event_subscribed(kind) {
+            return (false, "该事件类型未订阅");
+        }
+        if self.is_in_quiet_hours(local_hour) {
+            if kind.is_urgent() && self.urgent_bypass_quiet {
+                return (true, "高危事件穿透免打扰时段");
+            }
+            return (false, "当前处于免打扰时段，已静默收入站内箱");
+        }
+        (true, "正常推送")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationRecord {
+    pub id: String,
+    pub kind: NotifyEventKind,
+    pub title: String,
+    pub body: String,
+    pub created_at: String,
+    pub read: bool,
+    pub suppressed_by_quiet: bool,
+    pub delivery_results: Vec<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct ChannelSpec {

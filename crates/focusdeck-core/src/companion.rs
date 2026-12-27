@@ -169,6 +169,44 @@ impl EvolutionStage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum FloatingPetMode {
+    /// 桌面右下角悬浮电子宠物（置顶无边框透明小窗，切到任何软件都在桌面右下角陪伴）
+    #[default]
+    DesktopCorner,
+    /// 仅在 XyzCode 窗口右下角悬浮
+    WindowCorner,
+    /// 关闭悬浮电子宠物
+    Off,
+}
+
+impl FloatingPetMode {
+    pub fn all() -> [FloatingPetMode; 3] {
+        [
+            FloatingPetMode::DesktopCorner,
+            FloatingPetMode::WindowCorner,
+            FloatingPetMode::Off,
+        ]
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            FloatingPetMode::DesktopCorner => "桌面右下角悬浮",
+            FloatingPetMode::WindowCorner => "窗内右下角",
+            FloatingPetMode::Off => "关闭悬浮",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            FloatingPetMode::DesktopCorner => "桌面悬浮",
+            FloatingPetMode::WindowCorner => "窗内悬浮",
+            FloatingPetMode::Off => "已关闭",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum PetMotionTier {
     /// 安静：低频慢呼吸，零大幅跳跃（极简防打扰）
     Quiet,
@@ -393,6 +431,8 @@ pub struct CompanionState {
     pub ball_best_bounces: u32,
     #[serde(default)]
     pub motion_tier: PetMotionTier,
+    #[serde(default)]
+    pub floating_mode: FloatingPetMode,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -465,6 +505,7 @@ impl Default for CompanionState {
             milestones_claimed: vec![],
             ball_best_bounces: 0,
             motion_tier: PetMotionTier::Normal,
+            floating_mode: FloatingPetMode::DesktopCorner,
             created_at: now.clone(),
             updated_at: now,
         }

@@ -1983,4 +1983,78 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
 
         let _ = fs::remove_dir_all(&state);
     }
+
+    #[test]
+    fn test_bank_templates_draft_oracle_notify_quiet_hours_and_floating_pet_mode() {
+        use crate::companion::FloatingPetMode;
+        use crate::context_bank::{extract_template_vars, render_template_vars, BankCategory};
+        use crate::notify::{NotifyEventKind, NotifyPolicy};
+        use crate::oracle::speculative_combo_presets;
+        use std::collections::HashMap;
+
+        let state = make_temp_dir("xyz_v3_polish_test");
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+
+        // 1. Context Bank {{var}} template slots + BankStats + recent session distill
+        let tpl = "请审计 {{模块}} 在 {{场景}} 下的边界条件并补单测。";
+        let vars = extract_template_vars(tpl);
+        assert_eq!(vars, vec!["模块".to_string(), "场景".to_string()]);
+        let mut vals = HashMap::new();
+        vals.insert("模块".into(), "secrets_vault.rs".into());
+        vals.insert("场景".into(), "高并发解锁".into());
+        let rendered = render_template_vars(tpl, &vals);
+        assert!(rendered.contains("secrets_vault.rs"));
+        assert!(rendered.contains("高并发解锁"));
+        let _ = orch
+            .save_bank_entry(None, "audit-tpl", "边界审计模板", BankCategory::Snippet, tpl, false, vec![], true, 0)
+            .unwrap();
+        let bstats = orch.bank_stats();
+        assert!(bstats.total_entries >= 7);
+        assert!(bstats.estimated_tokens_saved > 0);
+
+        // 2. Pre-Flight Draft Oracle + Multi-step Combo Presets
+        let draft_pred = orch.predict_draft_oracle(
+            "重构核心并发调度器并迁移持久化层",
+            &["a.rs".into(), "b.rs".into(), "c.rs".into(), "d.rs".into()],
+            &[],
+            ComputeProfile::IsolatedWorktree,
+        );
+        assert!(draft_pred.eta_p90_secs >= draft_pred.eta_p50_secs);
+        assert!(!draft_pred.risk_reasons.is_empty());
+        assert_eq!(speculative_combo_presets().len(), 3);
+        orch.reset_oracle_calibration().unwrap();
+
+        // 3. Notification Hub: Overnight Quiet Hours (23:00 -> 08:00) + HighStakes Bypass + Inbox
+        let mut pol = NotifyPolicy::default();
+        pol.quiet_hours_enabled = true;
+        pol.quiet_start_hour = 23;
+        pol.quiet_end_hour = 8;
+        pol.urgent_bypass_quiet = true;
+        assert!(pol.is_in_quiet_hours(23));
+        assert!(pol.is_in_quiet_hours(2));
+        assert!(!pol.is_in_quiet_hours(14));
+        assert!(!pol.should_interrupt(NotifyEventKind::L2Decision, 2).0);
+        assert!(pol.should_interrupt(NotifyEventKind::HighStakes, 2).0);
+
+        // Save quiet-off policy and dispatch an in-app notification (disable desktop popup in CI test)
+        pol.quiet_hours_enabled = false;
+        pol.desktop_popup_enabled = false;
+        orch.save_notify_policy(&pol).unwrap();
+        let rec = orch.dispatch_notification(NotifyEventKind::L2Decision, "验收就绪", "测试通过");
+        assert_eq!(rec.title, "验收就绪");
+        assert_eq!(orch.unread_notification_count(), 1);
+        orch.mark_all_notifications_read().unwrap();
+        assert_eq!(orch.unread_notification_count(), 0);
+
+        // 4. Toggleable Bottom-Right Floating Electronic Egg Pet Mode persistence
+        assert_eq!(orch.companion_state().floating_mode, FloatingPetMode::DesktopCorner);
+        let off_st = orch.set_floating_pet_mode(FloatingPetMode::Off).unwrap();
+        assert_eq!(off_st.floating_mode, FloatingPetMode::Off);
+        assert!(!off_st.visible);
+        let win_st = orch.set_floating_pet_mode(FloatingPetMode::WindowCorner).unwrap();
+        assert_eq!(win_st.floating_mode, FloatingPetMode::WindowCorner);
+        assert!(win_st.visible);
+
+        let _ = fs::remove_dir_all(&state);
+    }
 }

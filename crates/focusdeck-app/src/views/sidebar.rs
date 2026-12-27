@@ -79,7 +79,9 @@ impl FocusDeckApp {
                         self.tab = MainTab::Workflows;
                     }
                     ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "14 渠道提醒 & 桌面弹窗 (Ctrl+6)", self.tab == MainTab::Notify, None) {
+                    let unread_ntf = self.orch.unread_notification_count();
+                    let ntf_dot = if unread_ntf > 0 { Some(p.orange) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "消息提醒中心 · 站内箱 · 14 渠道 (Ctrl+6)", self.tab == MainTab::Notify, ntf_dot) {
                         self.tab = MainTab::Notify;
                     }
                     ui.add_space(4.0);

@@ -432,3 +432,67 @@ pub fn expand_hash_shortcuts(text: &str, entries: &[BankEntry]) -> (String, Vec<
         )
     }
 }
+
+/// Extracts unique `{{var_name}}` dynamic template variables from a Context Bank entry.
+pub fn extract_template_vars(text: &str) -> Vec<String> {
+    static VAR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = VAR_RE.get_or_init(|| Regex::new(r"\{\{\s*([^{}\s]{1,32})\s*\}\}").unwrap());
+    let mut vars = Vec::new();
+    let mut seen = HashSet::new();
+    for cap in re.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            let name = m.as_str().to_string();
+            if seen.insert(name.clone()) {
+                vars.push(name);
+            }
+        }
+    }
+    vars
+}
+
+/// Substitutes `{{var_name}}` placeholders with user-supplied values (leaving unfilled ones intact).
+pub fn render_template_vars(text: &str, values: &std::collections::HashMap<String, String>) -> String {
+    let mut out = text.to_string();
+    for (k, v) in values {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let pat_tight = format!("{{{{{}}}}}", k);
+        let pat_spaced = format!("{{{{ {} }}}}", k);
+        out = out.replace(&pat_tight, trimmed).replace(&pat_spaced, trimmed);
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BankStats {
+    pub total_entries: usize,
+    pub total_uses: u32,
+    pub pinned_count: usize,
+    pub repo_scoped_count: usize,
+    pub estimated_tokens_saved: usize,
+}
+
+pub fn compute_bank_stats(entries: &[BankEntry]) -> BankStats {
+    let mut st = BankStats {
+        total_entries: entries.len(),
+        ..Default::default()
+    };
+    for e in entries {
+        st.total_uses = st.total_uses.saturating_add(e.use_count);
+        if e.pinned {
+            st.pinned_count += 1;
+        }
+        if e.scope_workspace.is_some() {
+            st.repo_scoped_count += 1;
+        }
+        let content_chars = e.content.chars().count();
+        let saved_per_use = e.distilled_from_chars.saturating_sub(content_chars) / 2
+            + (content_chars / 3).max(8);
+        st.estimated_tokens_saved = st
+            .estimated_tokens_saved
+            .saturating_add(saved_per_use * (e.use_count.max(1) as usize));
+    }
+    st
+}

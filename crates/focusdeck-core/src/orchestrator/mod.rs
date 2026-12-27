@@ -15,19 +15,23 @@ use crate::capabilities::{
     InputTrustSource, MemoryTombstone, PackMode,
 };
 use crate::companion::{
-    CompanionAction, CompanionRuntime, CompanionState, EggArchetype, GeneAxis, PetMotionTier,
+    CompanionAction, CompanionRuntime, CompanionState, EggArchetype, FloatingPetMode, GeneAxis,
+    PetMotionTier,
 };
 use crate::local_gateway::{
     start_local_gateway, ExternalEventItem, GatewayHandle, DEFAULT_GATEWAY_PORT,
 };
+use crate::notify::{
+    send_channel_message, send_desktop_popup, NotificationRecord, NotifyEventKind, NotifyPolicy,
+};
 use crate::secrets_vault::{SecretMetadata, SecretsVault};
 use crate::context_bank::{
-    default_seed_entries, distill_context_l0, normalize_shortcut, rank_bank_entries, BankCategory,
-    BankEntry, DistillReport, HabitCandidate,
+    compute_bank_stats, default_seed_entries, distill_context_l0, normalize_shortcut,
+    rank_bank_entries, BankCategory, BankEntry, BankStats, DistillReport, HabitCandidate,
 };
 use crate::oracle::{
-    evaluate_next_speculative_move, predict_task, MoveCondition, MoveStatus, NextMoveDecision,
-    OracleCalibration, SpeculativeMove, TaskPrediction,
+    evaluate_next_speculative_move, predict_draft_prompt, predict_task, MoveCondition, MoveStatus,
+    NextMoveDecision, OracleCalibration, SpeculativeMove, TaskPrediction,
 };
 use crate::pet_dex::{resolve_species, PetFamily, PetSpecies};
 use crate::pet_ecosystem::{
@@ -1457,6 +1461,168 @@ impl FocusOrchestrator {
         st.motion_tier = tier;
         self.save_companion_state(&st)?;
         Ok(st)
+    }
+
+    pub fn set_floating_pet_mode(&self, mode: FloatingPetMode) -> Result<CompanionState> {
+        let mut st = self.companion_state();
+        st.floating_mode = mode;
+        st.visible = mode != FloatingPetMode::Off;
+        self.save_companion_state(&st)?;
+        Ok(st)
+    }
+
+    pub fn bank_stats(&self) -> BankStats {
+        let entries = self.store.list_bank_entries();
+        compute_bank_stats(&entries)
+    }
+
+    /// Pulls recent main-thread dialogue and runs 0-Token L0 "抽丝剥茧" distillation for 1-click bank deposit!
+    pub fn extract_recent_session_for_bank(&self) -> DistillReport {
+        let recent = self.store.list_messages(COORDINATOR_SESSION_ID, true, 6);
+        let raw = recent
+            .into_iter()
+            .filter(|m| m.id != "msg_welcome_0")
+            .map(|m| format!("[{}] {}", m.role, m.content))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        distill_context_l0(&raw)
+    }
+
+    /// Pre-Flight Draft Oracle (0 Tokens): predicts ETA, cost & risk BEFORE dispatching a task!
+    pub fn predict_draft_oracle(
+        &self,
+        prompt: &str,
+        expected_files: &[String],
+        check_commands: &[String],
+        profile: crate::types::ComputeProfile,
+    ) -> TaskPrediction {
+        let cal = self.oracle_calibration();
+        let dead_ends = self.store.list_dead_ends();
+        predict_draft_prompt(prompt, expected_files, check_commands, profile, &dead_ends, &cal)
+    }
+
+    pub fn reset_oracle_calibration(&self) -> Result<()> {
+        self.store
+            .set_meta("oracle_calibration", &serde_json::to_string(&OracleCalibration::default())?)
+    }
+
+    // ========================================================================
+    // Notification Hub: Policy, Quiet Hours, In-App Inbox & Multi-Channel Dispatch
+    // ========================================================================
+
+    pub fn notify_policy(&self) -> NotifyPolicy {
+        self.store
+            .get_meta("notify_policy_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_notify_policy(&self, pol: &NotifyPolicy) -> Result<()> {
+        self.store
+            .set_meta("notify_policy_json", &serde_json::to_string(pol)?)
+    }
+
+    pub fn list_notifications(&self) -> Vec<NotificationRecord> {
+        self.store
+            .get_meta("notify_inbox_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_notifications(&self, list: &[NotificationRecord]) -> Result<()> {
+        let trimmed = if list.len() > 60 { &list[..60] } else { list };
+        self.store
+            .set_meta("notify_inbox_json", &serde_json::to_string(trimmed)?)
+    }
+
+    pub fn unread_notification_count(&self) -> usize {
+        self.list_notifications().iter().filter(|n| !n.read).count()
+    }
+
+    pub fn mark_all_notifications_read(&self) -> Result<()> {
+        let mut list = self.list_notifications();
+        for item in &mut list {
+            item.read = true;
+        }
+        self.save_notifications(&list)
+    }
+
+    pub fn clear_notifications(&self) -> Result<()> {
+        self.save_notifications(&[])
+    }
+
+    pub fn toggle_notify_channel_enabled(&self, id: &str) -> Result<bool> {
+        for mut ch in self.store.list_notify_channels() {
+            if ch.id == id {
+                ch.enabled = !ch.enabled;
+                self.store.save_notify_channel(&ch)?;
+                return Ok(ch.enabled);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Central Notification Hub: enforces `NotifyPolicy` & Quiet Hours, stores into In-App Inbox,
+    /// triggers native OS desktop popup, and fans out asynchronously to all enabled external channels!
+    pub fn dispatch_notification(
+        &self,
+        kind: NotifyEventKind,
+        title: &str,
+        body: &str,
+    ) -> NotificationRecord {
+        let pol = self.notify_policy();
+        let hour = chrono::Local::now().hour() as u8;
+        let (should_interrupt, reason) = pol.should_interrupt(kind, hour);
+        let suppressed_by_quiet = !should_interrupt && pol.is_in_quiet_hours(hour);
+
+        let mut results = Vec::new();
+        if !should_interrupt {
+            results.push(format!("静默拦截：{}", reason));
+        } else {
+            if pol.desktop_popup_enabled {
+                match send_desktop_popup(title, body) {
+                    Ok(()) => results.push("桌面弹窗：已送达".into()),
+                    Err(e) => results.push(format!("桌面弹窗失败：{}", e)),
+                }
+            }
+            let enabled_chs: Vec<_> = self
+                .store
+                .list_notify_channels()
+                .into_iter()
+                .filter(|c| c.enabled)
+                .collect();
+            if enabled_chs.is_empty() {
+                results.push("站内通知箱已记录（未配置外部推送渠道）".into());
+            } else {
+                results.push(format!("已排入 {} 个外部渠道异步推送", enabled_chs.len()));
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let t = title.to_string();
+                    let b = body.to_string();
+                    handle.spawn(async move {
+                        for ch in enabled_chs {
+                            let _ = send_channel_message(&ch, &t, &b).await;
+                        }
+                    });
+                }
+            }
+        }
+
+        let rec = NotificationRecord {
+            id: format!("ntf_{}", &Uuid::new_v4().simple().to_string()[..8]),
+            kind,
+            title: title.to_string(),
+            body: body.chars().take(280).collect(),
+            created_at: Utc::now().to_rfc3339(),
+            read: false,
+            suppressed_by_quiet,
+            delivery_results: results,
+        };
+        if pol.in_app_feed_enabled {
+            let mut list = self.list_notifications();
+            list.insert(0, rec.clone());
+            let _ = self.save_notifications(&list);
+        }
+        rec
     }
 
     pub fn is_desktop_takeover_active(&self) -> bool {

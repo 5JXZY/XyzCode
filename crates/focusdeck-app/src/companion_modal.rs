@@ -10,7 +10,7 @@ use crate::widgets::{
 };
 use focusdeck_core::pet_retention::PetAccessory;
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::companion::{CompanionAction, EvolutionStage, PetMotionTier};
+use focusdeck_core::companion::{CompanionAction, EvolutionStage, FloatingPetMode, PetMotionTier};
 use focusdeck_core::pet_dex::{
     all_pet_species, get_species_by_id, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
 };
@@ -749,6 +749,27 @@ impl FocusDeckApp {
 
                 ui.add_space(6.0);
                 hairline_divider(ui, p);
+                ui.add_space(6.0);
+                // Bottom-Right Floating Desktop Egg Electronic Pet Mode Toggle!
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("右下角悬浮电子宠物").color(p.fg).strong().size(11.8));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        for fm in [FloatingPetMode::Off, FloatingPetMode::WindowCorner, FloatingPetMode::DesktopCorner] {
+                            let active = st.floating_mode == fm;
+                            let r = if active {
+                                btn_accent(ui, p, fm.label_zh())
+                            } else {
+                                btn_ghost(ui, p, fm.label_zh())
+                            };
+                            if r.clicked() {
+                                if let Ok(next) = self.orch.set_floating_pet_mode(fm) {
+                                    st = next;
+                                    self.set_toast(format!("悬浮电子宠物已设为：{}", fm.label_zh()));
+                                }
+                            }
+                        }
+                    });
+                });
                 ui.add_space(4.0);
                 let mut changed = false;
                 changed |= studio_toggle_row(ui, p, "静默陪伴", "保留实时动作，关闭主动提醒文字", &mut st.muted);

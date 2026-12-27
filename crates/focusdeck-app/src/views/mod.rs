@@ -6,6 +6,7 @@ mod cockpit;
 mod diff;
 mod goldmines;
 mod inspector;
+mod notify;
 mod providers;
 mod security_gateway;
 mod sidebar;
@@ -224,6 +225,9 @@ impl eframe::App for FocusDeckApp {
         }
 
         self.render_digest_modal(ctx, &p);
+
+        // Toggleable Bottom-Right Floating Desktop Electronic Egg Pet
+        self.render_floating_desktop_egg(ctx, &p, active_workers, unread_l2.len());
     }
 }
 

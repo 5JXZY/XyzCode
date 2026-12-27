@@ -9,7 +9,7 @@ use crate::goldmines::{
     audit_git_diff_against_contract, diagnose_failure_layer, evaluate_honest_exit,
     stage_permission_boundary, FailureContext, PipelineStage,
 };
-use crate::notify::{send_channel_message, send_desktop_popup};
+use crate::notify::NotifyEventKind;
 use crate::professions::get_profession;
 use crate::tools::{detect_high_stakes, execute_sandboxed_shell};
 use crate::types::{
@@ -571,23 +571,14 @@ impl FocusOrchestrator {
         };
         self.store.save_outbox(&item)?;
 
-        let g = self.store.get_guardrails();
-        if g.desktop_popup_enabled {
-            let _ = send_desktop_popup(&item.title, &item.summary);
-        }
-        // Push to enabled external channels asynchronously if runtime exists
-        let channels = self.store.list_notify_channels();
-        if !channels.is_empty() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let t = item.title.clone();
-                let b = item.summary.clone();
-                handle.spawn(async move {
-                    for ch in channels.into_iter().filter(|c| c.enabled) {
-                        let _ = send_channel_message(&ch, &t, &b).await;
-                    }
-                });
-            }
-        }
+        let ev_kind = if high_stakes_blocked {
+            NotifyEventKind::HighStakes
+        } else if budget_fuse_tripped {
+            NotifyEventKind::BudgetOrOvertime
+        } else {
+            NotifyEventKind::L2Decision
+        };
+        self.dispatch_notification(ev_kind, &item.title, &item.summary);
         Ok(item)
     }
 }

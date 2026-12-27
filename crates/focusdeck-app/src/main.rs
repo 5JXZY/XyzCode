@@ -11,6 +11,7 @@
 mod companion_modal;
 mod companion_pasture_tab;
 mod companion_studio_tab;
+mod floating_pet;
 mod modals;
 mod state;
 mod theme;

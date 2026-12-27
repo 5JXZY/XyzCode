@@ -4,43 +4,102 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    accent_card, btn_ghost, btn_primary, btn_secondary, hairline_divider, page_header,
-    pill_badge, studio_multiline_input, studio_text_input, surface_card, truncate_chars, Tone,
+    accent_card, btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, kpi_tile,
+    page_header, pill_badge, studio_multiline_input, studio_text_input, surface_card,
+    truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, RichText};
-use focusdeck_core::context_bank::{distill_context_l0, BankCategory};
+use focusdeck_core::context_bank::{
+    distill_context_l0, extract_template_vars, render_template_vars, BankCategory,
+};
 
 impl FocusDeckApp {
     pub(super) fn render_bank_view(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let all_entries = self.orch.list_bank_entries();
+        let stats = self.orch.bank_stats();
         let habits = self.orch.list_habit_candidates();
-        let total_uses: u32 = all_entries.iter().map(|e| e.use_count).sum();
 
         page_header(
             ui,
             p,
             "上下文银行",
-            &format!("{} 条常用片段与调试上下文 · 已复用 {} 次 · 输入框打 `#` 快速调用", all_entries.len(), total_uses),
+            &format!(
+                "{} 条资产 · 累计复用 {} 次 · 约节省 {} Token · 支持 #快捷词 与 {{{{变量}}}} 插槽",
+                stats.total_entries, stats.total_uses, stats.estimated_tokens_saved
+            ),
             |ui| {
-                if btn_secondary(ui, p, "导出 bank.json")
-                    .on_hover_text("导出整套上下文银行供同事/团队共享复用")
+                if btn_secondary(ui, p, "导出 JSON")
+                    .on_hover_text("选择路径导出上下文银行供团队共享")
                     .clicked()
                 {
-                    match self.orch.export_bank_json(None) {
-                        Ok(path) => self.set_toast(format!("已导出团队共享上下文银行: {}", path.display())),
+                    let picked = rfd::FileDialog::new()
+                        .set_file_name("xyzcode-context-bank.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file();
+                    let res = self.orch.export_bank_json(picked.as_deref());
+                    match res {
+                        Ok(path) => self.set_toast(format!("已导出上下文银行: {}", path.display())),
                         Err(e) => self.set_toast(format!("导出失败: {}", e)),
                     }
                 }
-                if btn_ghost(ui, p, "导入 bank.json").clicked() {
-                    match self.orch.import_bank_json(None) {
-                        Ok(n) => self.set_toast(format!("已导入 {} 条上下文银行资产", n)),
-                        Err(e) => self.set_toast(format!("导入失败: {}", e)),
+                if btn_ghost(ui, p, "导入 JSON").clicked() {
+                    let picked = rfd::FileDialog::new()
+                        .add_filter("JSON", &["json"])
+                        .pick_file();
+                    if let Some(path) = picked {
+                        match self.orch.import_bank_json(Some(&path)) {
+                            Ok(n) => self.set_toast(format!("已导入 {} 条上下文银行资产", n)),
+                            Err(e) => self.set_toast(format!("导入失败: {}", e)),
+                        }
                     }
                 }
             },
         );
 
         egui::ScrollArea::vertical().id_salt("amber_bank_scroll").show(ui, |ui| {
+            // Top 4 Bank ROI KPIs
+            ui.columns(4, |cols| {
+                kpi_tile(
+                    &mut cols[0],
+                    p,
+                    "沉淀资产数",
+                    &format!("置顶 {} 条", stats.pinned_count),
+                    &stats.total_entries.to_string(),
+                    "跨会话随时 #快捷词 支取",
+                    (stats.total_entries as f32 / 20.0).min(1.0),
+                    Tone::Brand,
+                );
+                kpi_tile(
+                    &mut cols[1],
+                    p,
+                    "累计复用次数",
+                    &format!("本仓专属 {}", stats.repo_scoped_count),
+                    &stats.total_uses.to_string(),
+                    "告别反复手打高频提示词",
+                    (stats.total_uses as f32 / 30.0).min(1.0),
+                    Tone::Success,
+                );
+                kpi_tile(
+                    &mut cols[2],
+                    p,
+                    "预计节省 Token",
+                    "L0 抽丝剥茧",
+                    &format!("~{}", stats.estimated_tokens_saved),
+                    "零 Token 规则提纯叠加复用收益",
+                    if stats.estimated_tokens_saved > 0 { 0.85 } else { 0.12 },
+                    Tone::Purple,
+                );
+                kpi_tile(
+                    &mut cols[3],
+                    p,
+                    "待收编习惯句式",
+                    "≥3 次自动捕获",
+                    &habits.len().to_string(),
+                    if habits.is_empty() { "当前无重复积压" } else { "下方可一键收入银行" },
+                    (habits.len() as f32 / 5.0).min(1.0),
+                    if habits.is_empty() { Tone::Neutral } else { Tone::Orange },
+                );
+            });
+            ui.add_space(10.0);
             // 1. 0-Token Habit Learner Candidates (Phrases repeated >= 3 times across sessions!)
             if !habits.is_empty() {
                 accent_card(ui, p, Tone::Orange, |ui| {
@@ -92,6 +151,26 @@ impl FocusDeckApp {
                             self.bank_title.clear();
                             self.bank_content.clear();
                             self.bank_distill_preview = None;
+                        }
+                        if btn_accent(ui, p, "从主会话提取提纯")
+                            .on_hover_text("直接抓取主会话最近 6 轮精华并运行 0-Token 抽丝剥茧，一键预填到工坊")
+                            .clicked()
+                        {
+                            let rpt = self.orch.extract_recent_session_for_bank();
+                            if rpt.distilled_text.trim().is_empty() {
+                                self.set_toast("主会话暂无可提纯的新对话内容");
+                            } else {
+                                self.bank_content = rpt.distilled_text.clone();
+                                if self.bank_title.trim().is_empty() {
+                                    self.bank_title = "主会话精华沉淀".into();
+                                }
+                                let msg = format!(
+                                    "已从主会话抽丝剥茧：{} → {} 字符（省 {}%，约省 {} Token）",
+                                    rpt.original_chars, rpt.distilled_chars, rpt.saved_pct, rpt.estimated_tokens_saved
+                                );
+                                self.bank_distill_preview = Some(msg.clone());
+                                self.set_toast(msg);
+                            }
                         }
                         if btn_secondary(ui, p, "抽丝剥茧提纯 (L0 零Token)")
                             .on_hover_text("自动剔除废话与冗余日志，提炼关键路径、报错锚点、硬约束与校验命令")
@@ -259,21 +338,42 @@ impl FocusDeckApp {
                                         self.set_toast(format!("已注入派单说明：#{}", w.shortcut));
                                     }
                                 }
+                                if btn_ghost(ui, p, "复制")
+                                    .on_hover_text("复制渲染后的文本到剪贴板")
+                                    .clicked()
+                                {
+                                    let rendered = render_template_vars(&entry.content, &self.bank_var_values);
+                                    ui.ctx().copy_text(rendered);
+                                    self.set_toast(format!("已复制 #{} 内容到剪贴板", entry.shortcut));
+                                }
                                 if btn_ghost(ui, p, "使用")
-                                    .on_hover_text("插入主对话输入框并跳转")
+                                    .on_hover_text("填充模板变量后插入主对话输入框并跳转")
                                     .clicked()
                                 {
                                     if let Some(w) = self.orch.withdraw_bank_entry(&entry.id) {
+                                        let rendered = render_template_vars(&w.content, &self.bank_var_values);
                                         if !self.chat_input.trim().is_empty() {
                                             self.chat_input.push('\n');
                                         }
-                                        self.chat_input.push_str(&w.content);
+                                        self.chat_input.push_str(&rendered);
                                         self.tab = MainTab::Chat;
                                         self.set_toast(format!("已插入对话栏：#{}", w.shortcut));
                                     }
                                 }
                             });
                         });
+                        // Dynamic `{{var}}` Template Slot Inline Inputs (only shown when entry uses `{{...}}`!)
+                        let tpl_vars = extract_template_vars(&entry.content);
+                        if !tpl_vars.is_empty() {
+                            ui.add_space(3.0);
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(ui, p, "模板变量", Tone::Brand);
+                                for v in &tpl_vars {
+                                    let slot = self.bank_var_values.entry(v.clone()).or_default();
+                                    studio_text_input(ui, p, slot, &format!("{{{{{}}}}}", v), false, 118.0);
+                                }
+                            });
+                        }
                         ui.add_space(3.0);
                         ui.label(
                             RichText::new(truncate_chars(&entry.content, 180))
