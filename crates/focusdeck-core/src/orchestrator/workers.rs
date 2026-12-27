@@ -65,6 +65,35 @@ impl FocusOrchestrator {
         compute_spec: ComputeSpec,
         command_id: Option<&str>,
     ) -> Result<Task> {
+        self.dispatch_task_with_provider_override(
+            title,
+            prompt,
+            acceptance_criteria,
+            expected_files,
+            check_commands,
+            force_flagship,
+            external_cli,
+            compute_spec,
+            None,
+            command_id,
+        )
+    }
+
+    /// P1-7: Dispatches a Worker optionally pinned to a specific BYOK provider ID (used by Multi-Model Arena!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_task_with_provider_override(
+        self: &Arc<Self>,
+        title: &str,
+        prompt: &str,
+        acceptance_criteria: &str,
+        expected_files: Vec<String>,
+        check_commands: Vec<String>,
+        force_flagship: bool,
+        external_cli: Option<String>,
+        compute_spec: ComputeSpec,
+        provider_override_id: Option<String>,
+        command_id: Option<&str>,
+    ) -> Result<Task> {
         if let Some(cid) = command_id {
             if !self.store.claim_command(cid, "dispatch") {
                 if let Some(existing) = self.store.list_tasks().into_iter().next() {
@@ -158,7 +187,11 @@ impl FocusOrchestrator {
 
         let routed_model = if let Some(ref cli) = external_cli {
             format!("CLI:{}", cli)
-        } else if let Some(p) = self.store.get_default_provider() {
+        } else if let Some(p) = provider_override_id
+            .as_deref()
+            .and_then(|pid| self.store.list_providers().into_iter().find(|x| x.id == pid))
+            .or_else(|| self.store.get_default_provider())
+        {
             let m = if force_flagship || p.fast_model.is_empty() {
                 &p.default_model
             } else {
@@ -206,11 +239,64 @@ impl FocusOrchestrator {
         let tid = task.id.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                orch.run_worker_lifecycle(&tid, external_cli, None).await;
+                orch.run_worker_lifecycle_with_provider(&tid, external_cli, None, provider_override_id)
+                    .await;
             });
         }
 
         Ok(task)
+    }
+
+    /// P1-7: Launches a 2-Contender Multi-Model Parallel Arena Race in two isolated Git Worktrees!
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_arena_race(
+        self: &Arc<Self>,
+        title: &str,
+        prompt: &str,
+        acceptance_criteria: &str,
+        expected_files: Vec<String>,
+        check_commands: Vec<String>,
+        provider_a_id: &str,
+        provider_b_id: &str,
+    ) -> Result<crate::arena::ArenaRace> {
+        let spec = ComputeSpec {
+            profile: ComputeProfile::IsolatedWorktree,
+            remote_target: None,
+            gpu_required: false,
+        };
+        let task_a = self.dispatch_task_with_provider_override(
+            &format!("[Arena A] {}", title.trim()),
+            prompt,
+            acceptance_criteria,
+            expected_files.clone(),
+            check_commands.clone(),
+            true,
+            None,
+            spec.clone(),
+            Some(provider_a_id.to_string()),
+            None,
+        )?;
+        let task_b = self.dispatch_task_with_provider_override(
+            &format!("[Arena B] {}", title.trim()),
+            prompt,
+            acceptance_criteria,
+            expected_files,
+            check_commands,
+            true,
+            None,
+            spec,
+            Some(provider_b_id.to_string()),
+            None,
+        )?;
+        crate::arena::register_arena_race(
+            &self.store,
+            title,
+            prompt,
+            &task_a,
+            provider_a_id,
+            &task_b,
+            provider_b_id,
+        )
     }
 
     pub async fn run_worker_lifecycle(
@@ -218,6 +304,17 @@ impl FocusOrchestrator {
         task_id: &str,
         external_cli: Option<String>,
         rework_feedback: Option<String>,
+    ) {
+        self.run_worker_lifecycle_with_provider(task_id, external_cli, rework_feedback, None)
+            .await;
+    }
+
+    pub async fn run_worker_lifecycle_with_provider(
+        self: &Arc<Self>,
+        task_id: &str,
+        external_cli: Option<String>,
+        rework_feedback: Option<String>,
+        provider_override_id: Option<String>,
     ) {
         let Some(mut task) = self.store.get_task(task_id) else { return };
         let g = self.store.get_guardrails();
@@ -264,7 +361,11 @@ impl FocusOrchestrator {
                 Ok(out) => run_text = out,
                 Err(e) => run_err = Some(e),
             }
-        } else if let Some(provider) = self.store.get_default_provider() {
+        } else if let Some(provider) = provider_override_id
+            .as_deref()
+            .and_then(|pid| self.store.list_providers().into_iter().find(|x| x.id == pid))
+            .or_else(|| self.store.get_default_provider())
+        {
             let model = if task.escalated || provider.fast_model.is_empty() {
                 provider.default_model.clone()
             } else {
@@ -272,15 +373,26 @@ impl FocusOrchestrator {
             };
             let prof = get_profession(&self.profession_id());
             let effort = self.reasoning_effort();
+            let rules_block = self.evaluate_workspace_rules(&task.expected_files).prompt_block;
+            let mcp_block = self.external_mcp_prompt_section();
+            let mut sys_p = format!(
+                "你是 XyzCode 后台隔离执行器（职业规范：{}）。直接修改代码并运行验证，严禁修改 Git HEAD 中已有的旧测试文件。",
+                prof.name
+            );
+            if !rules_block.is_empty() {
+                sys_p.push_str("\n\n");
+                sys_p.push_str(&rules_block);
+            }
+            if !mcp_block.is_empty() {
+                sys_p.push_str("\n\n");
+                sys_p.push_str(&mcp_block);
+            }
             let req = ByokRequest {
                 provider,
                 model,
                 reasoning_effort: effort.as_api_str().map(String::from),
                 cwd: cwd.clone(),
-                system_prompt: format!(
-                    "你是 XyzCode 后台隔离执行器（职业规范：{}）。直接修改代码并运行验证，严禁修改 Git HEAD 中已有的旧测试文件。",
-                    prof.name
-                ),
+                system_prompt: sys_p,
                 history: vec![("user".into(), full_prompt)],
                 user_images: vec![],
                 read_only: fix_boundary.read_only,
@@ -292,9 +404,11 @@ impl FocusOrchestrator {
                 token_cap_tau: task.token_cap_tau,
                 steer_queue: None,
                 vault: Some(Arc::clone(&self.secrets_vault)),
-                mounted_packs: None,
+                mounted_packs: Some(Arc::clone(&self.mounted_packs)),
                 desktop_active: Some(Arc::clone(&self.desktop_control_active)),
                 desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
+                write_globs: vec![],
+                mcp_store: Some(Arc::clone(&self.store)),
             };
             let res = run_byok_agent(req, |_| {}, |_| {}).await;
             task.token_ledger.uncached_input += res.usage.uncached_input;

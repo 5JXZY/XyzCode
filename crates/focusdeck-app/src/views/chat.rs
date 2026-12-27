@@ -164,7 +164,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
             });
         hairline_divider(ui, p);
 
-        // Orca Feature #2: Raw Terminal Mode inside the exact same Left Pane!
+        // P1-6: Warp-Style Block Terminal inside the exact same Left Pane!
         if self.left_pane_mode == LeftPaneMode::Terminal {
             let term_scroll_h = (pane_h - 152.0).max(160.0);
             Frame::NONE
@@ -172,8 +172,10 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                 .show(ui, |ui| {
                     ui.set_width((pane_w - 32.0).max(180.0));
                     let cur_spec = self.orch.default_compute_spec();
+                    let port_alloc = self.orch.current_worktree_port_allocation();
                     ui.horizontal_wrapped(|ui| {
                         pill_badge(ui, p, cur_spec.profile.label(), Tone::Brand);
+                        pill_badge(ui, p, &port_alloc.summary_badge(), Tone::Success);
                         for quick in ["git status", "cargo check", "cargo test"] {
                             if btn_secondary(ui, p, quick).clicked() {
                                 let _ = self.orch.run_terminal(quick);
@@ -188,38 +190,116 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         .min_scrolled_height(term_scroll_h)
                         .max_height(term_scroll_h)
                         .show(ui, |ui| {
-                            let hist = self.orch.terminal_history.lock().map(|h| h.clone()).unwrap_or_default();
-                            if hist.is_empty() {
+                            let blocks = self
+                                .orch
+                                .terminal_blocks
+                                .lock()
+                                .map(|h| h.clone())
+                                .unwrap_or_default();
+                            if blocks.is_empty() {
                                 ui.label(
-                                    RichText::new("Orca 原生终端已就绪：共享当前工作区与显式算力档位，输入命令回车执行。")
+                                    RichText::new("Warp 级 Block 块状终端已就绪：每条命令独立成块，支持折叠长输出、自动注入 Worktree 防撞车端口环境变量、一键「AI 排障」与「存银行」。")
                                         .color(p.fg_subtle)
-                                        .size(12.2),
+                                        .size(12.0),
                                 );
                             }
-                            for (cmd, output, code) in hist {
+                            for blk in blocks {
+                                let line_count = blk.output.lines().count();
+                                let is_expanded = self.expanded_term_blocks.contains(&blk.id) || line_count <= 14;
+                                let border_c = if blk.exit_code != 0 { p.danger } else { p.border };
                                 Frame::NONE
                                     .fill(p.card)
-                                    .corner_radius(CornerRadius::same(8))
-                                    .stroke(Stroke::new(1.0_f32, p.border))
-                                    .inner_margin(Margin::same(10))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .stroke(Stroke::new(1.0_f32, border_c))
+                                    .inner_margin(Margin::symmetric(11, 8))
                                     .show(ui, |ui| {
                                         ui.vertical(|ui| {
                                             ui.set_width(ui.available_width());
+                                            // Block Header: $ cmd  |  time · ms · exit pill
                                             ui.horizontal(|ui| {
-                                                ui.label(RichText::new(format!("$ {}", cmd)).monospace().color(p.fg).strong().size(11.8));
+                                                ui.label(
+                                                    RichText::new(format!("$ {}", truncate_chars(&blk.command, 42)))
+                                                        .monospace()
+                                                        .color(p.fg)
+                                                        .strong()
+                                                        .size(11.6),
+                                                );
                                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                     pill_badge(
                                                         ui,
                                                         p,
-                                                        &format!("exit {}", code),
-                                                        if code == 0 { Tone::Success } else { Tone::Danger },
+                                                        &format!("exit {}", blk.exit_code),
+                                                        if blk.exit_code == 0 { Tone::Success } else { Tone::Danger },
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format!("{} · {}ms", blk.created_at, blk.duration_ms))
+                                                            .monospace()
+                                                            .color(p.fg_subtle)
+                                                            .size(10.2),
                                                     );
                                                 });
                                             });
-                                            if !output.is_empty() {
+                                            if !blk.output.is_empty() {
                                                 ui.add_space(4.0);
-                                                ui.label(RichText::new(&output).monospace().color(p.fg_muted).size(11.0));
+                                                let shown = if is_expanded {
+                                                    blk.output.clone()
+                                                } else {
+                                                    let head: Vec<&str> = blk.output.lines().take(10).collect();
+                                                    format!("{}\n... (已折叠 {} 行，点击下方「展开」查看全文)", head.join("\n"), line_count.saturating_sub(10))
+                                                };
+                                                ui.label(RichText::new(shown).monospace().color(p.fg_muted).size(10.8));
                                             }
+                                            ui.add_space(5.0);
+                                            // Block Footer Actions: ▶ 重跑 · 📋 复制 · ✨ AI 排障 · 🏦 存银行 · 展开/折叠
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                if btn_ghost(ui, p, "▶ 重跑").clicked() {
+                                                    let _ = self.orch.run_terminal(&blk.command);
+                                                    self.refresh_workspace_views();
+                                                }
+                                                if btn_ghost(ui, p, "复制").clicked() {
+                                                    ctx.copy_text(blk.output.clone());
+                                                    self.set_toast("已复制命令输出到剪贴板");
+                                                }
+                                                let ai_lbl = if blk.exit_code != 0 { "AI 排障" } else { "AI 解读" };
+                                                let ai_btn = if blk.exit_code != 0 {
+                                                    btn_accent(ui, p, ai_lbl)
+                                                } else {
+                                                    btn_ghost(ui, p, ai_lbl)
+                                                };
+                                                if ai_btn
+                                                    .on_hover_text("携带命令与报错输出送入 /side 零污染旁白排障")
+                                                    .clicked()
+                                                {
+                                                    let tail: String = blk.output.chars().rev().take(1200).collect::<String>().chars().rev().collect();
+                                                    let q = format!(
+                                                        "命令 `{}` 退出码 {}，请快速定位根因并给出最小修复方案：\n```\n{}\n```",
+                                                        blk.command, blk.exit_code, tail
+                                                    );
+                                                    self.left_pane_mode = LeftPaneMode::Chat;
+                                                    self.show_side_drawer = true;
+                                                    self.ask_side_async(q, ctx);
+                                                }
+                                                if btn_ghost(ui, p, "存银行")
+                                                    .on_hover_text("将此高频命令存入上下文银行，供全会话 `#` 秒调")
+                                                    .clicked()
+                                                {
+                                                    let title = format!("终端命令: {}", truncate_chars(&blk.command, 16));
+                                                    match self.orch.distill_and_save_to_bank(&title, &blk.command, BankCategory::Snippet, false) {
+                                                        Ok((e, _)) => self.set_toast(format!("已将命令存入上下文银行 #{}", e.shortcut)),
+                                                        Err(e) => self.set_toast(format!("存入失败: {}", e)),
+                                                    }
+                                                }
+                                                if line_count > 14 {
+                                                    if btn_ghost(ui, p, if is_expanded { "折叠" } else { "展开全文" }).clicked() {
+                                                        if is_expanded {
+                                                            self.expanded_term_blocks.remove(&blk.id);
+                                                        } else {
+                                                            self.expanded_term_blocks.insert(blk.id.clone());
+                                                        }
+                                                    }
+                                                }
+                                            });
                                         });
                                     });
                                 ui.add_space(6.0);
@@ -231,7 +311,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             ui,
                             p,
                             &mut self.term_cmd,
-                            "输入命令回车执行 (按显式算力档位附着)...",
+                            "输入命令回车执行 (自动注入 Worktree 防撞车端口环境变量)...",
                             false,
                             (ui.available_width() - 74.0).max(160.0),
                         );
@@ -305,15 +385,119 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     .max_height(feed_h)
                     .stick_to_bottom(msgs.len() > 1 || is_busy)
                     .show(ui, |ui| {
-                        // Calm Agent Context Header (no unnecessary pill badge)
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 7.0;
+                        // Calm Agent Context Header + P1-5 Role Mode Capsules + P0-2 Rules Chip + P2-8 RepoMap Toggle
+                        let active_role = self.orch.active_role_mode();
+                        let role_modes = self.orch.list_role_modes();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                             ui.painter().circle_filled(r.center(), 3.6, p.accent);
-                            ui.label(RichText::new("主会话").color(p.fg).strong().size(12.4));
+                            ui.label(RichText::new("主会话").color(p.fg).strong().size(12.2));
                             let prof = get_profession(&self.orch.profession_id());
-                            ui.label(RichText::new(format!("· {}", prof.name)).color(p.fg_subtle).size(11.6));
+                            ui.label(RichText::new(format!("· {}", prof.name)).color(p.fg_subtle).size(11.2));
+
+                            // Compact Role Mode selector chips (Code / Arch / Debug / Review / TDD)
+                            for rm in role_modes.iter().take(5) {
+                                let is_cur = rm.id == active_role.id;
+                                let btn = if is_cur {
+                                    btn_accent(ui, p, &rm.short_tag)
+                                } else {
+                                    btn_ghost(ui, p, &rm.short_tag)
+                                };
+                                if btn.on_hover_text(format!("{} — {}", rm.name, rm.tagline)).clicked() && !is_cur {
+                                    if let Ok(m) = self.orch.set_active_role_mode(&rm.id) {
+                                        self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline));
+                                    }
+                                }
+                            }
+
+                            // P0-2 Project Rules live count pill
+                            let rule_lbl = format!("规则 {}/{}", self.rules_report.active_count, self.rules_report.discovered.len());
+                            if btn_ghost(ui, p, &rule_lbl)
+                                .on_hover_text("自动兼容 AGENTS.md / .cursorrules / .xyzcode/rules，点击查看与配置")
+                                .clicked()
+                            {
+                                self.rules_report = self.orch.evaluate_workspace_rules(&[]);
+                                self.tab = MainTab::Gateway;
+                            }
+
+                            // P2-8 Pure-Rust RepoMap toggle
+                            let rmap_on = self.orch.repo_map_attached();
+                            let rmap_btn = if rmap_on {
+                                btn_accent(ui, p, "骨架 ✓")
+                            } else {
+                                btn_ghost(ui, p, "骨架")
+                            };
+                            if rmap_btn
+                                .on_hover_text("P2-8 纯 Rust 零依赖 RepoMap 代码骨架：点击开启/关闭自动附带，右键或 /repomap 预览")
+                                .clicked()
+                            {
+                                let next = !rmap_on;
+                                self.orch.set_repo_map_attached(next);
+                                if next {
+                                    let rm = self.orch.build_workspace_repo_map();
+                                    self.set_toast(format!(
+                                        "已挂载 RepoMap 骨架：{} 文件 / {} 符号 (~{} tok)",
+                                        rm.files_included, rm.symbols_extracted, rm.estimated_tokens
+                                    ));
+                                } else {
+                                    self.set_toast("已取消自动附带 RepoMap 骨架");
+                                }
+                            }
                         });
+
+                        // Active Boomerang Pipeline Step Strip (when a multi-stage handoff chain is running)
+                        if let Some(boom) = self.orch.active_boomerang_pipeline() {
+                            if !boom.is_finished() {
+                                ui.add_space(4.0);
+                                Frame::NONE
+                                    .fill(p.card_elevated)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.accent))
+                                    .inner_margin(Margin::symmetric(9, 5))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            pill_badge(ui, p, "Boomerang", Tone::Brand);
+                                            for (idx, st) in boom.steps.iter().enumerate() {
+                                                let tone = if st.completed {
+                                                    Tone::Success
+                                                } else if idx == boom.current_idx {
+                                                    Tone::Orange
+                                                } else {
+                                                    Tone::Neutral
+                                                };
+                                                pill_badge(ui, p, &format!("{}.{}", idx + 1, st.mode_id), tone);
+                                            }
+                                            if btn_primary(ui, p, "发送本棒").clicked() && !is_busy {
+                                                if let Some(prompt) = boom.build_current_prompt() {
+                                                    self.send_chat_async(prompt, ctx);
+                                                }
+                                            }
+                                            if btn_secondary(ui, p, "交接下一棒").clicked() {
+                                                let last_msg = self
+                                                    .orch
+                                                    .store
+                                                    .list_messages(COORDINATOR_SESSION_ID, true, 4)
+                                                    .into_iter()
+                                                    .rev()
+                                                    .find(|m| m.role == "assistant")
+                                                    .map(|m| m.content)
+                                                    .unwrap_or_else(|| "本棒已完成".into());
+                                                if let Ok(Some(next_b)) = self.orch.advance_boomerang_pipeline(&last_msg) {
+                                                    if next_b.is_finished() {
+                                                        self.set_toast("Boomerang 接力流水线已全部圆满完成！");
+                                                    } else if let Some(ns) = next_b.current_step() {
+                                                        self.set_toast(format!("已交接至第 {} 棒：{}（权限锁已自动切换）", next_b.current_idx + 1, ns.label));
+                                                    }
+                                                }
+                                            }
+                                            if btn_ghost(ui, p, "×").clicked() {
+                                                self.orch.clear_boomerang_pipeline();
+                                            }
+                                        });
+                                    });
+                            }
+                        }
                         ui.add_space(8.0);
 
                         // Quiet monochrome inline API Key setup (clean single-row 5 presets + 更多 link)
@@ -524,13 +708,20 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                 } else if self.chat_input.trim_start().starts_with('/') {
                     let q = self.chat_input.trim().to_lowercase();
                     let slash_cmds = [
+                        ("/side", "零污染旁问"),
+                        ("/new-part", "开启新分节"),
+                        ("/role", "切换角色权限锁"),
+                        ("/rules", "项目规则体检"),
+                        ("/repomap", "仓库骨架索引"),
+                        ("/pr", "一键生成 PR"),
+                        ("/arena", "双模型赛马"),
                         ("/fork", "原子分叉 Turn+FS"),
                         ("/gc", "扁平快照 GC"),
                         ("/compact", "0.6E 软压"),
                         ("/digest", "零 Token 日报"),
                         ("/evolve", "L5 自进化"),
                         ("/mode", "切换 K≥3/K=1"),
-                        ("/term", "切到终端"),
+                        ("/term", "切到块状终端"),
                     ];
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);

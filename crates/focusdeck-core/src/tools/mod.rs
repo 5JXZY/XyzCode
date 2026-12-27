@@ -294,6 +294,22 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "mcp_call",
+                "description": "调用已连接的外部 MCP Server 工具（先查看外部 MCP 清单或通过 use_pack(\"mcp:<id>\") 展开）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "server_id": { "type": "string" },
+                        "tool_name": { "type": "string" },
+                        "arguments": { "type": "object" }
+                    },
+                    "required": ["server_id", "tool_name"]
+                }
+            }
+        }),
     ];
 
     if allow_shell {

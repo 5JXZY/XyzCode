@@ -9,8 +9,9 @@
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, egg_craft_badge, paint_pet_overlays, paint_species_creature_tiered,
-    paint_sunlit_meadow, truncate_chars,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, egg_craft_badge, hairline_divider,
+    paint_pet_overlays, paint_species_creature_tiered, paint_sunlit_meadow, pill_badge,
+    studio_text_input, truncate_chars, Tone,
 };
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
@@ -18,17 +19,20 @@ use eframe::egui::{
 };
 use focusdeck_core::companion::{CompanionAction, EvolutionStage, FloatingPetMode};
 use focusdeck_core::pet_retention::PetAccessory;
+use focusdeck_core::types::OutboxItem;
 use std::sync::atomic::Ordering;
 
 impl FocusDeckApp {
     /// Renders the bottom-right floating electronic egg pet according to `CompanionState::floating_mode`.
+    /// P2-8: Includes a toggleable micro-command drawer for 1-click desktop L2 approval & `/side` quick-ask!
     pub(crate) fn render_floating_desktop_egg(
         &mut self,
         ctx: &egui::Context,
         p: &Palette,
         active_workers: usize,
-        unread_l2_count: usize,
+        unread_l2: &[OutboxItem],
     ) {
+        let unread_l2_count = unread_l2.len();
         let st = self.orch.companion_state();
         let mode = if self.snapshot_force_floating_overlay {
             FloatingPetMode::WindowCorner
@@ -76,6 +80,7 @@ impl FocusDeckApp {
                     .show(ctx, |ui| {
                         self.render_floating_egg_pod_ui(
                             ui,
+                            ctx,
                             p,
                             &st,
                             live_action,
@@ -84,7 +89,7 @@ impl FocusDeckApp {
                             evolve_flash,
                             focus_rem,
                             active_workers,
-                            unread_l2_count,
+                            unread_l2,
                             time_secs,
                             false,
                         );
@@ -95,7 +100,11 @@ impl FocusDeckApp {
                 let mon = ctx
                     .input(|i| i.viewport().monitor_size)
                     .unwrap_or(Vec2::new(1920.0, 1080.0));
-                let pod_size = Vec2::new(166.0, 186.0);
+                let pod_size = if self.floating_pet_expanded {
+                    Vec2::new(258.0, 324.0)
+                } else {
+                    Vec2::new(166.0, 188.0)
+                };
                 let init_pos = Pos2::new((mon.x - pod_size.x - 24.0).max(20.0), (mon.y - pod_size.y - 68.0).max(20.0));
 
                 let vp_id = ViewportId::from_hash_of("xyzcode_desktop_floating_egg_vp");
@@ -119,6 +128,7 @@ impl FocusDeckApp {
                         .show(vp_ctx, |ui| {
                             let drag_started = self.render_floating_egg_pod_ui(
                                 ui,
+                                ctx,
                                 p,
                                 &st,
                                 live_action,
@@ -127,7 +137,7 @@ impl FocusDeckApp {
                                 evolve_flash,
                                 focus_rem,
                                 active_workers,
-                                unread_l2_count,
+                                unread_l2,
                                 time_secs,
                                 true,
                             );
@@ -144,6 +154,7 @@ impl FocusDeckApp {
     fn render_floating_egg_pod_ui(
         &mut self,
         ui: &mut egui::Ui,
+        ctx: &egui::Context,
         p: &Palette,
         st: &focusdeck_core::companion::CompanionState,
         action: CompanionAction,
@@ -152,10 +163,11 @@ impl FocusDeckApp {
         evolve_flash: bool,
         focus_rem: Option<u64>,
         active_workers: usize,
-        unread_l2_count: usize,
+        unread_l2: &[OutboxItem],
         time_secs: f64,
         is_desktop_vp: bool,
     ) -> bool {
+        let unread_l2_count = unread_l2.len();
         let sp = st.current_species();
         let stage = st.stage();
         let prog = st.stage_progress();
@@ -163,9 +175,9 @@ impl FocusDeckApp {
 
         // Sleek frosted porcelain / obsidian floating electronic pet capsule
         let pod_bg = if p.is_dark {
-            Color32::from_rgba_unmultiplied(18, 25, 33, 242)
+            Color32::from_rgba_unmultiplied(18, 25, 33, 244)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 246)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 248)
         };
         let pod_border = if evolve_flash {
             p.accent
@@ -174,6 +186,7 @@ impl FocusDeckApp {
         } else {
             p.border_strong
         };
+        let pod_w = if self.floating_pet_expanded { 226.0 } else { 134.0 };
 
         Frame::NONE
             .fill(pod_bg)
@@ -181,7 +194,7 @@ impl FocusDeckApp {
             .stroke(Stroke::new(1.2_f32, pod_border))
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                ui.set_width(134.0);
+                ui.set_width(pod_w);
                 // Top micro-bar: status dot + drag handle + instant `×` close button!
                 ui.horizontal(|ui| {
                     let dot_col = if unread_l2_count > 0 {
@@ -224,7 +237,7 @@ impl FocusDeckApp {
                 ui.add_space(4.0);
 
                 // Center Luxury Collectible Egg / Living Pet Habitat Canvas
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(134.0, 82.0), Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(pod_w, 82.0), Sense::click_and_drag());
                 paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
                 paint_species_creature_tiered(
                     ui.painter(),
@@ -286,7 +299,7 @@ impl FocusDeckApp {
                 );
 
                 ui.add_space(4.0);
-                // Bottom micro-actions: Hatch / Pet / Open Hall
+                // Bottom micro-actions: Hatch / Pet · ⚡ 速办 (/side + L2审批) · 殿堂
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if stage == EvolutionStage::Egg {
@@ -303,6 +316,15 @@ impl FocusDeckApp {
                         let msg = self.orch.pet_companion();
                         self.set_toast(msg);
                     }
+                    let exp_lbl = if self.floating_pet_expanded { "收起" } else if unread_l2_count > 0 { "⚡ 审批" } else { "⚡ 速问" };
+                    let exp_btn = if self.floating_pet_expanded || unread_l2_count > 0 {
+                        btn_accent(ui, p, exp_lbl)
+                    } else {
+                        btn_ghost(ui, p, exp_lbl)
+                    };
+                    if exp_btn.on_hover_text("P2-8 悬浮蛋微入口：直接桌面审批 L2 或零污染 /side 速问").clicked() {
+                        self.floating_pet_expanded = !self.floating_pet_expanded;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_ghost(ui, p, "殿堂").clicked() {
                             if st.adopted {
@@ -313,6 +335,60 @@ impl FocusDeckApp {
                         }
                     });
                 });
+
+                // P2-8 Expanded Micro-Command Popover (Desktop L2 Approval + 0-Pollution /side Quick-Ask!)
+                if self.floating_pet_expanded {
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        pill_badge(ui, p, &format!("Worker {}", active_workers), Tone::Neutral);
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("待拍板 {}", unread_l2_count),
+                            if unread_l2_count > 0 { Tone::Orange } else { Tone::Success },
+                        );
+                    });
+                    if let Some(top_l2) = unread_l2.first() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(truncate_chars(&top_l2.title, 26)).color(p.fg).strong().size(10.8));
+                        ui.horizontal(|ui| {
+                            if btn_primary(ui, p, "✓ 同意").clicked() {
+                                let res = self.orch.act_outbox(&top_l2.id, "approve", "悬浮蛋桌面一键拍板");
+                                self.set_toast(res.unwrap_or_else(|e| e.to_string()));
+                            }
+                            if btn_secondary(ui, p, "× 忽略").clicked() {
+                                let res = self.orch.act_outbox(&top_l2.id, "dismiss", "悬浮蛋桌面忽略");
+                                self.set_toast(res.unwrap_or_else(|e| e.to_string()));
+                            }
+                        });
+                    }
+                    ui.add_space(5.0);
+                    let side_busy = self.side_busy.load(Ordering::SeqCst);
+                    ui.horizontal(|ui| {
+                        let qe = studio_text_input(
+                            ui,
+                            p,
+                            &mut self.floating_pet_quick_q,
+                            "/side 桌面速问...",
+                            false,
+                            (pod_w - 50.0).max(90.0),
+                        );
+                        let fire = (qe.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || btn_accent(ui, p, if side_busy { "…" } else { "问" }).clicked();
+                        if fire && !side_busy && !self.floating_pet_quick_q.trim().is_empty() {
+                            let q = std::mem::take(&mut self.floating_pet_quick_q);
+                            self.ask_side_async(q, ctx);
+                        }
+                    });
+                    if let Ok(list) = self.side_qa.lock() {
+                        if let Some((_, ans)) = list.last() {
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(truncate_chars(ans, 68)).color(p.fg_muted).size(10.2));
+                        }
+                    }
+                }
             });
 
         start_drag

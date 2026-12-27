@@ -225,9 +225,11 @@ impl eframe::App for FocusDeckApp {
         }
 
         self.render_digest_modal(ctx, &p);
+        self.render_pr_draft_modal(ctx, &p);
+        self.render_repo_map_modal(ctx, &p);
 
-        // Toggleable Bottom-Right Floating Desktop Electronic Egg Pet
-        self.render_floating_desktop_egg(ctx, &p, active_workers, unread_l2.len());
+        // Toggleable Bottom-Right Floating Desktop Electronic Egg Pet (with Micro-Command Popover!)
+        self.render_floating_desktop_egg(ctx, &p, active_workers, &unread_l2);
     }
 }
 

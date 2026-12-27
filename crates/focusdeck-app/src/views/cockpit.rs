@@ -378,6 +378,125 @@ impl FocusDeckApp {
             });
 
             ui.add_space(10.0);
+
+            // ================================================================
+            // P1-7 MULTI-MODEL ARENA + P1-5 BOOMERANG PIPELINE LAUNCHER
+            // ================================================================
+            let races = self.orch.list_arena_races();
+            let lb = self.orch.arena_leaderboard();
+            surface_card(ui, p, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("多模型同题赛马 Arena & Boomerang 接力棒").color(p.fg).strong().size(13.6));
+                    pill_badge(ui, p, &format!("{} 场赛马", races.len()), Tone::Brand);
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_accent(ui, p, "+ 发起新赛马").clicked() {
+                            self.d_arena_mode = true;
+                            self.show_dispatch_modal = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                // Quick Boomerang Pipeline Launcher (`Architect -> Code -> Review`, `Debug -> Code -> Review`, `TDD -> Code -> Review`)
+                ui.horizontal_wrapped(|ui| {
+                    studio_text_input(
+                        ui,
+                        p,
+                        &mut self.boomerang_goal,
+                        "输入目标一键启动 Boomerang 接力流水线（每棒独立权限锁 + 零污染交接）...",
+                        false,
+                        (ui.available_width() - 300.0).max(160.0),
+                    );
+                    for (pid, lbl) in [
+                        ("arch_code_review", "Arch→Code→Rev"),
+                        ("debug_fix_review", "Debug→Code→Rev"),
+                        ("tdd_code_review", "TDD→Code→Rev"),
+                    ] {
+                        if btn_secondary(ui, p, lbl).clicked() {
+                            let goal = std::mem::take(&mut self.boomerang_goal);
+                            match self.orch.start_boomerang_pipeline(pid, &goal) {
+                                Ok(pipe) => {
+                                    self.tab = MainTab::Chat;
+                                    self.set_toast(format!("已启动 Boomerang 流水线「{}」", pipe.name));
+                                }
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                    }
+                });
+
+                if !races.is_empty() {
+                    ui.add_space(8.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(6.0);
+                    for race in races.iter().take(2) {
+                        let ma = self.orch.inspect_arena_contender(&race.contender_a);
+                        let mb = self.orch.inspect_arena_contender(&race.contender_b);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&race.title).color(p.fg).strong().size(12.2));
+                            if let Some(ref w) = race.winner_slot {
+                                pill_badge(ui, p, &format!("胜者 {}", w), Tone::Success);
+                            } else {
+                                pill_badge(ui, p, "双 Worktree 对比中", Tone::Orange);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.columns(2, |cols| {
+                            for (idx, (cont, met)) in [(&race.contender_a, &ma), (&race.contender_b, &mb)].into_iter().enumerate() {
+                                let is_win = race.winner_slot.as_deref() == Some(cont.slot_label.as_str());
+                                tinted_card(&mut cols[idx], p, if is_win { Tone::Success } else { Tone::Neutral }, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        pill_badge(ui, p, &format!("槽位 {}", cont.slot_label), Tone::Brand);
+                                        ui.label(RichText::new(&cont.model_label).color(p.fg).strong().size(11.6));
+                                        pill_badge(ui, p, met.status.as_str(), Tone::Neutral);
+                                    });
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "改动 {} 文件 (+{} -{}) · 成本 {} τ",
+                                            met.changed_files, met.additions, met.deletions, met.weighted_tau
+                                        ))
+                                        .monospace()
+                                        .color(p.fg_muted)
+                                        .size(10.8),
+                                    );
+                                    if !met.summary.is_empty() {
+                                        ui.label(RichText::new(truncate_chars(&met.summary, 70)).color(p.fg_subtle).size(10.6));
+                                    }
+                                    if race.winner_slot.is_none() {
+                                        ui.add_space(4.0);
+                                        if btn_primary(ui, p, &format!("采纳胜者 {} 并清理另一分支", cont.slot_label)).clicked() {
+                                            match self.orch.adopt_arena_winner(&race.id, &cont.slot_label) {
+                                                Ok(msg) => {
+                                                    self.set_toast(msg);
+                                                    self.refresh_workspace_views();
+                                                }
+                                                Err(e) => self.set_toast(e),
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                }
+
+                if !lb.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("本仓模型排行榜:").color(p.fg_muted).strong().size(11.0));
+                        for stat in lb.iter().take(4) {
+                            pill_badge(
+                                ui,
+                                p,
+                                &format!("{} · 胜率 {}% ({}/{}) · 均 {}τ", stat.model_label, stat.win_rate_pct(), stat.wins, stat.races, stat.avg_tau()),
+                                Tone::Success,
+                            );
+                        }
+                    });
+                }
+            });
+
+            ui.add_space(10.0);
             if unread_l2.is_empty() {
                 surface_card(ui, p, |ui| {
                     ui.horizontal(|ui| {

@@ -3,7 +3,10 @@
 //! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — Orca/T3Code parity!
 
 use crate::capabilities::builtin_capability_packs;
+use crate::mcp_client::{call_external_mcp_tool, load_external_mcp_servers};
+use crate::project_rules::glob_matches;
 use crate::secrets_vault::SecretsVault;
+use crate::store::FocusStore;
 use crate::tools::{
     execute_sandboxed_shell_with_secrets, execute_workspace_tool, shell::DEFAULT_SHELL_TIMEOUT_SECS,
     workspace_tool_schemas, ImageAttachment,
@@ -160,6 +163,10 @@ pub struct ByokRequest {
     /// Live indicator for visible Desktop-Control Takeover Banner + emergency pause flag.
     pub desktop_active: Option<Arc<AtomicBool>>,
     pub desktop_paused: Option<Arc<AtomicBool>>,
+    /// P1-5: Optional hard file-glob write restriction enforced by active Role Mode (e.g. Architect -> `*.md`).
+    pub write_globs: Vec<String>,
+    /// P0-1: Optional store reference for outbound `mcp_call` & `use_pack("mcp:<id>")`.
+    pub mcp_store: Option<Arc<FocusStore>>,
 }
 
 #[derive(Debug, Clone)]
@@ -514,6 +521,31 @@ where
                         }
                     }
                     format!("已按需挂载能力包「{}」({})\n规则：{}", def.title, def.id, def.full_instructions)
+                } else if let Some(mcp_id) = pid.strip_prefix("mcp:") {
+                    if let Some(ref st) = req.mcp_store {
+                        if let Some(srv) = load_external_mcp_servers(st).into_iter().find(|s| s.id == mcp_id) {
+                            if let Some(ref mp) = req.mounted_packs {
+                                if let Ok(mut set) = mp.lock() {
+                                    set.insert(pid.to_string());
+                                }
+                            }
+                            let tlist: Vec<String> = srv
+                                .cached_tools
+                                .iter()
+                                .map(|t| format!("- `{}`: {}", t.name, t.description))
+                                .collect();
+                            format!(
+                                "已按需挂载外部 MCP 服务「{}」(server_id=\"{}\")，可调用 `mcp_call`：\n{}",
+                                srv.name,
+                                srv.id,
+                                if tlist.is_empty() { "(尚未探测工具列表)".into() } else { tlist.join("\n") }
+                            )
+                        } else {
+                            format!("未找到外部 MCP 服务 `{}`", mcp_id)
+                        }
+                    } else {
+                        format!("当前上下文未挂载外部 MCP 存储 `{}`", pid)
+                    }
                 } else {
                     format!("未找到能力包 `{}`", pid)
                 };
@@ -529,6 +561,59 @@ where
                 });
                 messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": reply }));
                 continue;
+            }
+
+            if tc.name == "mcp_call" {
+                let sid = parsed_args.get("server_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let tname = parsed_args.get("tool_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let margs = parsed_args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let res = if let Some(ref st) = req.mcp_store {
+                    call_external_mcp_tool(st, sid, tname, margs, req.vault.as_ref())
+                } else {
+                    Err("当前会话未启用外部 MCP Client 存储".into())
+                };
+                let (ok_flag, content) = match res {
+                    Ok(txt) => (true, txt),
+                    Err(e) => (false, format!("MCP 调用失败: {}", e)),
+                };
+                tool_records.push(ToolCallRecord {
+                    id: tc.id.clone(),
+                    name: format!("mcp:{}/{}", sid, tname),
+                    args_summary: tname.to_string(),
+                    result_summary: if ok_flag { "MCP 调用成功".into() } else { "MCP 调用失败".into() },
+                    status: if ok_flag { "done".into() } else { "error".into() },
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    raw_output_chars: content.len(),
+                    compressed_chars: content.len(),
+                });
+                messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": content }));
+                continue;
+            }
+
+            // P1-5: Deterministic Role Mode File-Glob Hard Write Lock (e.g. Architect mode -> `*.md` only!)
+            if matches!(tc.name.as_str(), "write_file" | "edit_file") && !req.write_globs.is_empty() {
+                let raw_p = parsed_args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let rel_p = raw_p.replace('\\', "/").trim_start_matches("./").to_string();
+                let allowed = req.write_globs.iter().any(|g| glob_matches(g, &rel_p));
+                if !allowed {
+                    let msg = format!(
+                        "角色模式 Glob 硬锁拦截：当前模式仅允许修改 [{}]，禁止写入 `{}`。",
+                        req.write_globs.join(", "),
+                        rel_p
+                    );
+                    tool_records.push(ToolCallRecord {
+                        id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        args_summary: rel_p,
+                        result_summary: "角色模式 Glob 拦截".into(),
+                        status: "blocked".into(),
+                        duration_ms: 0,
+                        raw_output_chars: 0,
+                        compressed_chars: 0,
+                    });
+                    messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": msg }));
+                    continue;
+                }
             }
 
             if tc.name == "drop_pack" {

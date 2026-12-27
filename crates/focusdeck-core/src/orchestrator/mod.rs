@@ -9,10 +9,35 @@ mod review;
 mod workers;
 
 use crate::agent::{detect_env_provider_keys, discover_cli_drivers};
+use crate::arena::{
+    adopt_arena_winner as arena_adopt_winner, inspect_contender_metrics, load_arena_leaderboard,
+    load_arena_races, ArenaLiveMetrics, ArenaModelStat, ArenaRace,
+};
 use crate::capabilities::{
     build_capability_prompt_section, guard_permanent_memory_write, list_active_memory_tombstones,
     list_pack_states, record_memory_tombstone_14d, save_pack_mode, CapabilityPackState,
     InputTrustSource, MemoryTombstone, PackMode,
+};
+use crate::mcp_client::{
+    build_external_mcp_prompt_section, call_external_mcp_tool as mcp_call_tool,
+    import_mcp_json as mcp_import_json, load_external_mcp_servers,
+    probe_external_mcp_server as mcp_probe_server, remove_external_mcp_server as mcp_remove_server,
+    set_external_mcp_mode as mcp_set_mode, upsert_external_mcp_server as mcp_upsert_server,
+    ExternalMcpServer,
+};
+use crate::modes::{
+    active_role_mode as modes_active, advance_boomerang_step, clear_active_boomerang,
+    create_boomerang_preset, list_all_role_modes, load_active_boomerang,
+    save_custom_role_mode as modes_save_custom, set_active_role_mode as modes_set_active,
+    BoomerangPipeline, RoleModeDef,
+};
+use crate::project_rules::{
+    create_xyz_project_rule, evaluate_project_rules, RulesEvalReport, DEFAULT_RULES_BUDGET_CHARS,
+};
+use crate::repo_map::{build_repo_map, RepoMapSummary, DEFAULT_REPOMAP_MAX_CHARS};
+use crate::worktree_env::{
+    allocate_worktree_port_slot, ensure_default_worktreeinclude, generate_pr_draft, PrDraft,
+    WorktreePortAllocation,
 };
 use crate::companion::{
     CompanionAction, CompanionRuntime, CompanionState, EggArchetype, FloatingPetMode, GeneAxis,
@@ -68,6 +93,16 @@ pub fn default_state_dir() -> PathBuf {
         .join(".focusdeck-studio-rs")
 }
 
+#[derive(Debug, Clone)]
+pub struct TerminalBlock {
+    pub id: String,
+    pub command: String,
+    pub output: String,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub created_at: String,
+}
+
 pub struct FocusOrchestrator {
     pub state_dir: PathBuf,
     pub store: Arc<FocusStore>,
@@ -76,6 +111,7 @@ pub struct FocusOrchestrator {
     pub streaming_preview: Mutex<String>,
     pub live_heartbeat: Mutex<String>,
     pub terminal_history: Mutex<Vec<(String, String, i32)>>, // (command, full raw output, exit_code)
+    pub terminal_blocks: Mutex<Vec<TerminalBlock>>,
     pub cli_drivers: Mutex<Vec<CliDriverInfo>>,
     pub companion_rt: Mutex<CompanionRuntime>,
     /// Encrypted local secrets vault (locked by default until passphrase unlock).
@@ -91,6 +127,8 @@ pub struct FocusOrchestrator {
     pub desktop_control_paused: Arc<AtomicBool>,
     /// Optional Local Unified API & MCP Gateway handle (OFF by default).
     pub gateway_handle: Mutex<Option<GatewayHandle>>,
+    /// P2-8: Toggle attaching Pure-Rust RepoMap architectural skeleton to prompts.
+    pub attach_repo_map: AtomicBool,
 }
 
 impl FocusOrchestrator {
@@ -157,6 +195,7 @@ impl FocusOrchestrator {
             streaming_preview: Mutex::new(String::new()),
             live_heartbeat: Mutex::new(String::new()),
             terminal_history: Mutex::new(Vec::new()),
+            terminal_blocks: Mutex::new(Vec::new()),
             cli_drivers: Mutex::new(drivers),
             companion_rt: Mutex::new(CompanionRuntime::default()),
             secrets_vault: vault,
@@ -166,6 +205,7 @@ impl FocusOrchestrator {
             desktop_control_active: Arc::new(AtomicBool::new(false)),
             desktop_control_paused: Arc::new(AtomicBool::new(false)),
             gateway_handle: Mutex::new(None),
+            attach_repo_map: AtomicBool::new(false),
         });
         // Non-punitive 48h warm return + real-world holiday/anniversary check
         let mut comp_st = orch.companion_state();
@@ -1746,5 +1786,182 @@ impl FocusOrchestrator {
         };
         self.store.save_workflow(&wf)?;
         Ok(wf)
+    }
+
+    // ========================================================================
+    // P0-1: Pure Rust Outbound MCP Client (Stdio + Streamable HTTP + 3-State Lazy)
+    // ========================================================================
+
+    pub fn list_external_mcp_servers(&self) -> Vec<ExternalMcpServer> {
+        load_external_mcp_servers(&self.store)
+    }
+
+    pub fn upsert_external_mcp_server(&self, srv: ExternalMcpServer) -> Result<ExternalMcpServer> {
+        mcp_upsert_server(&self.store, srv)
+    }
+
+    pub fn remove_external_mcp_server(&self, id: &str) -> Result<bool> {
+        mcp_remove_server(&self.store, id)
+    }
+
+    pub fn set_external_mcp_mode(&self, id: &str, mode: PackMode) -> Result<bool> {
+        mcp_set_mode(&self.store, id, mode)
+    }
+
+    pub fn import_external_mcp_json(&self, raw_json: &str) -> std::result::Result<Vec<ExternalMcpServer>, String> {
+        mcp_import_json(&self.store, raw_json)
+    }
+
+    pub fn probe_external_mcp(&self, id: &str) -> std::result::Result<ExternalMcpServer, String> {
+        mcp_probe_server(&self.store, id, Some(&self.secrets_vault))
+    }
+
+    pub fn call_external_mcp(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> std::result::Result<String, String> {
+        mcp_call_tool(&self.store, server_id, tool_name, arguments, Some(&self.secrets_vault))
+    }
+
+    pub fn external_mcp_prompt_section(&self) -> String {
+        let mounted = self
+            .mounted_packs
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        build_external_mcp_prompt_section(&self.store, &mounted)
+    }
+
+    // ========================================================================
+    // P0-2: Zero-Migration Project-Native Rules Engine
+    // ========================================================================
+
+    pub fn evaluate_workspace_rules(&self, extra_files: &[String]) -> RulesEvalReport {
+        let cwd = self.workspace_dir();
+        let mut ctx_files: Vec<String> = extra_files.to_vec();
+        let (_, _, diffs) = crate::git::get_workspace_diff(&cwd);
+        for d in diffs {
+            if !ctx_files.contains(&d.path) {
+                ctx_files.push(d.path);
+            }
+        }
+        evaluate_project_rules(&cwd, &ctx_files, DEFAULT_RULES_BUDGET_CHARS)
+    }
+
+    pub fn create_workspace_rule(
+        &self,
+        name: &str,
+        description: &str,
+        globs: &[String],
+        body: &str,
+    ) -> std::result::Result<String, String> {
+        create_xyz_project_rule(&self.workspace_dir(), name, description, globs, body)
+    }
+
+    // ========================================================================
+    // P0-3: Parallel Worktree Production Loop (Port Deconfliction & PR Draft)
+    // ========================================================================
+
+    pub fn current_worktree_port_allocation(&self) -> WorktreePortAllocation {
+        let cwd = self.workspace_dir();
+        let cwd_str = cwd.to_string_lossy().to_string();
+        let is_primary = !cwd_str.contains(".focusdeck-worktrees");
+        allocate_worktree_port_slot(&cwd_str, is_primary)
+    }
+
+    pub fn ensure_worktreeinclude(&self) -> std::result::Result<String, String> {
+        ensure_default_worktreeinclude(&self.workspace_dir())
+    }
+
+    pub fn generate_workspace_pr_draft(&self) -> PrDraft {
+        let cwd = self.workspace_dir();
+        let tasks = self.store.list_tasks();
+        generate_pr_draft(&cwd, &tasks)
+    }
+
+    // ========================================================================
+    // P1-5: Custom Role Modes + Hard Permission Locks + Boomerang Pipelines
+    // ========================================================================
+
+    pub fn list_role_modes(&self) -> Vec<RoleModeDef> {
+        list_all_role_modes(&self.store)
+    }
+
+    pub fn active_role_mode(&self) -> RoleModeDef {
+        modes_active(&self.store)
+    }
+
+    pub fn set_active_role_mode(&self, mode_id: &str) -> std::result::Result<RoleModeDef, String> {
+        modes_set_active(&self.store, mode_id)
+    }
+
+    pub fn save_custom_role_mode(&self, def: RoleModeDef) -> std::result::Result<RoleModeDef, String> {
+        modes_save_custom(&self.store, def)
+    }
+
+    pub fn start_boomerang_pipeline(
+        &self,
+        preset_id: &str,
+        goal: &str,
+    ) -> std::result::Result<BoomerangPipeline, String> {
+        create_boomerang_preset(&self.store, preset_id, goal)
+    }
+
+    pub fn active_boomerang_pipeline(&self) -> Option<BoomerangPipeline> {
+        load_active_boomerang(&self.store)
+    }
+
+    pub fn advance_boomerang_pipeline(
+        &self,
+        handoff_summary: &str,
+    ) -> std::result::Result<Option<BoomerangPipeline>, String> {
+        advance_boomerang_step(&self.store, handoff_summary)
+    }
+
+    pub fn clear_boomerang_pipeline(&self) {
+        clear_active_boomerang(&self.store);
+    }
+
+    // ========================================================================
+    // P1-7: Multi-Model Arena Leaderboard & Winner Adoption
+    // ========================================================================
+
+    pub fn list_arena_races(&self) -> Vec<ArenaRace> {
+        load_arena_races(&self.store)
+    }
+
+    pub fn inspect_arena_contender(&self, c: &crate::arena::ArenaContender) -> ArenaLiveMetrics {
+        inspect_contender_metrics(&self.store, c)
+    }
+
+    pub fn arena_leaderboard(&self) -> Vec<ArenaModelStat> {
+        load_arena_leaderboard(&self.store)
+    }
+
+    pub fn adopt_arena_winner(
+        &self,
+        race_id: &str,
+        winner_slot: &str,
+    ) -> std::result::Result<String, String> {
+        arena_adopt_winner(&self.store, &self.workspace_dir(), race_id, winner_slot)
+    }
+
+    // ========================================================================
+    // P2-8: Pure-Rust Zero-Dep RepoMap Indexer
+    // ========================================================================
+
+    pub fn build_workspace_repo_map(&self) -> RepoMapSummary {
+        build_repo_map(&self.workspace_dir(), DEFAULT_REPOMAP_MAX_CHARS)
+    }
+
+    pub fn repo_map_attached(&self) -> bool {
+        self.attach_repo_map.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_repo_map_attached(&self, enabled: bool) {
+        self.attach_repo_map
+            .store(enabled, std::sync::atomic::Ordering::SeqCst);
     }
 }

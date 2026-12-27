@@ -141,6 +141,7 @@ pub fn create_isolated_worktree(repo_cwd: &Path, task_id: &str) -> Option<Worktr
     let wt_str = wt_path.to_string_lossy().to_string();
 
     if run_git(repo_cwd, &["worktree", "add", "-b", &branch, &wt_str, "HEAD"]).is_ok() {
+        let _ = crate::worktree_env::apply_worktreeinclude(repo_cwd, &wt_path);
         Some(WorktreeInfo {
             repo_cwd: repo_cwd.to_string_lossy().to_string(),
             worktree_path: wt_str,
@@ -382,6 +383,7 @@ pub fn fork_worktree_from_commit(
     let branch = format!("focusdeck/fork-{}", tag);
     let wt_str = wt_path.to_string_lossy().to_string();
     run_git(repo_cwd, &["worktree", "add", "-b", &branch, &wt_str, commit_hash])?;
+    let _ = crate::worktree_env::apply_worktreeinclude(repo_cwd, &wt_path);
     Ok(WorktreeInfo {
         repo_cwd: repo_cwd.to_string_lossy().to_string(),
         worktree_path: wt_str,
@@ -533,16 +535,33 @@ pub fn create_named_worktree(
     let wt_str = wt_path.to_string_lossy().to_string();
     let start_ref = base_ref.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("HEAD");
     run_git(repo_cwd, &["worktree", "add", "-b", clean_branch, &wt_str, start_ref])?;
+    let inc_report = crate::worktree_env::apply_worktreeinclude(repo_cwd, &wt_path);
 
-    let mut setup_out = None;
+    let mut setup_out = if inc_report.copied_files.is_empty() {
+        None
+    } else {
+        Some(format!(
+            ".worktreeinclude 自动注入 {} 个本地文件 ({})",
+            inc_report.copied_files.len(),
+            inc_report.copied_files.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+        ))
+    };
     if let Some(cmd) = setup_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+        let port_alloc = crate::worktree_env::allocate_worktree_port_slot(&wt_str, false);
         let out = if cfg!(target_os = "windows") {
-            Command::new("powershell")
-                .args(["-NoProfile", "-Command", cmd])
-                .current_dir(&wt_path)
-                .output()
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-Command", cmd]).current_dir(&wt_path);
+            for (k, v) in port_alloc.to_env_map() {
+                c.env(k, v);
+            }
+            c.output()
         } else {
-            Command::new("sh").args(["-c", cmd]).current_dir(&wt_path).output()
+            let mut c = Command::new("sh");
+            c.args(["-c", cmd]).current_dir(&wt_path);
+            for (k, v) in port_alloc.to_env_map() {
+                c.env(k, v);
+            }
+            c.output()
         };
         match out {
             Ok(o) => {
@@ -553,13 +572,23 @@ pub fn create_named_worktree(
                 )
                 .trim()
                 .to_string();
-                setup_out = Some(if o.status.success() {
+                let msg = if o.status.success() {
                     format!("Setup 成功: {}", s.chars().take(160).collect::<String>())
                 } else {
                     format!("Setup 警告(exit {:?}): {}", o.status.code(), s.chars().take(160).collect::<String>())
+                };
+                setup_out = Some(match setup_out {
+                    Some(prev) => format!("{} · {}", prev, msg),
+                    None => msg,
                 });
             }
-            Err(e) => setup_out = Some(format!("Setup 启动失败: {}", e)),
+            Err(e) => {
+                let msg = format!("Setup 启动失败: {}", e);
+                setup_out = Some(match setup_out {
+                    Some(prev) => format!("{} · {}", prev, msg),
+                    None => msg,
+                });
+            }
         }
     }
 
@@ -625,4 +654,130 @@ pub fn create_github_pr(cwd: &Path, title: &str, body: &str) -> Result<String, S
             err
         })
     }
+}
+
+// ============================================================================
+// P0-4: Granular Hunk-Level Diff Review (Stage Hunk / Discard Hunk)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct DiffHunk {
+    pub index: usize,
+    pub header: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub raw_patch: String,
+}
+
+/// Parses unstaged working-tree unified diff of `rel_path` into independently actionable Hunk patches.
+pub fn parse_file_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
+    if !is_git_repo(cwd) {
+        return vec![];
+    }
+    let patch = run_git(cwd, &["diff", "--no-color", "--", rel_path]).unwrap_or_default();
+    if patch.trim().is_empty() {
+        return vec![];
+    }
+    let mut file_header = String::new();
+    let mut hunks_raw: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_hunk = false;
+
+    for line in patch.lines() {
+        if line.starts_with("@@ ") {
+            in_hunk = true;
+            hunks_raw.push((line.to_string(), vec![line.to_string()]));
+        } else if !in_hunk {
+            file_header.push_str(line);
+            file_header.push('\n');
+        } else if let Some(last) = hunks_raw.last_mut() {
+            last.1.push(line.to_string());
+        }
+    }
+
+    hunks_raw
+        .into_iter()
+        .enumerate()
+        .map(|(index, (header, lines))| {
+            let mut additions = 0usize;
+            let mut deletions = 0usize;
+            for l in lines.iter().skip(1) {
+                if l.starts_with('+') && !l.starts_with("+++") {
+                    additions += 1;
+                } else if l.starts_with('-') && !l.starts_with("---") {
+                    deletions += 1;
+                }
+            }
+            let mut raw_patch = file_header.clone();
+            for l in &lines {
+                raw_patch.push_str(l);
+                raw_patch.push('\n');
+            }
+            DiffHunk {
+                index,
+                header,
+                additions,
+                deletions,
+                raw_patch,
+            }
+        })
+        .collect()
+}
+
+fn run_git_apply_stdin(cwd: &Path, args: &[&str], patch: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法启动 git apply: {}", e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("写入 patch 失败: {}", e))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 git apply 失败: {}", e))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Surgically stages ONLY hunk `hunk_index` of `rel_path` into the Git index (`git apply --cached`).
+pub fn stage_diff_hunk(cwd: &Path, rel_path: &str, hunk_index: usize) -> Result<String, String> {
+    let hunks = parse_file_diff_hunks(cwd, rel_path);
+    let Some(h) = hunks.into_iter().find(|x| x.index == hunk_index) else {
+        return Err(format!("未找到 {} 的第 {} 处未暂存 Hunk（可能已暂存或未跟踪）", rel_path, hunk_index + 1));
+    };
+    run_git_apply_stdin(cwd, &["apply", "--cached", "--recount"], &h.raw_patch)?;
+    Ok(format!(
+        "已精准暂存 {} 的 Hunk #{} (+{} -{})",
+        rel_path,
+        hunk_index + 1,
+        h.additions,
+        h.deletions
+    ))
+}
+
+/// Surgically reverts ONLY hunk `hunk_index` of `rel_path` in the working tree (`git apply -R`),
+/// preserving all other edits in the exact same file!
+pub fn discard_diff_hunk(cwd: &Path, rel_path: &str, hunk_index: usize) -> Result<String, String> {
+    let hunks = parse_file_diff_hunks(cwd, rel_path);
+    let Some(h) = hunks.into_iter().find(|x| x.index == hunk_index) else {
+        return Err(format!("未找到 {} 的第 {} 处未暂存 Hunk", rel_path, hunk_index + 1));
+    };
+    run_git_apply_stdin(cwd, &["apply", "-R", "--recount"], &h.raw_patch)?;
+    Ok(format!(
+        "已精准撤销 {} 的 Hunk #{} (+{} -{})，其余修改完好保留",
+        rel_path,
+        hunk_index + 1,
+        h.additions,
+        h.deletions
+    ))
 }

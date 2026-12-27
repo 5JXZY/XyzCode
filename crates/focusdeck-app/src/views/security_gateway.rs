@@ -13,6 +13,8 @@ use focusdeck_core::local_gateway::{
     create_scoped_api_token, generate_remote_pairing_code, list_api_tokens, list_paired_devices,
     revoke_api_token, revoke_paired_device, DEFAULT_GATEWAY_PORT,
 };
+use focusdeck_core::mcp_client::{ExternalMcpServer, McpTransport};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 impl FocusDeckApp {
@@ -29,8 +31,8 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            "安全保险箱 · 能力包 · 网关与配对",
-            "三态能力包 · PBKDF2 加密保险箱 · 作用域本地 API/MCP 网关与 6 位配对桥",
+            "安全 · 外部 MCP · 项目规则与网关",
+            "出站 MCP Client · 仓库原生规则引擎 · 三态能力包 · 加密保险箱 · 统一 API/MCP 网关与远端配对",
             |ui| {
                 pill_badge(
                     ui,
@@ -57,7 +59,246 @@ impl FocusDeckApp {
             .id_salt("xyzcode_security_gateway_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Balanced 2-Column Masonry: zero awkward vertical blank space!
+                // ================================================================
+                // ROW 1 (Above the Fold): P0-1 Outbound MCP Client (Left) + P0-2/3 Project Rules & Worktree Env (Right)
+                // ================================================================
+                ui.columns(2, |cols| {
+                    // LEFT: P0-1 Outbound MCP Client (Stdio + Streamable HTTP + 3-State Lazy)
+                    surface_card(&mut cols[0], p, |ui| {
+                        let mcp_list = self.orch.list_external_mcp_servers();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("外部 MCP Client 连接器 (P0-1)").color(p.fg).strong().size(13.6));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                pill_badge(ui, p, &format!("已连 {} 服", mcp_list.len()), Tone::Brand);
+                                if btn_ghost(ui, p, if self.show_mcp_import { "收起导入" } else { "导入 mcp.json" }).clicked() {
+                                    self.show_mcp_import = !self.show_mcp_import;
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new("纯 Rust 出站直连外部 MCP（GitHub / Postgres / Context7 / Figma）；默认「清单」1 行索引省 95% Token，支持 $XYZ_SECRET_* 零明文密钥注入。")
+                                .color(p.fg_muted)
+                                .size(11.0),
+                        );
+                        ui.add_space(6.0);
+
+                        if self.show_mcp_import {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.mcp_import_json)
+                                    .desired_rows(3)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("粘贴 Cursor / Claude Code 的 {\"mcpServers\": {...}} JSON..."),
+                            );
+                            ui.add_space(4.0);
+                            if btn_primary(ui, p, "一键导入全部 MCP Server").clicked() {
+                                let raw = std::mem::take(&mut self.mcp_import_json);
+                                match self.orch.import_external_mcp_json(&raw) {
+                                    Ok(added) => {
+                                        self.show_mcp_import = false;
+                                        self.set_toast(format!("成功导入 {} 个外部 MCP Server（已默认设为清单省 Token）", added.len()));
+                                    }
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                            ui.add_space(6.0);
+                            hairline_divider(ui, p);
+                            ui.add_space(6.0);
+                        }
+
+                        // Quick Add Single MCP Server Form (clean 2-row layout — exact symmetry with right card!)
+                        ui.horizontal(|ui| {
+                            studio_text_input(ui, p, &mut self.mcp_new_name, "名称 (如 context7)", false, (ui.available_width() - 158.0).max(80.0));
+                            if (if self.mcp_new_is_http { btn_accent(ui, p, "HTTP") } else { btn_ghost(ui, p, "HTTP") }).clicked() {
+                                self.mcp_new_is_http = true;
+                            }
+                            if (if !self.mcp_new_is_http { btn_accent(ui, p, "Stdio") } else { btn_ghost(ui, p, "Stdio") }).clicked() {
+                                self.mcp_new_is_http = false;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let ep_hint = if self.mcp_new_is_http { "Streamable HTTP URL (https://.../mcp)" } else { "命令 (如 npx)" };
+                            studio_text_input(ui, p, &mut self.mcp_new_endpoint, ep_hint, false, (ui.available_width() - 92.0).max(90.0));
+                            if btn_primary(ui, p, "添加").clicked()
+                                && !self.mcp_new_name.trim().is_empty()
+                                && !self.mcp_new_endpoint.trim().is_empty()
+                            {
+                                let args: Vec<String> = self
+                                    .mcp_new_args
+                                    .split_whitespace()
+                                    .map(String::from)
+                                    .collect();
+                                let srv = ExternalMcpServer {
+                                    id: String::new(),
+                                    name: self.mcp_new_name.trim().to_string(),
+                                    transport: if self.mcp_new_is_http {
+                                        McpTransport::StreamableHttp
+                                    } else {
+                                        McpTransport::Stdio
+                                    },
+                                    command: if self.mcp_new_is_http { String::new() } else { self.mcp_new_endpoint.trim().to_string() },
+                                    args,
+                                    url: if self.mcp_new_is_http { self.mcp_new_endpoint.trim().to_string() } else { String::new() },
+                                    env_or_headers: BTreeMap::new(),
+                                    mode: PackMode::Manifest,
+                                    cached_tools: vec![],
+                                    last_status: "已添加 (点击探测工具)".into(),
+                                    last_synced_at: None,
+                                };
+                                match self.orch.upsert_external_mcp_server(srv) {
+                                    Ok(s) => {
+                                        self.mcp_new_name.clear();
+                                        self.mcp_new_endpoint.clear();
+                                        self.mcp_new_args.clear();
+                                        self.set_toast(format!("已添加外部 MCP「{}」", s.name));
+                                    }
+                                    Err(e) => self.set_toast(format!("添加失败: {}", e)),
+                                }
+                            }
+                        });
+                        if !self.mcp_new_is_http {
+                            ui.add_space(4.0);
+                            studio_text_input(ui, p, &mut self.mcp_new_args, "Stdio 启动参数（空格分隔，如 -y @upstash/context7-mcp）", false, f32::INFINITY);
+                        }
+
+                        ui.add_space(6.0);
+                        if mcp_list.is_empty() {
+                            ui.label(RichText::new("暂无外部 MCP Server；可直接粘贴 Cursor / Claude 的 mcp.json 一键迁入。").color(p.fg_subtle).size(11.0));
+                        } else {
+                            for srv in mcp_list {
+                                Frame::NONE
+                                    .fill(p.card_elevated)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(9, 6))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&srv.name).color(p.fg).strong().size(11.6));
+                                            pill_badge(ui, p, srv.transport.label(), Tone::Neutral);
+                                            pill_badge(ui, p, &format!("{} 工具", srv.cached_tools.len()), Tone::Success);
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                if btn_ghost(ui, p, "×").clicked() {
+                                                    let _ = self.orch.remove_external_mcp_server(&srv.id);
+                                                }
+                                                if btn_ghost(ui, p, "探测").clicked() {
+                                                    match self.orch.probe_external_mcp(&srv.id) {
+                                                        Ok(u) => self.set_toast(format!("MCP「{}」{}", u.name, u.last_status)),
+                                                        Err(e) => self.set_toast(format!("探测失败: {}", e)),
+                                                    }
+                                                }
+                                                for mode in [PackMode::Off, PackMode::Manifest, PackMode::AlwaysOn] {
+                                                    let act = srv.mode == mode;
+                                                    if (if act { btn_accent(ui, p, mode.label_zh()) } else { btn_ghost(ui, p, mode.label_zh()) }).clicked() {
+                                                        let _ = self.orch.set_external_mcp_mode(&srv.id, mode);
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        ui.label(RichText::new(&srv.last_status).color(p.fg_subtle).size(10.4));
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        }
+                    });
+
+                    // RIGHT: P0-2 Zero-Migration Project Rules + P0-3 Worktree Env & Port Deconfliction
+                    surface_card(&mut cols[1], p, |ui| {
+                        let rep = self.rules_report.clone();
+                        let port_alloc = self.orch.current_worktree_port_allocation();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("仓库原生规则引擎 & Worktree 环境 (P0-2/3)").color(p.fg).strong().size(13.6));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "↻ 重扫").clicked() {
+                                    self.rules_report = self.orch.evaluate_workspace_rules(&[]);
+                                    self.set_toast(format!("已扫描仓库规则：命中 {} / {}", self.rules_report.active_count, self.rules_report.discovered.len()));
+                                }
+                                pill_badge(
+                                    ui,
+                                    p,
+                                    &format!("~{} tok", rep.estimated_tokens),
+                                    if rep.over_budget { Tone::Danger } else { Tone::Success },
+                                );
+                            });
+                        });
+                        ui.label(
+                            RichText::new("自动识别 AGENTS.md / CLAUDE.md / .cursorrules / .cursor/rules/*.mdc / .xyzcode/rules/*.md，按文件 Glob 精准触发并严控预算。")
+                                .color(p.fg_muted)
+                                .size(11.0),
+                        );
+                        ui.add_space(6.0);
+
+                        if rep.discovered.is_empty() {
+                            ui.label(RichText::new("当前仓库尚未检测到项目规则文件，可在下方一键创建 .xyzcode/rules/*.md。").color(p.fg_subtle).size(11.0));
+                        } else {
+                            for rule in rep.discovered.iter().take(6) {
+                                ui.horizontal_wrapped(|ui| {
+                                    pill_badge(
+                                        ui,
+                                        p,
+                                        if rule.active { "已激活" } else { "待命中" },
+                                        if rule.active { Tone::Success } else { Tone::Neutral },
+                                    );
+                                    ui.label(RichText::new(&rule.rel_path).monospace().color(p.fg).strong().size(11.0));
+                                    ui.label(
+                                        RichText::new(format!("({} · {} 字)", rule.trigger.label(), rule.char_count))
+                                            .color(p.fg_subtle)
+                                            .size(10.4),
+                                    );
+                                });
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            studio_text_input(ui, p, &mut self.rule_new_name, "规则名 (rust-api)", false, 118.0);
+                            studio_text_input(ui, p, &mut self.rule_new_globs, "Glob (src/**, *.rs)", false, (ui.available_width() - 8.0).max(90.0));
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            studio_text_input(ui, p, &mut self.rule_new_body, "规则正文内容（留空将使用推荐工程规范模板）", false, (ui.available_width() - 92.0).max(100.0));
+                            if btn_accent(ui, p, "+ 新建规则").clicked() && !self.rule_new_name.trim().is_empty() {
+                                let globs: Vec<String> = self
+                                    .rule_new_globs
+                                    .split(',')
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                let body = if self.rule_new_body.trim().is_empty() {
+                                    "遵循模块单一职责、错误必须显式处理、不得修改既有测试。".to_string()
+                                } else {
+                                    std::mem::take(&mut self.rule_new_body)
+                                };
+                                match self.orch.create_workspace_rule(&self.rule_new_name, &self.rule_new_name, &globs, &body) {
+                                    Ok(path) => {
+                                        self.rule_new_name.clear();
+                                        self.rule_new_globs.clear();
+                                        self.rules_report = self.orch.evaluate_workspace_rules(&[]);
+                                        self.set_toast(format!("已创建项目规则 {}", path));
+                                    }
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                        });
+
+                        ui.add_space(8.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Worktree 端口防撞车 & .worktreeinclude").color(p.fg).strong().size(11.8));
+                            pill_badge(ui, p, &format!("PORT {} · VITE {}", port_alloc.port, port_alloc.vite_port), Tone::Brand);
+                            if btn_secondary(ui, p, "生成 .worktreeinclude").clicked() {
+                                match self.orch.ensure_worktreeinclude() {
+                                    Ok(m) => self.set_toast(m),
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                        });
+                    });
+                });
+
+                ui.add_space(10.0);
+
+                // Balanced 2-Column Masonry Row 2: Capability Packs / Gateway (Left) + Vault / Pairing (Right)
                 ui.columns(2, |cols| {
                     // ================================================================
                     // LEFT COLUMN: Card 1 (3-State Capability Packs) + Card 3 (Local API/MCP Gateway)

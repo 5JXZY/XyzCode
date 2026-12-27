@@ -12,10 +12,13 @@ use focusdeck_core::git::{
 };
 use focusdeck_core::notify::all_channel_specs;
 use focusdeck_core::orchestrator::FocusOrchestrator;
+use focusdeck_core::project_rules::RulesEvalReport;
+use focusdeck_core::repo_map::RepoMapSummary;
 use focusdeck_core::tools::ImageAttachment;
 use focusdeck_core::types::{
     provider_presets, ComputeProfile, InteractionMode, VerbatimRecallHit, COORDINATOR_SESSION_ID,
 };
+use focusdeck_core::worktree_env::PrDraft;
 use std::collections::{HashMap, HashSet};
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
@@ -102,6 +105,32 @@ pub(crate) struct FocusDeckApp {
     pub(crate) vault_new_note: String,
     pub(crate) gw_token_label: String,
     pub(crate) gw_last_created_token: Option<String>,
+    // P0-1 Outbound MCP Client form state
+    pub(crate) mcp_new_name: String,
+    pub(crate) mcp_new_is_http: bool,
+    pub(crate) mcp_new_endpoint: String,
+    pub(crate) mcp_new_args: String,
+    pub(crate) mcp_import_json: String,
+    pub(crate) show_mcp_import: bool,
+    // P0-2 Zero-Migration Project Rules cache & form
+    pub(crate) rules_report: RulesEvalReport,
+    pub(crate) rule_new_name: String,
+    pub(crate) rule_new_globs: String,
+    pub(crate) rule_new_body: String,
+    // P0-3 PR Draft modal
+    pub(crate) pr_draft_modal: Option<PrDraft>,
+    // P1-5 Boomerang pipeline goal input
+    pub(crate) boomerang_goal: String,
+    // P1-6 Warp Block Terminal expanded set
+    pub(crate) expanded_term_blocks: HashSet<String>,
+    // P1-7 Multi-Model Arena dispatch state
+    pub(crate) d_arena_mode: bool,
+    pub(crate) d_arena_prov_a: String,
+    pub(crate) d_arena_prov_b: String,
+    // P2-8 Pure-Rust RepoMap preview & Floating Pet Micro-Command Popover
+    pub(crate) repo_map_modal: Option<RepoMapSummary>,
+    pub(crate) floating_pet_expanded: bool,
+    pub(crate) floating_pet_quick_q: String,
 
     // Dispatch modal
     pub(crate) show_dispatch_modal: bool,
@@ -264,6 +293,14 @@ impl FocusDeckApp {
         let file_entries = list_workspace_entries(&cwd, "");
         let worktrees = list_git_worktrees(&cwd);
         let flat_files = orch.list_workspace_files_flat(240);
+        let rules_report = orch.evaluate_workspace_rules(&[]);
+        let all_provs_init = orch.store.list_providers();
+        let init_arena_a = all_provs_init.first().map(|x| x.id.clone()).unwrap_or_default();
+        let init_arena_b = all_provs_init
+            .get(1)
+            .or_else(|| all_provs_init.first())
+            .map(|x| x.id.clone())
+            .unwrap_or_default();
         let show_cmd_palette = std::env::var("FOCUSDECK_SNAPSHOT_PALETTE").ok().as_deref() == Some("1");
         let comp_st = orch.companion_state();
         let snap_adopt = std::env::var("FOCUSDECK_SNAPSHOT_ADOPT").ok().as_deref() == Some("1");
@@ -344,6 +381,25 @@ impl FocusDeckApp {
             vault_new_note: String::new(),
             gw_token_label: String::new(),
             gw_last_created_token: None,
+            mcp_new_name: String::new(),
+            mcp_new_is_http: true,
+            mcp_new_endpoint: String::new(),
+            mcp_new_args: String::new(),
+            mcp_import_json: String::new(),
+            show_mcp_import: false,
+            rules_report,
+            rule_new_name: String::new(),
+            rule_new_globs: String::new(),
+            rule_new_body: String::new(),
+            pr_draft_modal: None,
+            boomerang_goal: String::new(),
+            expanded_term_blocks: HashSet::new(),
+            d_arena_mode: false,
+            d_arena_prov_a: init_arena_a,
+            d_arena_prov_b: init_arena_b,
+            repo_map_modal: None,
+            floating_pet_expanded: snapshot_force_floating_overlay,
+            floating_pet_quick_q: String::new(),
             show_dispatch_modal: false,
             d_title: String::new(),
             d_prompt: String::new(),
@@ -461,6 +517,7 @@ impl FocusDeckApp {
         self.file_entries = list_workspace_entries(&cwd, &self.rel_dir);
         self.worktrees = list_git_worktrees(&cwd);
         self.flat_files = self.orch.list_workspace_files_flat(240);
+        self.rules_report = self.orch.evaluate_workspace_rules(&[]);
     }
 
     /// Executes 0-Token local slash commands typed in the Orca composer (`/fork`, `/gc`, `/compact`, `/digest`, `/evolve`, `/mode`, `/term`).
@@ -544,6 +601,43 @@ impl FocusDeckApp {
             }
             "/gateway" => {
                 self.tab = MainTab::Gateway;
+                true
+            }
+            "/rules" => {
+                self.rules_report = self.orch.evaluate_workspace_rules(&[]);
+                self.tab = MainTab::Gateway;
+                self.set_toast(format!(
+                    "已扫描仓库规则：发现 {} 条，激活 {} 条 (~{} tok)",
+                    self.rules_report.discovered.len(),
+                    self.rules_report.active_count,
+                    self.rules_report.estimated_tokens
+                ));
+                true
+            }
+            "/repomap" => {
+                let rmap = self.orch.build_workspace_repo_map();
+                self.set_toast(format!(
+                    "RepoMap 构建完成：扫描 {} 文件，提取 {} 符号 (~{} tok)",
+                    rmap.files_scanned, rmap.symbols_extracted, rmap.estimated_tokens
+                ));
+                self.repo_map_modal = Some(rmap);
+                true
+            }
+            "/pr" => {
+                self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                true
+            }
+            "/role" => {
+                let target = parts.next().unwrap_or("code");
+                match self.orch.set_active_role_mode(target) {
+                    Ok(m) => self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline)),
+                    Err(e) => self.set_toast(e),
+                }
+                true
+            }
+            "/arena" => {
+                self.d_arena_mode = true;
+                self.show_dispatch_modal = true;
                 true
             }
             _ => false,

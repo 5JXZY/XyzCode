@@ -1,6 +1,22 @@
-# XyzCode (v1.2.0 · 100% Pure Rust Native AI Focus Workbench)
+# XyzCode (v2.0.0 · 100% Pure Rust Native AI Focus Workbench)
 
-> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.6 MB` + `xyzcode.exe ~4.6 MB`），集注意力调度、安全保险箱、上下文银行、任务预言机、本地 API/MCP 网关与 240 形态典藏数码电子宠物于一体。
+> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.9 MB` + `xyzcode.exe ~4.8 MB`），集 **出站 MCP Client、零迁移项目规则引擎、并行 Worktree 生产闭环、Hunk 级 Diff 手术刀、自定义硬权限 Mode + Boomerang 接力、Warp 级 Block 块状终端、多模型同题赛马 Arena、纯 Rust RepoMap 骨架索引、安全保险箱与 240 形态典藏电子宠物** 于一体。
+
+---
+
+## v2.0.0 全新八大核心升级（全面超越主流竞品）
+
+### P0 工程闭环四件套（零阻力替代 Cursor / Claude Code / Conductor）
+- **出站 MCP Client (`mcp_client.rs`, `Ctrl+9`)**：100% 纯 Rust 实现 **Stdio 子进程 + Streamable HTTP** 双传输，一键导入标准 `mcp.json`（Cursor / Windsurf / Claude Code 无缝迁入）；与三态能力包深度融合，默认 `清单` 仅占 1 行索引省 95% Token，并支持 `$XYZ_SECRET_*` 保险箱零明文密钥注入。
+- **零迁移项目规则引擎 (`project_rules.rs`)**：自动扫描并兼容仓库内已有的 `AGENTS.md`、`CLAUDE.md`、`.cursorrules`、`.windsurfrules`、`.clinerules`、`.cursor/rules/*.mdc` 与 `.xyzcode/rules/*.md`；纯 Rust 实现 `**/*` Glob 路径精准按需触发 + Token 预算仪表盘。
+- **并行 Worktree 生产闭环 (`worktree_env.rs`)**：创建 Worktree 时自动按 `.worktreeinclude` 注入 gitignored `.env` / 本地配置；确定性端口防撞车分配器（`XYZ_SLOT`, `XYZ_PORT_OFFSET`, `PORT`, `VITE_PORT`, `APP_PORT`）；`All Changes` 顶栏一键生成含单测与成本证据的 **PR 摘要 / 调用 `gh pr create`**。
+- **Diff 手术刀块级审阅 (`git.rs` + `views/diff.rs`)**：每个 `@@ ... @@` Hunk 头部内置 **`✓ 暂存块`** (`git apply --cached`)、**`↩ 撤销块`** (`git apply -R`) 与 **`💬 旁问`**（直发 `/side` 零污染抽屉解读风险），精细保留好改动、外科切除坏漂移。
+
+### P1 & P2 生产力放大器与护城河
+- **自定义专业 Role Modes + Boomerang 接力棒 (`modes.rs`)**：内置 **Code / Architect / Debug / Review / TDD** 五大模式及自定义模式；`Architect` 硬锁仅允许编辑 `*.md/docs/**` 且禁跑 Shell，`Review` 严格只读 0 写入；一键启动 **`Arch → Code → Review` / `Debug → Code → Review` / `TDD → Code → Review`** Boomerang 接力流水线。
+- **Warp 级 Block 块状终端 (`views/chat.rs`)**：每条命令独立成折叠卡片（耗时 ms / 退出码胶囊 / Worktree 防撞车端口徽章），附带 **`▶ 重跑`** · **`复制`** · **`✨ AI 排障`**（失败块自动高亮，直发 `/side` 定位根因）· **`存银行`**。
+- **多模型同题赛马 Arena (`arena.rs`)**：`Ctrl+K` 一键开启 **⚔️ 双模型赛马**，在 2 个隔离 Worktree 中并发派出 Model A 与 Model B，在拍板台并排对比改动行数、状态与真实 `τ` 成本，一键 **「🏆 采纳胜者并自动清理另一分支」** 并沉淀本仓模型排行榜。
+- **纯 Rust 零依赖 RepoMap 骨架索引 + 悬浮蛋桌面微入口 (`repo_map.rs` + `floating_pet.rs`)**：无 Tree-sitter/C 依赖提取多语言公有符号并压成 <1.5k Token 骨架图一键挂载；桌面右下角悬浮蛋新增 **`⚡ 速问/审批`** 微抽屉，不切主窗口即可直接在桌面上 **一键审批 L2 拍板卡** 或 **`/side` 零污染速问**！
 
 ---
 
@@ -40,27 +56,25 @@
 ## 快速构建与常用命令
 
 ```powershell
-# 运行全部 33 项核心单元测试与回环 E2E 测试
+# 运行全部 37 项核心单元测试与回环 E2E 测试
 cargo test --workspace
 
 # 编译单文件原生 Release 二进制（0 非 Rust 源码文件）
 cargo build --release --workspace
 
-# 启动 XyzCode 原生 GPU 桌面工作台 (~7.6 MB)
+# 启动 XyzCode 原生 GPU 桌面工作台
 .\target\release\xyzcode-studio.exe
 
-# XyzCode 纯 Rust CLI 常用指令
+# XyzCode v2.0 纯 Rust CLI 常用指令
 .\target\release\xyzcode.exe status
-.\target\release\xyzcode.exe doctor
-.\target\release\xyzcode.exe side "解释一下 0.60E 软压策略"
-.\target\release\xyzcode.exe new-part "阶段二重构"
+.\target\release\xyzcode.exe mcp-client list
+.\target\release\xyzcode.exe rules
+.\target\release\xyzcode.exe role architect
+.\target\release\xyzcode.exe repomap
+.\target\release\xyzcode.exe pr-draft
+.\target\release\xyzcode.exe arena
 .\target\release\xyzcode.exe draft-oracle "重构并发调度器并补全单测"
-.\target\release\xyzcode.exe bank-stats
-.\target\release\xyzcode.exe notify policy
 .\target\release\xyzcode.exe pet-float desktop
-.\target\release\xyzcode.exe pack list
-.\target\release\xyzcode.exe gateway token "Cursor MCP"
-.\target\release\xyzcode.exe pair
 ```
 
 ---

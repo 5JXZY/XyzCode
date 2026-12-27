@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v1.1.0 · MITNC-1.0)");
+            println!("XyzCode (Pure Rust v2.0.0 · MITNC-1.0)");
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -770,9 +770,93 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        "mcp-client" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "import" => {
+                    let file = args.get(2).map(String::as_str).unwrap_or("");
+                    let raw = std::fs::read_to_string(file)?;
+                    match orch.import_external_mcp_json(&raw) {
+                        Ok(added) => println!("已导入 {} 个外部 MCP Server", added.len()),
+                        Err(e) => eprintln!("导入失败: {}", e),
+                    }
+                }
+                "probe" => {
+                    let id = args.get(2).map(String::as_str).unwrap_or("");
+                    match orch.probe_external_mcp(id) {
+                        Ok(u) => println!("MCP「{}」探测成功：{}", u.name, u.last_status),
+                        Err(e) => eprintln!("探测失败: {}", e),
+                    }
+                }
+                _ => {
+                    let list = orch.list_external_mcp_servers();
+                    println!("=== 外部 MCP Client ({} 个) ===", list.len());
+                    for s in list {
+                        println!("- [{}|{}] {} ({}) | {} 工具 | {}", s.id, s.mode.label_zh(), s.name, s.transport.label(), s.cached_tools.len(), s.last_status);
+                    }
+                }
+            }
+        }
+        "rules" => {
+            let rep = orch.evaluate_workspace_rules(&[]);
+            println!(
+                "=== 仓库原生规则引擎 (发现 {} 条 · 激活 {} 条 · ~{} tok / 预算 {} 字) ===",
+                rep.discovered.len(),
+                rep.active_count,
+                rep.estimated_tokens,
+                rep.budget_chars
+            );
+            for r in rep.discovered {
+                println!(
+                    "- [{}|{}] {} ({}) — {} 字",
+                    if r.active { "激活" } else { "待命" },
+                    r.trigger.label(),
+                    r.rel_path,
+                    r.source_format,
+                    r.char_count
+                );
+            }
+        }
+        "pr-draft" => {
+            let draft = orch.generate_workspace_pr_draft();
+            println!("# {}\n\n{}", draft.title, draft.body_markdown);
+        }
+        "role" => {
+            if let Some(target) = args.get(1) {
+                match orch.set_active_role_mode(target) {
+                    Ok(m) => println!("已切换角色模式：{} ({})", m.name, m.tagline),
+                    Err(e) => eprintln!("{}", e),
+                }
+            } else {
+                let cur = orch.active_role_mode();
+                println!("当前角色模式: {} ({})", cur.name, cur.tagline);
+                for m in orch.list_role_modes() {
+                    println!("- {:10} | {} | shell={} | read_only={} | globs={:?}", m.id, m.name, m.allow_shell, m.read_only, m.write_globs);
+                }
+            }
+        }
+        "arena" => {
+            let races = orch.list_arena_races();
+            let lb = orch.arena_leaderboard();
+            println!("=== 多模型同题赛马 Arena ({} 场) ===", races.len());
+            for r in races.iter().take(5) {
+                println!("- [{}] {} | A: {} vs B: {} | 胜者: {}", r.id, r.title, r.contender_a.model_label, r.contender_b.model_label, r.winner_slot.as_deref().unwrap_or("待裁定"));
+            }
+            if !lb.is_empty() {
+                println!("--- 本仓模型排行榜 ---");
+                for st in lb {
+                    println!("- {} | 胜率 {}% ({}/{}) | 平均 {} τ", st.model_label, st.win_rate_pct(), st.wins, st.races, st.avg_tau());
+                }
+            }
+        }
+        "repomap" => {
+            let rm = orch.build_workspace_repo_map();
+            println!("=== 纯 Rust RepoMap ({} 扫描 / {} 收录 / {} 符号 / ~{} tok) ===", rm.files_scanned, rm.files_included, rm.symbols_extracted, rm.estimated_tokens);
+            println!("{}", rm.markdown);
+        }
         _ => {
-            println!("XyzCode CLI (100% Pure Rust v1.2.0)");
-            println!("子命令: status | doctor | selftest | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
+            println!("XyzCode CLI (100% Pure Rust v2.0.0)");
+            println!("子命令: status | doctor | selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }
     Ok(())

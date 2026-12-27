@@ -131,11 +131,16 @@ impl FocusOrchestrator {
             command.to_string()
         };
         let attach_ms = t0.elapsed().as_millis() as u64;
-        let injected = self
+        let mut injected = self
             .secrets_vault
             .lock()
             .map(|v| v.resolve_referenced_for_shell(&effective_cmd))
             .unwrap_or_default();
+        // P0-3: Auto-inject deterministic worktree port deconfliction env vars (`XYZ_SLOT`, `PORT`, `VITE_PORT`, `APP_PORT`)
+        let port_alloc = self.current_worktree_port_allocation();
+        for (k, v) in port_alloc.to_env_map() {
+            injected.entry(k).or_insert(v);
+        }
         let out = execute_sandboxed_shell_with_secrets(
             &self.workspace_dir(),
             &effective_cmd,
@@ -144,10 +149,25 @@ impl FocusOrchestrator {
             &injected,
         );
         let t_handoff = Instant::now();
+        let duration_ms = t0.elapsed().as_millis().max(1) as u64;
         let code = if out.ok { 0 } else { 1 };
         if let Ok(mut hist) = self.terminal_history.lock() {
-            hist.insert(0, (effective_cmd, out.raw_output_for_human.clone(), code));
+            hist.insert(0, (effective_cmd.clone(), out.raw_output_for_human.clone(), code));
             hist.truncate(25);
+        }
+        if let Ok(mut blocks) = self.terminal_blocks.lock() {
+            blocks.insert(
+                0,
+                super::TerminalBlock {
+                    id: format!("blk_{}", &Uuid::new_v4().to_string()[..8]),
+                    command: effective_cmd,
+                    output: out.raw_output_for_human.clone(),
+                    exit_code: code,
+                    duration_ms,
+                    created_at: Utc::now().format("%H:%M:%S").to_string(),
+                },
+            );
+            blocks.truncate(30);
         }
         let handoff_ms = t_handoff.elapsed().as_millis().max(1) as u64;
         self.store.record_telemetry(
@@ -227,6 +247,8 @@ impl FocusOrchestrator {
             mounted_packs: None,
             desktop_active: None,
             desktop_paused: None,
+            write_globs: vec![],
+            mcp_store: None,
         };
         let res = run_byok_agent(req, |_| {}, |_| {}).await;
         if res.ok && !res.content.trim().is_empty() {
@@ -411,7 +433,7 @@ impl FocusOrchestrator {
         }
 
         // L0 FS-Direct: expand any `@path/to/file` mentions with zero shell wake
-        let (fs_enriched, _attached_files) = self.expand_at_mentions_fs_direct(content);
+        let (fs_enriched, attached_files) = self.expand_at_mentions_fs_direct(content);
         // Context Bank: expand any inline `#shortcut` references & bump habit usage count
         let bank_all = self.store.list_bank_entries();
         let (enriched_prompt, used_bank_ids) = expand_hash_shortcuts(&fs_enriched, &bank_all);
@@ -450,8 +472,38 @@ impl FocusOrchestrator {
             }
             let dead_ends = self.store.list_dead_ends();
             // Bunny 4-Zone In-Window Layout:
-            // Zone 1: Frozen System Prompt + Tools + 3-State Capability Packs
-            let cap_section = self.capability_prompt_section();
+            // Zone 1: Frozen System Prompt + Tools + 3-State Capability Packs + External MCP + Project Rules + Role Mode + RepoMap
+            let role_mode = self.active_role_mode();
+            let mut cap_section = self.capability_prompt_section();
+            let mcp_section = self.external_mcp_prompt_section();
+            if !mcp_section.is_empty() {
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&mcp_section);
+            }
+            let rules_report = self.evaluate_workspace_rules(&attached_files);
+            if !rules_report.prompt_block.is_empty() {
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&rules_report.prompt_block);
+            }
+            if !role_mode.system_directive.is_empty() {
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&format!("【当前角色模式：{}】\n{}", role_mode.name, role_mode.system_directive));
+            }
+            if self.repo_map_attached() {
+                let rmap = self.build_workspace_repo_map();
+                if !rmap.markdown.is_empty() {
+                    if !cap_section.is_empty() {
+                        cap_section.push_str("\n\n");
+                    }
+                    cap_section.push_str(&rmap.markdown);
+                }
+            }
             let sys_prompt = build_coordinator_system_prompt(mode, &cwd, prof.name, prof.hard_constraints, &cap_section, &ledger, &dead_ends, &recall_hits);
 
             // Zone 2 + Zone 3: Optional pre-computed 0.12E Handoff Header + Recent Full Turns
@@ -495,9 +547,9 @@ impl FocusOrchestrator {
                 system_prompt: sys_prompt,
                 history,
                 user_images,
-                read_only: false,
-                allow_shell: true,
-                allow_dispatch: mode == InteractionMode::Steward,
+                read_only: role_mode.read_only,
+                allow_shell: role_mode.allow_shell,
+                allow_dispatch: mode == InteractionMode::Steward && role_mode.allow_dispatch,
                 enforce_guardrails: g.enforce_high_stakes,
                 protect_existing_tests: g.protect_existing_tests,
                 max_steps: if mode == InteractionMode::Direct { 14 } else { 10 },
@@ -507,6 +559,8 @@ impl FocusOrchestrator {
                 mounted_packs: Some(Arc::clone(&self.mounted_packs)),
                 desktop_active: Some(Arc::clone(&self.desktop_control_active)),
                 desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
+                write_globs: role_mode.write_globs.clone(),
+                mcp_store: Some(Arc::clone(&self.store)),
             };
 
             let orch_ref = Arc::clone(self);

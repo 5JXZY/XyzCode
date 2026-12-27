@@ -7,7 +7,7 @@ use crate::widgets::{
     syntax_highlight_code_job, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::git::{revert_single_file, FileDiff};
+use focusdeck_core::git::{discard_diff_hunk, revert_single_file, stage_diff_hunk, FileDiff};
 use std::sync::Arc;
 
 impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
@@ -79,6 +79,12 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                     self.collapsed_diff_files.insert(f.path.clone());
                                 }
                             }
+                        }
+                        if btn_ghost(ui, p, "生成 PR")
+                            .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
+                            .clicked()
+                        {
+                            self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -194,9 +200,10 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         continue;
                     }
 
-                    // Orca Line-Numbered Diff Rows
+                    // Orca Line-Numbered Diff Rows + P0-4 Granular Hunk-Level Stage / Discard / Side-Ask
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let mut line_no: usize = 0;
+                    let mut hunk_counter: usize = 0;
                     for (idx, dl) in f.lines.iter().take(90).enumerate() {
                         if dl.text.starts_with("diff --git")
                             || dl.text.starts_with("index ")
@@ -205,7 +212,9 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         {
                             continue;
                         }
-                        if dl.kind == '@' {
+                        let this_hunk_idx = if dl.kind == '@' {
+                            let cur = hunk_counter;
+                            hunk_counter += 1;
                             if let Some(plus_pos) = dl.text.find('+') {
                                 let num_str: String = dl.text[plus_pos + 1..]
                                     .chars()
@@ -215,9 +224,13 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                     line_no = n.saturating_sub(1);
                                 }
                             }
-                        } else if dl.kind != '-' {
-                            line_no += 1;
-                        }
+                            Some(cur)
+                        } else {
+                            if dl.kind != '-' {
+                                line_no += 1;
+                            }
+                            None
+                        };
 
                         let (row_bg, txt_col, gutter_sign) = match dl.kind {
                             '+' => (p.diff_add_bg, p.diff_add_fg, "+"),
@@ -251,13 +264,61 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                     } else {
                                         dl.text.as_str()
                                     };
-                                    if dl.kind == '@' {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(code_str).monospace().color(txt_col).size(11.2),
-                                            )
-                                            .sense(Sense::click()),
-                                        )
+                                    if let Some(h_idx) = this_hunk_idx {
+                                        ui.allocate_ui(Vec2::new((pane_w - 64.0).max(140.0), 20.0), |ui| {
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                if f.status != "??" {
+                                                    if btn_ghost(ui, p, "撤销块")
+                                                        .on_hover_text("P0-4 手术刀：仅撤销当前 Hunk，保留本文件其余好改动")
+                                                        .clicked()
+                                                    {
+                                                        match discard_diff_hunk(&self.orch.workspace_dir(), &f.path, h_idx) {
+                                                            Ok(m) => {
+                                                                self.set_toast(m);
+                                                                self.refresh_workspace_views();
+                                                            }
+                                                            Err(e) => self.set_toast(e),
+                                                        }
+                                                    }
+                                                    if btn_ghost(ui, p, "暂存块")
+                                                        .on_hover_text("P0-4 手术刀：仅暂存当前 Hunk 到 Git 暂存区")
+                                                        .clicked()
+                                                    {
+                                                        match stage_diff_hunk(&self.orch.workspace_dir(), &f.path, h_idx) {
+                                                            Ok(m) => {
+                                                                self.set_toast(m);
+                                                                self.refresh_workspace_views();
+                                                            }
+                                                            Err(e) => self.set_toast(e),
+                                                        }
+                                                    }
+                                                }
+                                                if btn_ghost(ui, p, "旁问")
+                                                    .on_hover_text("将该 Hunk 发往 /side 零污染旁白抽屉解释风险")
+                                                    .clicked()
+                                                {
+                                                    self.show_side_drawer = true;
+                                                    let q = format!("请简洁解释 `{}` 处改动 `{}` 的意图与潜在风险。", f.path, code_str);
+                                                    self.ask_side_async(q, ctx);
+                                                }
+                                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(truncate_chars(code_str, 22))
+                                                                .monospace()
+                                                                .color(txt_col)
+                                                                .size(10.8),
+                                                        )
+                                                        .truncate()
+                                                        .sense(Sense::click()),
+                                                    )
+                                                })
+                                                .inner
+                                            })
+                                            .inner
+                                        })
+                                        .inner
                                     } else {
                                         let job = syntax_highlight_code_job(p, &f.path, code_str, txt_col);
                                         ui.add(egui::Label::new(job).sense(Sense::click()))

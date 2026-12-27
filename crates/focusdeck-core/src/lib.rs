@@ -1,6 +1,7 @@
 //! FocusDeck Studio Core — 100% Pure Rust Multi-Agent Focus Workbench Engine.
 
 pub mod agent;
+pub mod arena;
 pub mod capabilities;
 pub mod compaction;
 pub mod companion;
@@ -8,6 +9,8 @@ pub mod context_bank;
 pub mod git;
 pub mod goldmines;
 pub mod local_gateway;
+pub mod mcp_client;
+pub mod modes;
 pub mod notify;
 pub mod oracle;
 pub mod orchestrator;
@@ -15,10 +18,13 @@ pub mod pet_dex;
 pub mod pet_ecosystem;
 pub mod pet_retention;
 pub mod professions;
+pub mod project_rules;
+pub mod repo_map;
 pub mod secrets_vault;
 pub mod store;
 pub mod tools;
 pub mod types;
+pub mod worktree_env;
 
 #[cfg(test)]
 mod tests {
@@ -2055,6 +2061,236 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         assert_eq!(win_st.floating_mode, FloatingPetMode::WindowCorner);
         assert!(win_st.visible);
 
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_v2_p0_1_outbound_mcp_client_live_http_roundtrip_and_lazy_manifest() {
+        use crate::capabilities::PackMode;
+        use crate::local_gateway::create_scoped_api_token;
+        use serde_json::json;
+
+        let state = make_temp_dir("xyz_v2_mcp_client");
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // Spin up XyzCode's own Local MCP Server on an ephemeral port and connect to it with our Outbound MCP Client!
+            let addr = orch.start_gateway(Some("127.0.0.1:0")).await.unwrap();
+            let tok = create_scoped_api_token(
+                &orch.state_dir,
+                "self-mcp-test",
+                vec!["read".into(), "bank".into(), "oracle".into()],
+            )
+            .unwrap();
+
+            // Store token inside encrypted vault and reference it ONLY as $XYZ_SECRET_MCP_TOK!
+            orch.vault_unlock("v2-passphrase").unwrap();
+            orch.vault_set_secret("MCP_TOK", &tok.plaintext_token, "local gateway").unwrap();
+
+            let mcp_json = format!(
+                r#"{{"mcpServers":{{"local_xyz":{{"url":"http://{}/mcp","headers":{{"Authorization":"Bearer $XYZ_SECRET_MCP_TOK"}}}}}}}}"#,
+                addr
+            );
+            let imported = orch.import_external_mcp_json(&mcp_json).unwrap();
+            assert_eq!(imported.len(), 1);
+            assert_eq!(imported[0].mode, PackMode::Manifest);
+
+            // Live `tools/list` probe through Streamable HTTP + Vault secret resolution
+            let probed = orch.probe_external_mcp("local_xyz").unwrap();
+            assert!(probed.cached_tools.len() >= 3);
+            assert!(probed.cached_tools.iter().any(|t| t.name == "xyzcode_status"));
+
+            // Manifest mode emits ONLY 1 compact index line!
+            let manifest_prompt = orch.external_mcp_prompt_section();
+            assert!(manifest_prompt.contains("mcp:local_xyz"));
+            assert!(manifest_prompt.contains("use_pack"));
+
+            // Live `tools/call` invocation
+            let call_out = orch
+                .call_external_mcp("local_xyz", "xyzcode_status", json!({}))
+                .unwrap();
+            assert!(call_out.contains("workspace") || call_out.contains("mode"));
+
+            orch.stop_gateway();
+        });
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_v2_p0_2_zero_migration_project_rules_and_glob_triggers() {
+        use crate::project_rules::{evaluate_project_rules, glob_matches, DEFAULT_RULES_BUDGET_CHARS};
+
+        assert!(glob_matches("src/api/**", "src/api/v2/auth.rs"));
+        assert!(!glob_matches("src/api/**", "src/ui/button.rs"));
+        assert!(glob_matches("*.rs", "crates/core/src/lib.rs"));
+
+        let repo = make_temp_dir("xyz_v2_rules");
+        fs::write(repo.join("AGENTS.md"), "# Always Rule\nNever break public API.\n").unwrap();
+        fs::create_dir_all(repo.join(".cursor/rules")).unwrap();
+        fs::write(
+            repo.join(".cursor/rules/sql.mdc"),
+            "---\ndescription: SQL Safety\nglobs: [\"*.sql\", \"migrations/**\"]\n---\nAlways use parameterized queries.\n",
+        )
+        .unwrap();
+
+        let state = make_temp_dir("xyz_v2_rules_state");
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+        let created = orch
+            .create_workspace_rule("rust-core", "Rust Core Discipline", &["*.rs".into()], "Use Result everywhere.")
+            .unwrap();
+        assert_eq!(created, ".xyzcode/rules/rust-core.md");
+
+        // Touching ONLY a `.rs` file activates `AGENTS.md` (Always) + `rust-core.md` (Glob *.rs), NOT `sql.mdc`!
+        let rep = evaluate_project_rules(&repo, &["src/main.rs".into()], DEFAULT_RULES_BUDGET_CHARS);
+        assert_eq!(rep.discovered.len(), 3);
+        assert_eq!(rep.active_count, 2);
+        assert!(rep.prompt_block.contains("Never break public API"));
+        assert!(rep.prompt_block.contains("Use Result everywhere"));
+        assert!(!rep.prompt_block.contains("parameterized queries"));
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_v2_p0_3_and_p0_4_worktreeinclude_port_deconfliction_and_surgical_hunks() {
+        use crate::git::{
+            create_named_worktree, discard_diff_hunk, parse_file_diff_hunks, remove_git_worktree,
+            stage_diff_hunk,
+        };
+        use crate::worktree_env::{allocate_worktree_port_slot, ensure_default_worktreeinclude, generate_pr_draft};
+
+        let repo = make_temp_dir("xyz_v2_wt_hunk");
+        Command::new("git").args(["init", "-b", "main"]).current_dir(&repo).output().unwrap();
+        Command::new("git").args(["config", "user.email", "v2@xyzcode.dev"]).current_dir(&repo).output().unwrap();
+        Command::new("git").args(["config", "user.name", "XyzCode"]).current_dir(&repo).output().unwrap();
+
+        // Create a 20-line file so editing line 1 and line 20 produces 2 cleanly separated Hunks!
+        let orig: String = (1..=20).map(|i| format!("line_{}\n", i)).collect();
+        fs::write(repo.join("sample.txt"), &orig).unwrap();
+        fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+        Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
+        Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output().unwrap();
+
+        // P0-3: `.worktreeinclude` auto-injects gitignored `.env` into new worktree + deterministic port deconfliction
+        fs::write(repo.join(".env"), "LOCAL_DB=sqlite://dev.db\n").unwrap();
+        ensure_default_worktreeinclude(&repo).unwrap();
+        let (wt, setup_msg) = create_named_worktree(&repo, "feat/v2-env", None, None).unwrap();
+        assert!(setup_msg.unwrap_or_default().contains(".worktreeinclude"));
+        assert_eq!(
+            fs::read_to_string(PathBuf::from(&wt.worktree_path).join(".env")).unwrap().trim(),
+            "LOCAL_DB=sqlite://dev.db"
+        );
+        let p_primary = allocate_worktree_port_slot(&repo.to_string_lossy(), true);
+        let p_wt = allocate_worktree_port_slot(&wt.worktree_path, false);
+        assert_eq!(p_primary.port, 3000);
+        assert!(p_wt.slot >= 1 && p_wt.port > 3000);
+        remove_git_worktree(&repo, &wt.worktree_path).unwrap();
+
+        // P0-4: Edit line 1 (Hunk 0) and line 20 (Hunk 1) -> Discard Hunk 1, Stage Hunk 0!
+        let edited = orig.replace("line_1\n", "LINE_ONE_KEEP\n").replace("line_20\n", "LINE_TWENTY_DROP\n");
+        fs::write(repo.join("sample.txt"), &edited).unwrap();
+        let hunks = parse_file_diff_hunks(&repo, "sample.txt");
+        assert_eq!(hunks.len(), 2);
+
+        discard_diff_hunk(&repo, "sample.txt", 1).unwrap();
+        let after_discard = fs::read_to_string(repo.join("sample.txt")).unwrap();
+        assert!(after_discard.contains("LINE_ONE_KEEP"));
+        assert!(after_discard.contains("line_20"));
+        assert!(!after_discard.contains("LINE_TWENTY_DROP"));
+
+        stage_diff_hunk(&repo, "sample.txt", 0).unwrap();
+        assert!(parse_file_diff_hunks(&repo, "sample.txt").is_empty());
+
+        // PR Draft generator produces evidence-backed Markdown
+        let pr = generate_pr_draft(&repo, &[]);
+        assert!(pr.body_markdown.contains("sample.txt"));
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn test_v2_p1_and_p2_role_modes_boomerang_arena_and_repomap() {
+        use crate::arena::{adopt_arena_winner, load_arena_leaderboard, register_arena_race};
+        use crate::repo_map::{build_repo_map, DEFAULT_REPOMAP_MAX_CHARS};
+        use crate::types::{Task, TaskStatus, TokenLedger};
+
+        let repo = make_temp_dir("xyz_v2_p1p2");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(
+            repo.join("src/engine.rs"),
+            "pub struct FocusEngine {}\npub fn run_pipeline() -> bool { true }\n",
+        )
+        .unwrap();
+        let state = make_temp_dir("xyz_v2_p1p2_state");
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+
+        // P1-5: Role Mode Hard Locks (Architect allows *.md, hard-blocks *.rs; Review blocks all writes!)
+        let arch = orch.set_active_role_mode("architect").unwrap();
+        assert!(!arch.allow_shell);
+        assert!(arch.check_file_write_allowed("docs/plan.md").is_ok());
+        assert!(arch.check_file_write_allowed("src/engine.rs").is_err());
+
+        let rev = orch.set_active_role_mode("review").unwrap();
+        assert!(rev.read_only);
+        assert!(rev.check_file_write_allowed("README.md").is_err());
+
+        // Boomerang Handoff Pipeline: Architect -> Code -> Review
+        let pipe = orch.start_boomerang_pipeline("arch_code_review", "实现新鉴权模块").unwrap();
+        assert_eq!(orch.active_role_mode().id, "architect");
+        assert!(pipe.build_current_prompt().unwrap().contains("实现新鉴权模块"));
+        let pipe2 = orch.advance_boomerang_pipeline("已完成接口契约设计").unwrap().unwrap();
+        assert_eq!(pipe2.current_idx, 1);
+        assert_eq!(orch.active_role_mode().id, "code");
+        assert!(pipe2.build_current_prompt().unwrap().contains("已完成接口契约设计"));
+
+        // P1-7: Multi-Model Arena Winner Adoption & Leaderboard Persistence
+        let mk_task = |id: &str, model: &str, tau: u64| Task {
+            id: id.into(),
+            session_id: format!("s_{}", id),
+            title: "Arena Test".into(),
+            cwd: repo.to_string_lossy().to_string(),
+            prompt: "p".into(),
+            acceptance_criteria: String::new(),
+            expected_files: vec![],
+            check_commands: vec![],
+            status: TaskStatus::Done,
+            rework_count: 0,
+            escalated: true,
+            defect_history: vec![],
+            token_ledger: TokenLedger { weighted_tau: tau, ..Default::default() },
+            token_cap_tau: 300_000,
+            routed_model: model.into(),
+            compute_spec: ComputeSpec::default(),
+            worktree: None,
+            last_summary: "ok".into(),
+            last_diagnosis: None,
+            live_heartbeat: None,
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        let ta = mk_task("task_a", "DeepSeek/deepseek-chat", 12_000);
+        let tb = mk_task("task_b", "Gemini/gemini-2.5-pro", 18_500);
+        orch.store.save_task(&ta).unwrap();
+        orch.store.save_task(&tb).unwrap();
+        let race = register_arena_race(&orch.store, "重构鉴权", "prompt", &ta, "p_a", &tb, "p_b").unwrap();
+        let win_msg = adopt_arena_winner(&orch.store, &repo, &race.id, "A").unwrap();
+        assert!(win_msg.contains("DeepSeek/deepseek-chat"));
+        let lb = load_arena_leaderboard(&orch.store);
+        assert_eq!(lb[0].model_label, "DeepSeek/deepseek-chat");
+        assert_eq!(lb[0].wins, 1);
+        assert_eq!(lb[0].win_rate_pct(), 100);
+
+        // P2-8: Pure-Rust Zero-Dep RepoMap Symbol Extractor
+        let rmap = build_repo_map(&repo, DEFAULT_REPOMAP_MAX_CHARS);
+        assert_eq!(rmap.files_scanned, 1);
+        assert!(rmap.symbols_extracted >= 2);
+        assert!(rmap.markdown.contains("pub struct FocusEngine"));
+        assert!(rmap.markdown.contains("pub fn run_pipeline"));
+
+        let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);
     }
 }

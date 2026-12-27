@@ -8,7 +8,7 @@ use crate::widgets::{
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::FloatingPetMode;
-use focusdeck_core::git::create_named_worktree;
+use focusdeck_core::git::{create_github_pr, create_named_worktree};
 use focusdeck_core::oracle::{format_eta_range, OracleRiskLevel};
 use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode, COORDINATOR_SESSION_ID};
 
@@ -116,28 +116,94 @@ impl FocusDeckApp {
                         });
                 }
                 ui.add_space(10.0);
+                // P1-7: Multi-Model Parallel Arena Racing Toggle (2 Isolated Worktrees Side-by-Side!)
+                let all_provs = self.orch.store.list_providers();
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.d_arena_mode, "双模型赛马 Arena (双 Worktree 并发实现对比)");
+                });
+                if self.d_arena_mode {
+                    ui.add_space(4.0);
+                    if all_provs.is_empty() {
+                        ui.label(RichText::new("请先在「模型 & CLI」配置至少 1 个 BYOK 模型后再发起赛马。").color(p.warning_fg).size(11.0));
+                    } else {
+                        if self.d_arena_prov_a.is_empty() {
+                            self.d_arena_prov_a = all_provs[0].id.clone();
+                        }
+                        if self.d_arena_prov_b.is_empty() {
+                            self.d_arena_prov_b = all_provs.get(1).unwrap_or(&all_provs[0]).id.clone();
+                        }
+                        let lbl_a = all_provs.iter().find(|x| x.id == self.d_arena_prov_a).map(|x| format!("{} · {}", x.name, x.default_model)).unwrap_or_else(|| "模型 A".into());
+                        let lbl_b = all_provs.iter().find(|x| x.id == self.d_arena_prov_b).map(|x| format!("{} · {}", x.name, x.default_model)).unwrap_or_else(|| "模型 B".into());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("槽位 A:").color(p.fg_muted).size(11.2));
+                            egui::ComboBox::from_id_salt("arena_prov_a_combo")
+                                .width(165.0)
+                                .selected_text(RichText::new(lbl_a).size(11.2))
+                                .show_ui(ui, |ui| {
+                                    for pr in &all_provs {
+                                        ui.selectable_value(&mut self.d_arena_prov_a, pr.id.clone(), format!("{} · {}", pr.name, pr.default_model));
+                                    }
+                                });
+                            ui.label(RichText::new("VS  槽位 B:").color(p.fg_muted).size(11.2));
+                            egui::ComboBox::from_id_salt("arena_prov_b_combo")
+                                .width(165.0)
+                                .selected_text(RichText::new(lbl_b).size(11.2))
+                                .show_ui(ui, |ui| {
+                                    for pr in &all_provs {
+                                        ui.selectable_value(&mut self.d_arena_prov_b, pr.id.clone(), format!("{} · {}", pr.name, pr.default_model));
+                                    }
+                                });
+                        });
+                    }
+                }
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.d_flagship, "强制旗舰模型");
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let ready = !self.d_title.trim().is_empty() && !self.d_prompt.trim().is_empty();
-                        if btn_primary_kbd(ui, p, "立即派发", None, ready).clicked() && ready {
+                        let submit_lbl = if self.d_arena_mode { "发起双模型赛马" } else { "立即派发" };
+                        if btn_primary_kbd(ui, p, submit_lbl, None, ready).clicked() && ready {
                             let files: Vec<String> = self.d_files.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                             let checks: Vec<String> = self.d_checks.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-                            let cli = if self.selected_cli.is_empty() { None } else { Some(self.selected_cli.clone()) };
-                            let spec = ComputeSpec {
-                                profile: self.d_compute_profile,
-                                remote_target: if self.d_remote_target.trim().is_empty() { None } else { Some(self.d_remote_target.trim().to_string()) },
-                                gpu_required: self.d_compute_profile == ComputeProfile::RemoteSshGpu,
-                            };
                             let _guard = self.rt.enter();
-                            match self.orch.dispatch_task_with_compute(&self.d_title, &self.d_prompt, &self.d_criteria, files, checks, self.d_flagship, cli, spec, None) {
-                                Ok(t) => {
-                                    self.set_toast(format!("已派发后台隔离 Worker「{}」(#{})", t.title, t.id));
-                                    self.d_title.clear();
-                                    self.d_prompt.clear();
-                                    self.show_dispatch_modal = false;
+                            if self.d_arena_mode {
+                                match self.orch.launch_arena_race(
+                                    &self.d_title,
+                                    &self.d_prompt,
+                                    &self.d_criteria,
+                                    files,
+                                    checks,
+                                    &self.d_arena_prov_a,
+                                    &self.d_arena_prov_b,
+                                ) {
+                                    Ok(race) => {
+                                        self.set_toast(format!(
+                                            "⚔️ 已在双隔离 Worktree 启动赛马「{}」({} vs {})！",
+                                            race.title, race.contender_a.model_label, race.contender_b.model_label
+                                        ));
+                                        self.d_title.clear();
+                                        self.d_prompt.clear();
+                                        self.show_dispatch_modal = false;
+                                        self.tab = MainTab::Cockpit;
+                                    }
+                                    Err(e) => self.set_toast(format!("启动赛马失败: {}", e)),
                                 }
-                                Err(e) => self.set_toast(format!("派单失败: {}", e)),
+                            } else {
+                                let cli = if self.selected_cli.is_empty() { None } else { Some(self.selected_cli.clone()) };
+                                let spec = ComputeSpec {
+                                    profile: self.d_compute_profile,
+                                    remote_target: if self.d_remote_target.trim().is_empty() { None } else { Some(self.d_remote_target.trim().to_string()) },
+                                    gpu_required: self.d_compute_profile == ComputeProfile::RemoteSshGpu,
+                                };
+                                match self.orch.dispatch_task_with_compute(&self.d_title, &self.d_prompt, &self.d_criteria, files, checks, self.d_flagship, cli, spec, None) {
+                                    Ok(t) => {
+                                        self.set_toast(format!("已派发后台隔离 Worker「{}」(#{})", t.title, t.id));
+                                        self.d_title.clear();
+                                        self.d_prompt.clear();
+                                        self.show_dispatch_modal = false;
+                                    }
+                                    Err(e) => self.set_toast(format!("派单失败: {}", e)),
+                                }
                             }
                         }
                         if btn_secondary(ui, p, "取消").clicked() {
@@ -261,6 +327,10 @@ impl FocusDeckApp {
                 let q = self.cmd_palette_query.trim().to_lowercase();
                 let all_commands: Vec<(&str, &str, &str)> = vec![
                     ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K"),
+                    ("open_arena", "发起双模型同题赛马 Arena（双 Worktree 并发对比）", "/arena"),
+                    ("gen_pr", "生成结构化 AI PR 摘要 / 一键调用 gh 提 PR", "/pr"),
+                    ("open_repomap", "生成并预览纯 Rust 零依赖 RepoMap 仓库代码骨架", "/repomap"),
+                    ("scan_rules", "扫描仓库原生规则 (AGENTS.md / .cursorrules / Glob)", "/rules"),
                     ("toggle_side", "开关零污染临时旁白抽屉 (/side)", "/side"),
                     ("new_part", "开启新对话分节（保留 FTS5 原文与 70/30 记忆）", "/new-part"),
                     ("cycle_float_pet", "切换右下角悬浮电子宠物（桌面悬浮 ↔ 窗内 ↔ 关闭）", "FLOAT"),
@@ -477,6 +547,21 @@ impl FocusDeckApp {
                         "toggle_theme" => self.toggle_theme(ctx),
                         "open_cockpit" => self.tab = MainTab::Cockpit,
                         "open_goldmines" => self.tab = MainTab::Goldmines,
+                        "open_arena" => {
+                            self.d_arena_mode = true;
+                            self.show_dispatch_modal = true;
+                        }
+                        "gen_pr" => {
+                            self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                        }
+                        "open_repomap" => {
+                            self.repo_map_modal = Some(self.orch.build_workspace_repo_map());
+                        }
+                        "scan_rules" => {
+                            self.rules_report = self.orch.evaluate_workspace_rules(&[]);
+                            self.tab = MainTab::Gateway;
+                            self.set_toast(format!("已扫描仓库规则：命中 {} / {}", self.rules_report.active_count, self.rules_report.discovered.len()));
+                        }
                         _ => {}
                     }
                 }
@@ -505,6 +590,121 @@ impl FocusDeckApp {
                         }
                     });
                 });
+        }
+    }
+
+    /// P0-3: Structured AI Diff Review & 1-Click PR Markdown / `gh pr create` Sheet.
+    pub(crate) fn render_pr_draft_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if let Some(mut draft) = self.pr_draft_modal.clone() {
+            let mut close = false;
+            egui::Window::new("pr_draft_sheet")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(580.0)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("一键 PR 摘要与提交 (P0-3)").color(p.fg).strong().size(15.0));
+                        pill_badge(ui, p, &format!("{} · {} 文件 (+{} -{})", draft.branch, draft.changed_files, draft.additions, draft.deletions), Tone::Brand);
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "×").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("PR 标题").color(p.fg_muted).size(11.4));
+                    studio_text_input(ui, p, &mut draft.title, "PR 标题", false, f32::INFINITY);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("PR 正文（含改动清单 + 验证成本证据）").color(p.fg_muted).size(11.4));
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut draft.body_markdown)
+                                .desired_rows(12)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::FontId::monospace(11.2)),
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if btn_primary(ui, p, "复制 PR Markdown").clicked() {
+                            ctx.copy_text(format!("# {}\n\n{}", draft.title, draft.body_markdown));
+                            self.set_toast("已复制完整 PR 标题与正文到剪贴板");
+                        }
+                        if btn_secondary(ui, p, "调用 gh pr create").clicked() {
+                            match create_github_pr(&self.orch.workspace_dir(), &draft.title, &draft.body_markdown) {
+                                Ok(url) => {
+                                    self.set_toast(format!("PR 创建成功：{}", url));
+                                    close = true;
+                                }
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "关闭").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                });
+            if close {
+                self.pr_draft_modal = None;
+            } else {
+                self.pr_draft_modal = Some(draft);
+            }
+        }
+    }
+
+    /// P2-8: Pure-Rust Zero-Dep Architectural RepoMap Preview Sheet.
+    pub(crate) fn render_repo_map_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if let Some(rmap) = self.repo_map_modal.clone() {
+            let mut close = false;
+            egui::Window::new("repo_map_sheet")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(600.0)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("纯 Rust RepoMap 代码骨架索引 (P2-8)").color(p.fg).strong().size(15.0));
+                        pill_badge(ui, p, &format!("{} 文件 · {} 符号 · ~{} tok", rmap.files_included, rmap.symbols_extracted, rmap.estimated_tokens), Tone::Success);
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "×").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        ui.label(RichText::new(&rmap.markdown).monospace().color(p.fg_muted).size(11.0));
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let attached = self.orch.repo_map_attached();
+                        if btn_primary(ui, p, if attached { "已挂载到对话 ✓" } else { "挂载到后续对话" }).clicked() {
+                            self.orch.set_repo_map_attached(!attached);
+                            self.set_toast(if !attached { "已开启：后续对话自动附带 RepoMap 骨架" } else { "已取消自动附带 RepoMap" });
+                        }
+                        if btn_secondary(ui, p, "复制骨架").clicked() {
+                            ctx.copy_text(rmap.markdown.clone());
+                            self.set_toast("已复制 RepoMap 到剪贴板");
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "关闭").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                });
+            if close {
+                self.repo_map_modal = None;
+            }
         }
     }
 }
