@@ -204,11 +204,15 @@ impl FocusDeckApp {
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             pill_badge(ui, p, "/side 临时旁白", Tone::Brand);
-                            ui.label(
-                                RichText::new("仅读取只读快照，问完即走 · 绝不写入主会话历史")
-                                    .color(p.fg_subtle)
-                                    .size(10.8),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("只读快照 · 问完即走 · 不写入主会话")
+                                        .color(p.fg_subtle)
+                                        .size(10.6),
+                                )
+                                .truncate(),
                             );
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "×").clicked() {

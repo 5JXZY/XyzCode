@@ -317,8 +317,10 @@ impl FocusDeckApp {
                         self.set_toast(msg);
                     }
                     let exp_lbl = if self.floating_pet_expanded { "收起" } else if unread_l2_count > 0 { "⚡ 审批" } else { "⚡ 速问" };
-                    let exp_btn = if self.floating_pet_expanded || unread_l2_count > 0 {
+                    let exp_btn = if !self.floating_pet_expanded && unread_l2_count > 0 {
                         btn_accent(ui, p, exp_lbl)
+                    } else if self.floating_pet_expanded {
+                        btn_secondary(ui, p, exp_lbl)
                     } else {
                         btn_ghost(ui, p, exp_lbl)
                     };

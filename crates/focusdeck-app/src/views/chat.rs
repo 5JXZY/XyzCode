@@ -3,7 +3,7 @@
 use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider,
+    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider,
     orca_pane_tab, pill_badge, studio_text_input, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -159,8 +159,24 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     Err(e) => self.set_toast(format!("新分节失败: {}", e)),
                                 }
                             }
-                            let side_lbl = if self.show_side_drawer { "关旁问" } else { "/side" };
-                            if (if self.show_side_drawer { btn_accent(ui, p, side_lbl) } else { btn_ghost(ui, p, side_lbl) })
+                            let side_resp = if self.show_side_drawer {
+                                ui.add(
+                                    egui::Button::new(
+                                        RichText::new("关旁问")
+                                            .color(Color32::WHITE)
+                                            .strong()
+                                            .size(11.0),
+                                    )
+                                    .fill(p.accent)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .min_size(Vec2::new(0.0, 22.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            } else {
+                                btn_ghost(ui, p, "/side")
+                            };
+                            if side_resp
                                 .on_hover_text("临时旁白提问 (/side 或 /btw)：零污染不写入主会话历史")
                                 .clicked()
                             {
@@ -181,13 +197,14 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         // Visible Desktop-Control Takeover Top Banner (cannot be missed when AI controls desktop!)
         let dt_active = self.orch.is_desktop_takeover_active();
         let dt_paused = self.orch.is_desktop_takeover_paused();
-        let banner_h = if dt_active || dt_paused { 34.0 } else { 0.0 };
+        let banner_h = if dt_active || dt_paused { 56.0 } else { 0.0 };
         if dt_active || dt_paused {
             Frame::NONE
                 .fill(if dt_active { p.danger_surface } else { p.warning_surface })
-                .inner_margin(Margin::symmetric(14, 5))
+                .inner_margin(Margin::symmetric(14, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
                         let dot_col = if dt_active { p.danger } else { p.warning };
                         let (dr, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                         ui.painter().circle_filled(dr.center(), 4.0, dot_col);
@@ -204,13 +221,43 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if dt_active {
-                                if btn_primary(ui, p, "立即暂停接管").clicked() {
+                                let pause_btn = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("立即暂停接管")
+                                                .color(Color32::WHITE)
+                                                .strong()
+                                                .size(11.2),
+                                        )
+                                        .fill(p.danger)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(7))
+                                        .min_size(Vec2::new(0.0, 24.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if pause_btn.clicked() {
                                     self.orch.set_desktop_takeover_paused(true);
                                     self.set_toast("已立即暂停 AI 桌面接管");
                                 }
-                            } else if btn_secondary(ui, p, "恢复桌面控制").clicked() {
-                                self.orch.set_desktop_takeover_paused(false);
-                                self.set_toast("已恢复受保护桌面控制");
+                            } else {
+                                let resume_btn = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("恢复桌面控制")
+                                                .color(p.fg)
+                                                .strong()
+                                                .size(11.2),
+                                        )
+                                        .fill(p.card)
+                                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                                        .corner_radius(CornerRadius::same(7))
+                                        .min_size(Vec2::new(0.0, 24.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resume_btn.clicked() {
+                                    self.orch.set_desktop_takeover_paused(false);
+                                    self.set_toast("已恢复受保护桌面控制");
+                                }
                             }
                         });
                     });

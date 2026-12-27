@@ -3,10 +3,10 @@
 use crate::state::{FocusDeckApp, LeftPaneMode};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_secondary, pill_badge, studio_text_input,
+    btn_accent, btn_ghost, btn_primary, pill_badge, studio_text_input,
     truncate_chars, Tone,
 };
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
 
 impl FocusDeckApp {
@@ -16,9 +16,8 @@ impl FocusDeckApp {
         ctx: &egui::Context,
         p: &Palette,
         pane_w: f32,
-        pane_h: f32,
+        _pane_h: f32,
     ) {
-        let term_scroll_h = (pane_h - 152.0).max(160.0);
         Frame::NONE
             .inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 12 })
             .show(ui, |ui| {
@@ -26,16 +25,33 @@ impl FocusDeckApp {
                 let cur_spec = self.orch.default_compute_spec();
                 let port_alloc = self.orch.current_worktree_port_allocation();
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     pill_badge(ui, p, cur_spec.profile.label(), Tone::Brand);
                     pill_badge(ui, p, &port_alloc.summary_badge(), Tone::Success);
                     for quick in ["git status", "cargo check", "cargo test"] {
-                        if btn_secondary(ui, p, quick).clicked() {
+                        let qbtn = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(quick)
+                                        .monospace()
+                                        .color(p.fg_muted)
+                                        .size(10.8),
+                                )
+                                .fill(p.card)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .min_size(Vec2::new(0.0, 22.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if qbtn.clicked() {
                             let _ = self.orch.run_terminal(quick);
                             self.refresh_workspace_views();
                         }
                     }
                 });
                 ui.add_space(8.0);
+                // Measure exact remaining height AFTER the wrapped header so the bottom command bar is never clipped.
+                let term_scroll_h = (ui.available_height() - 46.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("orca_center_term")
                     .auto_shrink([false, false])

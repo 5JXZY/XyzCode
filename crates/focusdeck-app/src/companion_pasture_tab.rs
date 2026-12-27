@@ -92,7 +92,7 @@ impl FocusDeckApp {
                 .inner_margin(Margin::same(4))
                 .show(ui, |ui| {
                     let w = ui.available_width().max(320.0);
-                    let (arena, resp) = ui.allocate_exact_size(Vec2::new(w, 106.0), Sense::click());
+                    let (arena, resp) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::click());
                     let pnt = ui.painter();
 
                     // Paint Skillry-style fresh pastel sunlit sky, rolling hills, trees & meadow lawn!
@@ -235,9 +235,9 @@ impl FocusDeckApp {
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             hairline_divider(ui, p);
-            ui.add_space(7.0);
+            ui.add_space(5.0);
 
             // ================================================================
             // 2. Neko Atsume Snack Bowl & Rare Visitors (2 columns with Daily 3)
@@ -303,9 +303,9 @@ impl FocusDeckApp {
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             hairline_divider(ui, p);
-            ui.add_space(7.0);
+            ui.add_space(5.0);
 
             // ================================================================
             // 3. Zero-Token Rubber Duck Pet Debugger
@@ -319,7 +319,7 @@ impl FocusDeckApp {
                     &mut self.duck_issue_input,
                     "卡在哪里了？跟伙伴吐槽一句（如：异步任务超时、SQLite 读取为空、UI 遮挡）...",
                     false,
-                    (ui.available_width() - 96.0).max(200.0),
+                    (ui.available_width() - 120.0).max(200.0),
                 );
                 if btn_primary(ui, p, "向它吐槽").clicked() && !self.duck_issue_input.trim().is_empty() {
                     let q = self.duck_issue_input.clone();
@@ -364,9 +364,9 @@ impl FocusDeckApp {
                     });
             }
 
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             hairline_divider(ui, p);
-            ui.add_space(7.0);
+            ui.add_space(5.0);
 
             // ================================================================
             // 4. 4 Practical Workshop Pet Skills Tree
