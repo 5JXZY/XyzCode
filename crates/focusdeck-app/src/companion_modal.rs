@@ -16,6 +16,24 @@ use focusdeck_core::pet_dex::{
     all_pet_species, get_species_by_id, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
 };
 
+fn companion_sheet_frame(p: &Palette) -> Frame {
+    Frame::NONE
+        .fill(p.canvas)
+        .corner_radius(CornerRadius::same(14))
+        .shadow(egui::Shadow {
+            offset: [0, 14],
+            blur: 36,
+            spread: 0,
+            color: if p.is_dark {
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 165)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(15, 23, 42, 38)
+            },
+        })
+        .stroke(Stroke::new(1.0_f32, p.border_strong))
+        .inner_margin(Margin::same(16))
+}
+
 impl FocusDeckApp {
     /// Museum-Grade 10-Family Collectible Digital Egg Sanctuary & Hatchery Ceremony.
     pub(crate) fn render_companion_adopt_modal(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -32,6 +50,7 @@ impl FocusDeckApp {
             .resizable(false)
             .default_width(720.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(companion_sheet_frame(p))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -216,14 +235,15 @@ impl FocusDeckApp {
             evolve_flash = true;
         }
 
-        let mut open = self.show_companion_hall;
+        let mut open = self.show_companion_hall && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         egui::Window::new("companion_hall_sheet")
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .default_width(768.0)
-            .default_height(700.0)
+            .default_height(660.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(companion_sheet_frame(p))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(

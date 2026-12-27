@@ -380,11 +380,39 @@ async fn main() -> Result<()> {
                     let p = orch.export_bank_json(args.get(2).map(std::path::Path::new))?;
                     println!("已导出团队共享上下文银行: {}", p.display());
                 }
+                "pack" => {
+                    let pid = args.get(2).map(String::as_str).unwrap_or("list");
+                    if pid == "list" {
+                        println!("=== 精选行业上下文资产包 (4 套) ===");
+                        for pk in focusdeck_core::context_bank::builtin_domain_packs() {
+                            println!("- {:<16} {} ({} 条) — {}", pk.id, pk.name, pk.entries.len(), pk.tagline);
+                        }
+                    } else {
+                        match orch.install_bank_domain_pack(pid) {
+                            Ok(n) => println!("已从行业包 `{}` 导入 {} 条上下文资产", pid, n),
+                            Err(e) => {
+                                eprintln!("导入失败: {}", e);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                }
+                "dedup" => {
+                    let dups = orch.find_bank_duplicates();
+                    if dups.is_empty() {
+                        println!("0-Token 语义体检通过：上下文银行中无高度重复资产。");
+                    } else {
+                        println!("发现 {} 组高度相似资产 (Jaccard ≥ 58%):", dups.len());
+                        for d in dups {
+                            println!("- 保留 #{} vs 重复 #{} (相似度 {}%)", d.keep_shortcut, d.drop_shortcut, d.similarity_pct);
+                        }
+                    }
+                }
                 "import" => {
                     let n = orch.import_bank_json(args.get(2).map(std::path::Path::new))?;
                     println!("已导入 {} 条上下文银行资产", n);
                 }
-                _ => println!("用法: xyzcode bank [list | search <q> | add <shortcut> <title> <text> | distill <text> | export | import]"),
+                _ => println!("用法: xyzcode bank [list | search <q> | add <shortcut> <title> <text> | distill <text> | pack [list|<id>] | dedup | export | import]"),
             }
         }
         "pet" => {
@@ -473,6 +501,43 @@ async fn main() -> Result<()> {
                         std::process::exit(1);
                     }
                 },
+                "motto" => {
+                    let phrase = args[2..].join(" ");
+                    match orch.set_companion_catchphrase(&phrase) {
+                        Ok(m) => println!("{}", m),
+                        Err(e) => {
+                            eprintln!("{}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "badges" => {
+                    let st = orch.companion_state();
+                    let all = focusdeck_core::pet_ecosystem::ALL_PET_ACHIEVEMENTS;
+                    println!("=== 宠物工程成就勋章 ({}/{}) ===", st.achievements.len(), all.len());
+                    for ach in all {
+                        let mark = if st.achievements.iter().any(|a| a == ach.id) { "✓ 已解锁" } else { "○ 未解锁" };
+                        println!("- [{}] {} (+{} 星尘): {}", mark, ach.title, ach.reward_stardust, ach.condition_text);
+                    }
+                }
+                "quiz" => {
+                    let r = orch.current_companion_riddle();
+                    if let Some(choice_s) = args.get(2) {
+                        if let Ok(c_idx) = choice_s.parse::<usize>() {
+                            let (_, msg) = orch.answer_companion_riddle(r.id, c_idx);
+                            println!("{}", msg);
+                        } else {
+                            println!("用法: xyzcode pet quiz [0|1|2]");
+                        }
+                    } else {
+                        println!("=== 极客暗号小谜题 #{} ===", r.id + 1);
+                        println!("{}", r.question);
+                        for (i, ch) in r.choices.iter().enumerate() {
+                            println!("  [{}] {}", i, ch);
+                        }
+                        println!("回答示例: xyzcode pet quiz 0");
+                    }
+                }
                 _ => {
                     let st = orch.companion_state();
                     let stage = st.stage();
@@ -492,6 +557,18 @@ async fn main() -> Result<()> {
                         hi.max(lo),
                         st.unlocked_species.len()
                     );
+                    println!(
+                        "羁绊: Lv.{} | 心情: {}% ({}) | 勋章: {}/{} | 谜题: {} 题",
+                        st.bond_level(),
+                        st.mood,
+                        st.mood_label(),
+                        st.achievements.len(),
+                        focusdeck_core::pet_ecosystem::ALL_PET_ACHIEVEMENTS.len(),
+                        st.quiz_solved
+                    );
+                    if !st.catchphrase.is_empty() {
+                        println!("专属口头禅: 「{}」", st.catchphrase);
+                    }
                     println!(
                         "工坊星尘: {} | 待开礼盒: {} | 奇遇: {}/12 | 探险: {}% ({}次) | 专注钟: {}轮",
                         st.stardust,

@@ -145,7 +145,22 @@ impl FocusDeckApp {
                         self.show_dispatch_modal = true;
                     }
                 });
-                if !self.oracle_draft_prompt.trim().is_empty() {
+                if self.oracle_draft_prompt.trim().is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("示例速测（点击立刻推演 4 阶段耗时与 3 方案对比）:").color(p.fg_subtle).size(10.6));
+                        for (lbl, sample_p, sample_f) in [
+                            ("重构调度器并补单测", "全面重构并发调度器并补全单元测试", "scheduler.rs, worker.rs, tests.rs"),
+                            ("排查并发死锁 panic", "排查异步锁死锁与 panic 报错根因", "engine.rs, store.rs"),
+                            ("审阅 API 安全边界", "安全审查 HTTP 网关路径与凭据脱敏边界", "gateway.rs"),
+                        ] {
+                            if btn_ghost(ui, p, lbl).clicked() {
+                                self.oracle_draft_prompt = sample_p.into();
+                                self.oracle_draft_files = sample_f.into();
+                            }
+                        }
+                    });
+                } else {
                     let f_list: Vec<String> = self
                         .oracle_draft_files
                         .split(',')
@@ -252,7 +267,13 @@ impl FocusDeckApp {
                                         self.d_files = self.oracle_draft_files.clone();
                                         self.d_compute_profile = sc.compute_profile;
                                         self.d_flagship = sc.flagship;
+                                        let _ = self.orch.set_active_role_mode(&draft_pred.recommended_mode);
+                                        let _ = self.orch.set_max_agent_steps(draft_pred.recommended_steps);
                                         self.show_dispatch_modal = true;
+                                        self.set_toast(format!(
+                                            "已按「{}」带入派单（推荐 {} 模式 · {} 步上限）",
+                                            sc.label, draft_pred.recommended_mode, draft_pred.recommended_steps
+                                        ));
                                     }
                                 });
                         }
