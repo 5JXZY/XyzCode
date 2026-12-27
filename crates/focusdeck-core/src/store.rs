@@ -717,7 +717,7 @@ impl FocusStore {
     pub fn migrate_welcome_message(&self, new_content: &str, new_model_label: &str) {
         if let Ok(conn) = self.conn.lock() {
             let existing: Option<String> = conn
-                .query_row("SELECT json FROM messages WHERE id = 'msg_welcome_0'", [], |r| r.get(0))
+                .query_row("SELECT json FROM chat_messages WHERE id = 'msg_welcome_0'", [], |r| r.get(0))
                 .optional()
                 .ok()
                 .flatten();
@@ -728,7 +728,7 @@ impl FocusStore {
                         msg.model_label = Some(new_model_label.to_string());
                         if let Ok(j) = serde_json::to_string(&msg) {
                             let _ = conn.execute(
-                                "UPDATE messages SET content = ?1, json = ?2 WHERE id = 'msg_welcome_0'",
+                                "UPDATE chat_messages SET content = ?1, json = ?2 WHERE id = 'msg_welcome_0'",
                                 params![msg.content, j],
                             );
                         }
