@@ -74,7 +74,7 @@ impl FocusOrchestrator {
             store.set_meta("profession_id", "fullstack")?;
         }
 
-        // Seed welcome message in permanent continuous thread (NO "New Chat" button!)
+        // Seed calm, concise human welcome message on first launch
         if store.list_messages(COORDINATOR_SESSION_ID, false, 1).is_empty() {
             let welcome = ChatMessage {
                 id: "msg_welcome_0".into(),
@@ -82,18 +82,15 @@ impl FocusOrchestrator {
                 turn: 1,
                 role: "assistant".into(),
                 content: [
-                    "欢迎来到 FocusDeck Studio · 100% 纯 Rust 原生专注工作台 (v1.1.0 · MITNC-1.0)。",
+                    "FocusDeck 工作台已就绪。",
                     "",
-                    "• 零 Electron / 零 Node / 零 JS：单文件原生二进制，GPU 60fps 渲染，常驻内存 ~25 MB，0-Token 休眠待命。",
-                    "• 永久单一主线（无「新建对话」按钮）：所有决策与原文自动落盘 SQLite WAL + FTS5，0.6E 后台软压跨月不丢。",
-                    "• 全量内置 7 大逆向金矿：既有测试硬锁防作弊(#10) · 连续 2 轮收敛停滞检测(#08/#09) · 人机双轨 ACI 日志手术刀(#02) · 16 故障三层归因诊断器 · 规则防腐减法体检 · 打破致命三角隔离流水线 · 单次成功成本 ROI。",
-                    "• 吸收 Orca & T3 Code 精华：Hidden Git Ref 隐式无痕检查点 · Diff 行级批注直发 Agent · 外部 CLI 统管 (dsh/codex/gemini/opencode) · 14 渠道提醒与 14 职业包。",
+                    "直接输入你的任务，或使用 `@文件` 引用代码、`#快捷词` 调用上下文银行、`Ctrl+K` 派发后台并发任务；右侧会实时展示代码改动与检查点。",
                 ]
                 .join("\n"),
                 mode: InteractionMode::Steward,
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
-                model_label: Some("FocusDeck Rust Engine".into()),
+                model_label: Some("FocusDeck".into()),
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             };
@@ -268,7 +265,33 @@ impl FocusOrchestrator {
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.trigger_action(
                 CompanionAction::Celebrating,
-                Some(format!("🌟 传代成功！第 {} 代新蛋「{}」已就位！", st.generation, st.display_name())),
+                Some(format!("传代成功！第 {} 代新蛋「{}」已就位", st.generation, st.display_name())),
+                0,
+                true,
+                10,
+            );
+        }
+        Ok(st)
+    }
+
+    pub fn ascend_companion_new_family(
+        &self,
+        next_family: PetFamily,
+        next_nickname: String,
+    ) -> Result<CompanionState, String> {
+        let next_archetype = match next_family {
+            PetFamily::Ember | PetFamily::Volt | PetFamily::Dawn => EggArchetype::EmberDragon,
+            PetFamily::Frost | PetFamily::Tide | PetFamily::Verdant => EggArchetype::ZenCat,
+            PetFamily::Astral | PetFamily::Shade => EggArchetype::StarFox,
+            PetFamily::Iron | PetFamily::Terra => EggArchetype::IronGolem,
+        };
+        let mut st = self.companion_state();
+        st.ascend_new_family(next_family, next_archetype, next_nickname)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("传代成功！第 {} 代「{}」已入巢", st.generation, st.display_name())),
                 0,
                 true,
                 10,

@@ -1373,6 +1373,35 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         assert!(after.hatched);
         assert!(after.unlocked_species.contains(&hatched.id));
 
+        // 2b. Natural 100 XP hatching automatically replaces default "*蛋" nickname & unlocks Stage 1!
+        let state_nat = std::env::temp_dir().join(format!("focusdeck-nat-{}", Uuid::new_v4()));
+        let orch_nat = FocusOrchestrator::open(Some(state_nat.clone()), None).unwrap();
+        let nat_egg = orch_nat.adopt_egg_family(PetFamily::Verdant, String::new()).unwrap();
+        assert!(nat_egg.display_name().ends_with('蛋'));
+        orch_nat.record_companion_merit(
+            crate::companion::CompanionAction::Coding,
+            105,
+            crate::companion::GeneAxis::Coding,
+            None,
+        );
+        let nat_after = orch_nat.companion_state();
+        assert!(nat_after.hatched);
+        assert_eq!(nat_after.stage(), EvolutionStage::Hatchling);
+        assert!(!nat_after.display_name().ends_with('蛋'));
+        assert!(nat_after.unlocked_species.len() >= 2);
+        // Ascend via 10-family API and verify unlocked Dex progress is preserved!
+        orch_nat.record_companion_merit(
+            crate::companion::CompanionAction::Celebrating,
+            30_000,
+            crate::companion::GeneAxis::Command,
+            None,
+        );
+        let gen2 = orch_nat.ascend_companion_new_family(PetFamily::Dawn, String::new()).unwrap();
+        assert_eq!(gen2.generation, 2);
+        assert_eq!(gen2.family, PetFamily::Dawn);
+        assert!(gen2.unlocked_species.len() >= 3);
+        let _ = fs::remove_dir_all(&state_nat);
+
         // 3. Different engineering genes branch into 4 distinct Mega species within the same family!
         let g_code = EngineeringGenes { coding: 100, guard: 10, command: 10, explore: 10 };
         let g_guard = EngineeringGenes { coding: 10, guard: 100, command: 10, explore: 10 };

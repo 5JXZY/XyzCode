@@ -135,6 +135,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) dex_search: String,
     pub(crate) dex_filter_stage: Option<EvolutionStage>,
     pub(crate) dex_filter_family: Option<PetFamily>,
+    pub(crate) dex_selected_species: Option<u16>,
+    pub(crate) ascend_next_family: PetFamily,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -310,6 +312,8 @@ impl FocusDeckApp {
             dex_search: String::new(),
             dex_filter_stage: None,
             dex_filter_family: None,
+            dex_selected_species: Some(comp_st.species_id.max(1)),
+            ascend_next_family: PetFamily::Frost,
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

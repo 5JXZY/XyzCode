@@ -216,12 +216,14 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("digest", "生成零 Token 工作日报", "/digest"),
                     ("export_settings", "导出无密便携配置 (Orca settings.json)", "JSON"),
                     ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
-                    ("toggle_theme", "切换明暗主题：焙火黑胡桃 ↔ 温润羊皮纸", "/theme"),
-                    ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "Ctrl 2"),
-                    ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Ctrl 4"),
-                    ("open_providers", "跳转到 BYOK 模型配置 & 本机 CLI 驱动", "Ctrl 7"),
-                    ("open_bank", "打开上下文银行 · 快捷输入 & 抽丝剥茧", "Ctrl 8"),
-                    ("open_pet", "打开数码蛋进化殿堂 & 工程基因图鉴", "PET"),
+                    ("toggle_theme", "切换明暗主题：胡桃木深色 ↔ 暖棉纸浅色", "/theme"),
+                    ("open_cockpit", "打开专注拍板台与任务预言机", "Ctrl 2"),
+                    ("open_goldmines", "打开质量与安全体检", "Ctrl 4"),
+                    ("open_providers", "打开模型与驱动配置", "Ctrl 7"),
+                    ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
+                    ("open_pet", "打开宠物伙伴与孵化巢", "PET"),
+                    ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
+                    ("hatch_pet", "破壳孵化当前数码蛋", "HATCH"),
                 ];
 
                 let filtered: Vec<(&str, &str, &str)> = all_commands
@@ -308,12 +310,25 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                         "open_providers" => self.tab = MainTab::Providers,
                         "open_bank" => self.tab = MainTab::Bank,
                         "open_pet" => {
+                            self.dex_view_open = false;
                             if self.orch.companion_state().adopted {
                                 self.show_companion_hall = true;
                             } else {
                                 self.show_companion_adopt = true;
                             }
                         }
+                        "open_pet_dex" => {
+                            self.dex_view_open = true;
+                            self.show_companion_hall = true;
+                        }
+                        "hatch_pet" => match self.orch.hatch_companion_egg(true) {
+                            Ok(sp) => {
+                                self.dex_view_open = false;
+                                self.show_companion_hall = true;
+                                self.set_toast(format!("破壳成功！诞生了 #{:03}「{}」", sp.id, sp.name));
+                            }
+                            Err(e) => self.set_toast(e),
+                        },
                         "toggle_term" => {
                             self.tab = MainTab::Chat;
                             self.left_pane_mode = if self.left_pane_mode == LeftPaneMode::Chat {

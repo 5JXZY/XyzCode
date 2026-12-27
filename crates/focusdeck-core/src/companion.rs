@@ -375,10 +375,8 @@ impl CompanionState {
     pub fn display_name(&self) -> String {
         if !self.nickname.trim().is_empty() {
             self.nickname.trim().to_string()
-        } else if self.stage() == EvolutionStage::Egg {
-            self.archetype.egg_name().into()
         } else {
-            self.archetype.creature_name().into()
+            self.current_species().name
         }
     }
 
@@ -411,20 +409,28 @@ impl CompanionState {
         let next_stage = self.stage();
         let evolved = next_stage > prev_stage;
         if evolved {
+            let just_hatched = prev_stage == EvolutionStage::Egg && next_stage >= EvolutionStage::Hatchling;
             if next_stage >= EvolutionStage::Hatchling {
                 self.hatched = true;
             }
             let sp = resolve_species(self.family, next_stage, &self.genes);
             self.species_id = sp.id;
             self.unlock_species(sp.id);
-            let msg = format!(
-                "{} 进化为 #{}「{}」({} · {})",
-                self.display_name(),
-                sp.id,
-                sp.name,
-                next_stage.label(),
-                sp.title
-            );
+            if just_hatched && (self.nickname.ends_with('蛋') || self.nickname.trim().is_empty()) {
+                self.nickname = sp.name.clone();
+            }
+            let msg = if just_hatched {
+                format!("破壳诞生！#{:03}「{}」({} · {})", sp.id, sp.name, next_stage.label(), sp.title)
+            } else {
+                format!(
+                    "{} 进化为 #{:03}「{}」({} · {})",
+                    self.display_name(),
+                    sp.id,
+                    sp.name,
+                    next_stage.label(),
+                    sp.title
+                )
+            };
             self.push_diary(msg.clone());
             return (true, msg);
         }
@@ -439,42 +445,49 @@ impl CompanionState {
 
     pub fn emotional_line(&self, action: CompanionAction, delta_xp: u64) -> String {
         let xp_tag = if delta_xp > 0 { format!(" +{}XP", delta_xp) } else { String::new() };
-        match (self.archetype, action) {
-            (EggArchetype::EmberDragon, CompanionAction::Coding) => format!("键盘冒火星啦！代码精准落盘！{}", xp_tag),
-            (EggArchetype::EmberDragon, CompanionAction::RunningShell) => format!("沙盒命令全速跑起来！{}", xp_tag),
-            (EggArchetype::EmberDragon, CompanionAction::Celebrating) => format!("一次验真全绿！咱俩配合无敌！{}", xp_tag),
-            (EggArchetype::EmberDragon, CompanionAction::Guarding) => format!("想搞破坏？先过我炽核护盾这关！{}", xp_tag),
-            (EggArchetype::ZenCat, CompanionAction::Coding) => format!("落笔沉稳，改动干净利落。{}", xp_tag),
-            (EggArchetype::ZenCat, CompanionAction::Compacting) => format!("已在后台无感整理记忆，心流不断。{}", xp_tag),
-            (EggArchetype::ZenCat, CompanionAction::Celebrating) => format!("优雅收网，一次通过的感觉真好。{}", xp_tag),
-            (EggArchetype::ZenCat, CompanionAction::Guarding) => format!("高危操作已安静挡下，不必分心。{}", xp_tag),
-            (EggArchetype::StarFox, CompanionAction::Exploring) => format!("护目镜锁定目标！抓到新鲜情报啦！{}", xp_tag),
-            (EggArchetype::StarFox, CompanionAction::Thinking) => format!("正在顺着线索深挖，灵感马上到～",),
-            (EggArchetype::StarFox, CompanionAction::Celebrating) => format!("耶！探索成功，又解锁一块新拼图！{}", xp_tag),
-            (EggArchetype::IronGolem, CompanionAction::Guarding) => format!("红线护盾生效，工作区与测试锁固若金汤！{}", xp_tag),
-            (EggArchetype::IronGolem, CompanionAction::RunningShell) => format!("密钥已物理剥离，命令安全执行完毕。{}", xp_tag),
-            (EggArchetype::IronGolem, CompanionAction::Celebrating) => format!("零回归交付确认，任务圆满完成。{}", xp_tag),
-            (_, CompanionAction::Thinking) => "正在陪你一起推演方案...".into(),
-            (_, CompanionAction::Coding) => format!("文件精准更新完毕！{}", xp_tag),
-            (_, CompanionAction::RunningShell) => format!("命令安全执行完成！{}", xp_tag),
-            (_, CompanionAction::Exploring) => format!("视觉与网页情报已带回！{}", xp_tag),
-            (_, CompanionAction::Compacting) => format!("0.60E 软压完成，记忆轻盈如新！{}", xp_tag),
-            (_, CompanionAction::Guarding) => format!("已替你拦截高危风险操作！{}", xp_tag),
-            (_, CompanionAction::Comforting) => "遇到棘手瓶颈啦，已记入避坑墓碑，咱们换个角度破局！".into(),
+        match (self.family, action) {
+            (PetFamily::Ember, CompanionAction::Coding) => format!("干脆利落，这波改动已经稳稳落盘{}", xp_tag),
+            (PetFamily::Ember, CompanionAction::Celebrating) => format!("一次验真全绿，配合真顺手！{}", xp_tag),
+            (PetFamily::Frost, CompanionAction::Coding) => format!("思路清晰，代码安静落位{}", xp_tag),
+            (PetFamily::Frost, CompanionAction::Guarding) => format!("已替你拦截这处异常变更{}", xp_tag),
+            (PetFamily::Verdant, CompanionAction::Compacting) => format!("已轻轻梳理完上下文，继续专注吧{}", xp_tag),
+            (PetFamily::Astral, CompanionAction::Exploring) => format!("顺着线索把关键信息带回来了{}", xp_tag),
+            (PetFamily::Iron, CompanionAction::Guarding) => format!("红线与测试锁正常，工作区安全{}", xp_tag),
+            (PetFamily::Iron, CompanionAction::RunningShell) => format!("沙盒命令安全执行完毕{}", xp_tag),
+            (PetFamily::Volt, CompanionAction::RunningShell) => format!("并行命令全速跑完！{}", xp_tag),
+            (PetFamily::Tide, CompanionAction::Celebrating) => format!("行云流水，这轮交付很顺滑{}", xp_tag),
+            (PetFamily::Terra, CompanionAction::Celebrating) => format!("稳扎稳打，零回归收尾{}", xp_tag),
+            (PetFamily::Shade, CompanionAction::Exploring) => format!("暗处边界问题已查明{}", xp_tag),
+            (PetFamily::Dawn, CompanionAction::Celebrating) => format!("状态很棒，又推进了一大步！{}", xp_tag),
+            (_, CompanionAction::Thinking) => "正在陪你一起梳理方案...".into(),
+            (_, CompanionAction::Coding) => format!("文件已更新落盘{}", xp_tag),
+            (_, CompanionAction::RunningShell) => format!("命令安全执行完成{}", xp_tag),
+            (_, CompanionAction::Exploring) => format!("检索与视觉信息已带回{}", xp_tag),
+            (_, CompanionAction::Compacting) => format!("上下文已完成整理，轻装继续{}", xp_tag),
+            (_, CompanionAction::Guarding) => format!("已为你拦截高风险操作{}", xp_tag),
+            (_, CompanionAction::Celebrating) => format!("验收通过，这一步很漂亮！{}", xp_tag),
+            (_, CompanionAction::Comforting) => "遇到卡点也没关系，换个思路再试一次".into(),
             (_, CompanionAction::Idle) => self.pet_greeting(),
         }
     }
 
     pub fn pet_greeting(&self) -> String {
-        if self.stage() == EvolutionStage::Egg {
+        if !self.hatched && self.stage() == EvolutionStage::Egg {
             let need = 100u64.saturating_sub(self.xp);
-            return format!("蛋壳暖呼呼的～再攒 {} XP 就能破壳见你啦！", need);
+            return format!("蛋壳暖呼呼的，再攒 {} XP 或点击「孵化」就能破壳见你啦", need);
         }
-        match self.archetype {
-            EggArchetype::EmberDragon => format!("嘿！{}随时待命，下一波冲哪块代码？", self.display_name()),
-            EggArchetype::ZenCat => format!("呼噜噜～{}正守着你的专注工作台。", self.display_name()),
-            EggArchetype::StarFox => format!("蹭蹭你！今天要一起探索什么新东西呀？"),
-            EggArchetype::IronGolem => format!("{}核心在线，护栏与测试锁状态正常。", self.display_name()),
+        let name = self.display_name();
+        match self.family {
+            PetFamily::Ember => format!("{}随时待命，下一块改哪儿？", name),
+            PetFamily::Frost => format!("{}在旁静静守着，安心写代码吧", name),
+            PetFamily::Verdant => format!("{}陪你保持节奏，不慌不忙", name),
+            PetFamily::Astral => format!("{}正盯着上下文脉络，有灵感随时记下", name),
+            PetFamily::Iron => format!("{}护栏在线，测试和工作区都稳妥", name),
+            PetFamily::Volt => format!("{}充满电了，随时可以提速并行", name),
+            PetFamily::Tide => format!("{}在这里，顺着心流往下推就好", name),
+            PetFamily::Terra => format!("{}陪你把每一步改得扎扎实实", name),
+            PetFamily::Shade => format!("{}已帮你留意边界和潜在坑点", name),
+            PetFamily::Dawn => format!("今天也一起顺顺利利收工吧 — {}", name),
         }
     }
 

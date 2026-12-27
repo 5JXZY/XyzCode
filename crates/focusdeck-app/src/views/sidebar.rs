@@ -215,21 +215,21 @@ impl FocusDeckApp {
                             ui.add_space(3.0);
 
                             let coord_sub = if is_busy {
-                                "流式推理中..."
+                                "推理执行中..."
                             } else if active_workers > 0 {
                                 "后台并发推进中"
                             } else {
-                                "休眠待命 · 0 Token"
+                                "空闲待命"
                             };
                             let coord_dot = if is_busy || active_workers > 0 { Some(p.warning) } else { None };
-                            let mode_meta = if self.orch.mode() == InteractionMode::Direct { "K=1" } else { "K≥3" };
+                            let mode_meta = if self.orch.mode() == InteractionMode::Direct { "直聊" } else { "管家" };
                             if orca_bot_row(
                                 ui,
                                 p,
                                 "FD",
                                 p.warning_surface,
                                 p.warning_fg,
-                                "Steward 管家",
+                                "主会话",
                                 coord_sub,
                                 mode_meta,
                                 coord_dot,
@@ -238,16 +238,16 @@ impl FocusDeckApp {
                                 self.tab = MainTab::Chat;
                             }
 
-                            // Indented sub-threads under Steward (exact Orca Home Chat / sub-item pattern)
+                            // Indented sub-threads under Main Session
                             let l2_meta = if unread_l2.is_empty() { "0".into() } else { format!("{}待批", unread_l2.len()) };
-                            if orca_sub_row(ui, p, NavIcon::Bell, "专注拍板台 (L2)", &l2_meta, self.tab == MainTab::Cockpit) {
+                            if orca_sub_row(ui, p, NavIcon::Bell, "专注拍板台", &l2_meta, self.tab == MainTab::Cockpit) {
                                 self.tab = MainTab::Cockpit;
                             }
-                            if orca_sub_row(ui, p, NavIcon::Shield, "7 大金矿 & 体检", "16诊", self.tab == MainTab::Goldmines) {
+                            if orca_sub_row(ui, p, NavIcon::Shield, "质量与体检", "", self.tab == MainTab::Goldmines) {
                                 self.tab = MainTab::Goldmines;
                             }
                             let bank_cnt = self.orch.list_bank_entries().len();
-                            if orca_sub_row(ui, p, NavIcon::Brain, "上下文银行 (#)", &format!("{}", bank_cnt), self.tab == MainTab::Bank) {
+                            if orca_sub_row(ui, p, NavIcon::Brain, "上下文银行", &format!("{}", bank_cnt), self.tab == MainTab::Bank) {
                                 self.tab = MainTab::Bank;
                             }
                             for t in tasks.iter().take(3) {
@@ -257,15 +257,15 @@ impl FocusDeckApp {
                             }
 
                             ui.add_space(4.0);
-                            // Additional module bots (Review / Professions / Notify / Settings)
+                            // Additional workspace views
                             let w_sub = format!("{} 运行 / {} 总任务", active_workers, tasks.len());
                             if orca_bot_row(
                                 ui,
                                 p,
-                                "RV",
+                                "WK",
                                 p.purple_surface,
                                 p.purple_fg,
-                                "Review 会话池",
+                                "后台任务池",
                                 &w_sub,
                                 &format!("{}/{}", active_workers, tasks.len()),
                                 if active_workers > 0 { Some(p.warning) } else { None },
@@ -278,10 +278,10 @@ impl FocusDeckApp {
                             if orca_bot_row(
                                 ui,
                                 p,
-                                "PR",
+                                "WF",
                                 p.orange_surface,
                                 p.orange_fg,
-                                "职业红线包",
+                                "职业与工作流",
                                 prof.name,
                                 "14",
                                 None,
@@ -291,9 +291,9 @@ impl FocusDeckApp {
                             }
 
                             let ch_sub = if channels.is_empty() {
-                                "14 开放协议 · 桌面弹窗".into()
+                                "桌面弹窗 · 14 种推送渠道".into()
                             } else {
-                                format!("已连 {} 个外联渠道", channels.len())
+                                format!("已连 {} 个提醒渠道", channels.len())
                             };
                             if orca_bot_row(
                                 ui,
@@ -301,7 +301,7 @@ impl FocusDeckApp {
                                 "NT",
                                 p.success_surface,
                                 p.success_fg,
-                                "外联与提醒",
+                                "消息提醒",
                                 &ch_sub,
                                 &channels.len().to_string(),
                                 None,
@@ -313,7 +313,7 @@ impl FocusDeckApp {
                             let prov_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
                                 format!("{} · {}", dp.name, dp.default_model)
                             } else {
-                                "待配置 API Key / CLI".into()
+                                "配置模型 Key 或本机 CLI".into()
                             };
                             if orca_bot_row(
                                 ui,
@@ -321,7 +321,7 @@ impl FocusDeckApp {
                                 "AI",
                                 p.accent_surface,
                                 p.accent_fg,
-                                "模型 & CLI 护栏",
+                                "模型与驱动",
                                 &prov_sub,
                                 &providers.len().to_string(),
                                 if providers.is_empty() { Some(p.warning) } else { Some(p.success) },

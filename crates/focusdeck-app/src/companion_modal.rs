@@ -9,7 +9,7 @@ use crate::widgets::{
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::{CompanionAction, EvolutionStage};
 use focusdeck_core::pet_dex::{
-    all_pet_species, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
+    all_pet_species, get_species_by_id, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
 };
 
 impl FocusDeckApp {
@@ -236,51 +236,142 @@ impl FocusDeckApp {
                     );
                     ui.add_space(6.0);
 
-                    egui::ScrollArea::vertical().id_salt("pet_240_dex_scroll").max_height(380.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("pet_240_dex_scroll").max_height(296.0).show(ui, |ui| {
                         for chunk in list.chunks(4) {
                             ui.columns(4, |cols| {
                                 for (ci, item) in chunk.iter().enumerate() {
                                     let unlocked = st.unlocked_species.contains(&item.id);
+                                    let is_sel = self.dex_selected_species == Some(item.id);
                                     let is_cur = sp.id == item.id;
-                                    Frame::NONE
-                                        .fill(if is_cur { p.card_selected } else { p.card })
+                                    let card_resp = Frame::NONE
+                                        .fill(if is_sel || is_cur { p.card_selected } else { p.card })
                                         .corner_radius(CornerRadius::same(8))
-                                        .stroke(Stroke::new(1.0_f32, if is_cur { p.primary_bg } else { p.border }))
+                                        .stroke(Stroke::new(
+                                            if is_sel { 1.5_f32 } else { 1.0_f32 },
+                                            if is_sel { p.primary_bg } else if is_cur { p.accent } else { p.border },
+                                        ))
                                         .inner_margin(Margin::same(8))
                                         .show(&mut cols[ci], |ui| {
                                             ui.vertical_centered(|ui| {
-                                                let (rect, r) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
+                                                let (rect, r) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::click());
                                                 paint_species_creature(
                                                     ui.painter(),
                                                     rect.center(),
-                                                    23.0,
+                                                    22.0,
                                                     item,
                                                     0.65,
-                                                    CompanionAction::Idle,
+                                                    if is_sel { CompanionAction::Celebrating } else { CompanionAction::Idle },
                                                     time_secs + (item.id as f64) * 0.13,
                                                     0,
-                                                    r.hovered(),
+                                                    r.hovered() || is_sel,
                                                     false,
                                                     false,
                                                 );
                                                 ui.label(
                                                     RichText::new(format!("#{:03} {}", item.id, truncate_chars(&item.name, 7)))
-                                                        .color(if unlocked { p.fg } else { p.fg_muted })
+                                                        .color(if unlocked || is_sel { p.fg } else { p.fg_muted })
                                                         .strong()
                                                         .size(11.2),
                                                 );
                                                 ui.label(
-                                                    RichText::new(format!("{} · {}", item.stage.label(), item.family.label()))
-                                                        .color(p.fg_subtle)
-                                                        .size(9.8),
+                                                    RichText::new(format!(
+                                                        "{} · {}{}",
+                                                        item.stage.label(),
+                                                        item.family.label(),
+                                                        if unlocked { " · 已收录" } else { "" }
+                                                    ))
+                                                    .color(if unlocked { p.success_fg } else { p.fg_subtle })
+                                                    .size(9.8),
                                                 );
-                                            });
+                                                r
+                                            })
+                                            .inner
                                         });
+                                    if card_resp.response.interact(Sense::click()).clicked() || card_resp.inner.clicked() {
+                                        self.dex_selected_species = Some(item.id);
+                                    }
                                 }
                             });
                             ui.add_space(6.0);
                         }
                     });
+
+                    // Live Selected Species Preview & 8-Stage Lineage Strip
+                    let sel_id = self.dex_selected_species.unwrap_or(sp.id).clamp(1, TOTAL_SPECIES_COUNT as u16);
+                    let sel_sp = get_species_by_id(sel_id);
+                    let sel_unlocked = st.unlocked_species.contains(&sel_sp.id);
+                    let (lo_xp, _) = sel_sp.stage.threshold_range();
+                    ui.add_space(8.0);
+                    Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
+                                paint_species_creature(
+                                    ui.painter(),
+                                    rect.center(),
+                                    23.0,
+                                    &sel_sp,
+                                    0.72,
+                                    CompanionAction::Celebrating,
+                                    time_secs,
+                                    0,
+                                    true,
+                                    false,
+                                    false,
+                                );
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("#{:03} {}", sel_sp.id, sel_sp.name))
+                                                .color(p.fg)
+                                                .strong()
+                                                .size(13.2),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "· {} · {} · {} XP · {}",
+                                                sel_sp.stage.label(),
+                                                sel_sp.title,
+                                                lo_xp,
+                                                if sel_unlocked { "已收录" } else { "待进化解锁" }
+                                            ))
+                                            .color(if sel_unlocked { p.success_fg } else { p.fg_subtle })
+                                            .size(10.8),
+                                        );
+                                    });
+                                    ui.add_space(3.0);
+                                    // Lineage preview for this family
+                                    let lineage: Vec<String> = EvolutionStage::all()
+                                        .into_iter()
+                                        .map(|s| resolve_species(sel_sp.family, s, &st.genes).name)
+                                        .collect();
+                                    ui.label(
+                                        RichText::new(format!("血统路线：{}", lineage.join(" → ")))
+                                            .color(p.fg_muted)
+                                            .size(10.4),
+                                    );
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_secondary(ui, p, "切换此血统蛋")
+                                        .on_hover_text(format!("领养「{}」开启 {} 系进化线（已收录图鉴永久保留）", sel_sp.family.egg_title(), sel_sp.family.label()))
+                                        .clicked()
+                                    {
+                                        match self.orch.adopt_egg_family(sel_sp.family, sel_sp.family.egg_title().into()) {
+                                            Ok(next_st) => {
+                                                self.dex_view_open = false;
+                                                self.set_toast(format!("已切换至「{}」({}系)，已收录图鉴全部保留", next_st.display_name(), sel_sp.family.label()));
+                                            }
+                                            Err(e) => self.set_toast(format!("切换失败: {}", e)),
+                                        }
+                                    }
+                                });
+                            });
+                        });
                     return;
                 }
 
@@ -408,18 +499,22 @@ impl FocusDeckApp {
                         ("统御", st.genes.command, p.success_fg),
                         ("探索", st.genes.explore, p.accent_fg),
                     ] {
-                        cols[0].horizontal(|ui| {
-                            ui.label(RichText::new(lbl).color(p.fg_muted).size(11.0));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{}", val)).monospace().color(p.fg).size(10.6));
+                        let bar_w = (cols[0].available_width() - 14.0).max(80.0);
+                        cols[0].allocate_ui(Vec2::new(bar_w, 16.0), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(lbl).color(p.fg_muted).size(11.0));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(format!("{}", val)).monospace().color(p.fg).size(10.6));
+                                });
                             });
                         });
-                        let bw = cols[0].available_width().max(80.0);
-                        let (r, _) = cols[0].allocate_exact_size(Vec2::new(bw, 4.0), Sense::hover());
-                        cols[0].painter().rect_filled(r, CornerRadius::same(2), p.input_bg);
-                        let fw = (bw * (val as f32 / max_g)).clamp(4.0, bw);
-                        cols[0].painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(fw, 4.0)), CornerRadius::same(2), col);
-                        cols[0].add_space(4.0);
+                        let (r, _) = cols[0].allocate_exact_size(Vec2::new(bar_w, 4.0), Sense::hover());
+                        cols[0].painter().rect_filled(r, CornerRadius::same(2), p.border);
+                        if val > 0 {
+                            let fw = (bar_w * (val as f32 / max_g)).clamp(4.0, bar_w);
+                            cols[0].painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(fw, 4.0)), CornerRadius::same(2), col);
+                        }
+                        cols[0].add_space(5.0);
                     }
 
                     cols[1].label(RichText::new("成长记录").color(p.fg).strong().size(12.0));
@@ -431,6 +526,38 @@ impl FocusDeckApp {
                         }
                     });
                 });
+
+                // Stage 7 Ascended Prestige + Hall of Fame
+                if stage == EvolutionStage::Ascended || !st.hall_of_fame.is_empty() {
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(6.0);
+                    if stage == EvolutionStage::Ascended {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("二周目传代新蛋：").color(p.fg).strong().size(11.6));
+                            for f in PetFamily::ALL {
+                                let sel = self.ascend_next_family == f;
+                                if (if sel { btn_secondary(ui, p, f.label()) } else { btn_ghost(ui, p, f.label()) }).clicked() {
+                                    self.ascend_next_family = f;
+                                }
+                            }
+                            if btn_primary(ui, p, "飞升传代").clicked() {
+                                match self.orch.ascend_companion_new_family(self.ascend_next_family, String::new()) {
+                                    Ok(next_st) => self.set_toast(format!("已荣登飞升殿堂，开启第 {} 代「{}」", next_st.generation, next_st.display_name())),
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                        });
+                    }
+                    if !st.hall_of_fame.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("飞升殿堂：{}", st.hall_of_fame.join("  ·  ")))
+                                .color(p.fg_muted)
+                                .size(10.8),
+                        );
+                    }
+                }
 
                 ui.add_space(6.0);
                 hairline_divider(ui, p);
