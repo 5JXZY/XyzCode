@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
             let decay = orch.run_decay_audit();
             let tel = orch.get_decoupled_telemetry();
             let ckpts = orch.store.list_checkpoints(None);
-            println!("=== XyzCode 全链路健康体检 (Pure Rust v1.1.0) ===");
+            println!("=== XyzCode 全链路健康体检 (Pure Rust v2.2.0) ===");
             println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
             println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
             println!("[OK] 本机外部 CLI 驱动: {} / {} 已就绪", installed_clis, drivers.len());
