@@ -101,15 +101,25 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             continue;
         }
 
-        // 2. Fenced Code Block with sleek AGY Header (Language Pill + 1-Click Copy Button!)
-        if let Some(after_fence) = trimmed.strip_prefix("```") {
+        // 2. Fenced Code Block (supports ``` / ```` / ~~~ nested fences + AGY Header + horizontal scroll!)
+        let fence_char = if trimmed.starts_with("```") {
+            Some('`')
+        } else if trimmed.starts_with("~~~") {
+            Some('~')
+        } else {
+            None
+        };
+        if let Some(fch) = fence_char {
+            let fence_len = trimmed.chars().take_while(|&c| c == fch).count();
+            let after_fence = &trimmed[fence_len..];
             let lang = after_fence.trim().split_whitespace().next().unwrap_or("text");
             let mut code_lines = Vec::new();
             let block_idx = i;
             i += 1;
             while i < lines.len() {
-                let close_check = lines[i].trim_end_matches(|c: char| c.is_whitespace());
-                if close_check.trim_start().starts_with("```") && close_check.trim() == "```" {
+                let close_t = lines[i].trim();
+                let close_len = close_t.chars().take_while(|&c| c == fch).count();
+                if close_len >= fence_len && close_t[close_len..].trim().is_empty() {
                     i += 1;
                     break;
                 }
@@ -168,7 +178,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                         .inner_margin(Margin::symmetric(10, 7))
                         .show(ui, |ui| {
                             egui::ScrollArea::horizontal()
-                                .id_salt(format!("md_code_h_{}_{}", block_idx, code_lines.len()))
+                                .id_salt(format!("md_code_h_{}", block_idx))
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 1.5;
                                     for (ln, cl) in code_lines.iter().enumerate() {
@@ -183,7 +193,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                                                 );
                                             }
                                             let job = syntax_highlight_code_job(p, &fake_path, cl, p.fg);
-                                            ui.add(egui::Label::new(job));
+                                            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
                                         });
                                     }
                                 });
@@ -631,21 +641,25 @@ pub fn syntax_highlight_code_job(
             push(&mut job, &code[i..], cmt_col);
             break;
         }
-        // Quoted string or Markdown backtick code span
+        // Quoted string or Markdown backtick code span (UTF-8 char-boundary safe even for `"C:\中文"`!)
         if bytes[i] == b'"' || bytes[i] == b'\'' || (is_markdown && bytes[i] == b'`') {
             let q = bytes[i];
             let start = i;
             i += 1;
             while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    i += 2;
+                let ch = code[i..].chars().next().unwrap();
+                let step = ch.len_utf8();
+                if ch == '\\' && i + 1 < len {
+                    i += 1;
+                    if let Some(esc_ch) = code[i..].chars().next() {
+                        i += esc_ch.len_utf8();
+                    }
                     continue;
                 }
-                if bytes[i] == q {
-                    i += 1;
+                i += step;
+                if step == 1 && bytes[i - 1] == q {
                     break;
                 }
-                i += 1;
             }
             push(&mut job, &code[start..i], str_col);
             continue;
@@ -703,4 +717,25 @@ pub fn middle_ellipsis(s: &str, max_chars: usize) -> String {
     let head: String = chars[..keep_head].iter().collect();
     let tail: String = chars[chars.len() - keep_tail..].iter().collect();
     format!("{}…{}", head, tail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_syntax_highlighter_utf8_backslash_and_unclosed_strings_never_panic() {
+        let p = Palette::from_dark(false);
+        let tricky_cases = [
+            r#"let win_path = "C:\中文目录\文件.rs";"#,
+            r#"let unclosed = "D:\项目\未闭合"#,
+            r#"let escaped_cn = "a\中\文b";"#,
+            r#"let raw = '单引号\汉';"#,
+            "pub fn 测试函数(参数: &str) -> Result<usize, String> { Ok(参数.len()) }",
+        ];
+        for line in tricky_cases {
+            let job = syntax_highlight_code_job(&p, "sample.rs", line, p.fg);
+            assert_eq!(job.text, line);
+        }
+    }
 }

@@ -374,7 +374,7 @@ impl FocusOrchestrator {
     /// Evaluates Bunny-inspired `0.60E / 0.95E` context waterline metrics for the permanent coordinator thread.
     pub fn context_waterline(&self) -> WaterlineMetrics {
         let active = self.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
-        let total = self.store.list_messages(COORDINATOR_SESSION_ID, false, 500).len();
+        let total = self.store.count_messages(COORDINATOR_SESSION_ID);
         evaluate_waterline(&active, total, DEFAULT_EFFECTIVE_WINDOW_TOKENS)
     }
 
@@ -551,9 +551,8 @@ impl FocusOrchestrator {
             let g = self.store.get_guardrails();
             let prof = get_profession(&self.profession_id());
             let ledger = self.store.list_ledger(true);
-            for rule in &ledger {
-                self.store.bump_ledger_hit(&rule.id);
-            }
+            let ledger_ids: Vec<String> = ledger.iter().map(|r| r.id.clone()).collect();
+            self.store.bump_ledger_hits_batch(&ledger_ids);
             let dead_ends = self.store.list_dead_ends();
             // Bunny 4-Zone In-Window Layout:
             // Zone 1: Frozen System Prompt + Tools + 3-State Capability Packs + External MCP + Project Rules + Role Mode + RepoMap

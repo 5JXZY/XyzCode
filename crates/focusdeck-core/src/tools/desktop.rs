@@ -4,12 +4,108 @@
 //! - `desktop_clipboard`: Safe read/write OS clipboard
 //! - `desktop_action`: Guarded mouse click / keyboard input / hotkey (blocks Alt+F4, Win+R, Ctrl+Alt+Del)
 
+use super::shell::kill_process_tree;
 use super::vision::load_image_attachment;
 use super::{err_outcome, ToolRunOutcome};
+use base64::Engine;
 use serde_json::Value;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// Runs a Windows PowerShell snippet with forced UTF-8 output encoding and a strict wall-clock timeout
+/// (prevents garbled Chinese window titles/clipboard AND prevents UAC/GDI calls from hanging forever).
+fn run_ps_utf8_bounded(script: &str, sta: bool, timeout_secs: u64) -> Result<(bool, String, String), String> {
+    let wrapped = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; {}",
+        script
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive"]);
+    if sta {
+        cmd.arg("-STA");
+    }
+    cmd.args(["-Command", &wrapped])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("启动 PowerShell 失败: {}", e))?;
+    let out_h = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            b
+        })
+    });
+    let err_h = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            b
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(2, 60));
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_process_tree(&mut child);
+                    return Err(format!("桌面操作超时（超过 {} 秒已安全终止）", timeout_secs));
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => return Err(format!("等待桌面操作失败: {}", e)),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_h.and_then(|h| h.join().ok()).unwrap_or_default()).to_string();
+    let stderr = String::from_utf8_lossy(&err_h.and_then(|h| h.join().ok()).unwrap_or_default()).to_string();
+    Ok((ok, stdout, stderr))
+}
+
+/// Translates LLM-friendly hotkey strings (`ctrl+c`, `ctrl+shift+p`, `alt+tab`, `enter`) into Windows SendKeys syntax.
+pub fn translate_hotkey_to_sendkeys(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.contains('+') && (trimmed.starts_with('^') || trimmed.starts_with('%') || trimmed.starts_with('{')) {
+        return trimmed.to_string();
+    }
+    let parts: Vec<String> = trimmed
+        .split('+')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut out = String::new();
+    for p in parts {
+        match p.as_str() {
+            "ctrl" | "control" => out.push('^'),
+            "alt" | "option" => out.push('%'),
+            "shift" => out.push('+'),
+            "enter" | "return" => out.push_str("{ENTER}"),
+            "esc" | "escape" => out.push_str("{ESC}"),
+            "tab" => out.push_str("{TAB}"),
+            "backspace" | "bs" => out.push_str("{BACKSPACE}"),
+            "del" | "delete" => out.push_str("{DELETE}"),
+            "up" => out.push_str("{UP}"),
+            "down" => out.push_str("{DOWN}"),
+            "left" => out.push_str("{LEFT}"),
+            "right" => out.push_str("{RIGHT}"),
+            "home" => out.push_str("{HOME}"),
+            "end" => out.push_str("{END}"),
+            "pgup" | "pageup" => out.push_str("{PGUP}"),
+            "pgdn" | "pagedown" => out.push_str("{PGDN}"),
+            "space" => out.push(' '),
+            f if f.starts_with('f') && f.len() <= 3 && f[1..].chars().all(|c| c.is_ascii_digit()) => {
+                out.push_str(&format!("{{{}}}", f.to_ascii_uppercase()));
+            }
+            other => out.push_str(other),
+        }
+    }
+    out
+}
 
 /// Enumerates visible top-level desktop windows (`PID | Process | Window Title`).
 pub fn run_desktop_windows() -> ToolRunOutcome {
@@ -17,12 +113,9 @@ pub fn run_desktop_windows() -> ToolRunOutcome {
         return err_outcome("desktop_windows 当前优先支持 Windows 桌面环境".into());
     }
     let script = r#"Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 } | Select-Object -First 40 Id, ProcessName, MainWindowTitle | ForEach-Object { "$($_.Id) | $($_.ProcessName) | $($_.MainWindowTitle)" }"#;
-    match Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-    {
-        Ok(o) => {
-            let txt = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    match run_ps_utf8_bounded(script, false, 12) {
+        Ok((_, stdout, _)) => {
+            let txt = stdout.trim().to_string();
             let count = txt.lines().filter(|l| !l.trim().is_empty()).count();
             let out = if txt.is_empty() {
                 "当前无可见桌面顶层窗口（可能处于无桌面会话）。".into()
@@ -62,7 +155,9 @@ pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
     let escaped_path = out_path.to_string_lossy().replace('\'', "''");
 
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+        "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();' -Name XyzDpi -Namespace Win32; \
+         [Win32.XyzDpi]::SetProcessDPIAware() | Out-Null; \
+         Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
          if ($b.Width -le 0 -or $b.Height -le 0) {{ Write-Error 'NO_DESKTOP_SURFACE'; exit 2 }}; \
          $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); \
@@ -74,11 +169,8 @@ pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
         escaped_path
     );
 
-    match Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-    {
-        Ok(o) if o.status.success() && out_path.exists() => {
+    match run_ps_utf8_bounded(&script, false, 15) {
+        Ok((true, _, _)) if out_path.exists() => {
             match load_image_attachment(&out_path, Some(&fname)) {
                 Ok(att) => {
                     let msg = format!(
@@ -102,11 +194,10 @@ pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
                 Err(e) => err_outcome(e),
             }
         }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        Ok((_, _, stderr)) => {
             err_outcome(format!(
                 "截屏失败（若运行在锁屏或非交互式后台会话中，Windows 会禁止 GDI CopyFromScreen）: {}",
-                err.chars().take(180).collect::<String>()
+                stderr.trim().chars().take(180).collect::<String>()
             ))
         }
         Err(e) => err_outcome(format!("启动截屏失败: {}", e)),
@@ -195,13 +286,9 @@ pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
     }
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
     match action {
-        "read" => match Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
-            .output()
-        {
-            Ok(o) if o.status.success() => {
-                let txt = String::from_utf8_lossy(&o.stdout).to_string();
-                let preview: String = txt.chars().take(4_000).collect();
+        "read" => match run_ps_utf8_bounded("Get-Clipboard -Raw", true, 10) {
+            Ok((true, stdout, _)) => {
+                let preview: String = stdout.chars().take(4_000).collect();
                 let len = preview.len();
                 ToolRunOutcome {
                     ok: true,
@@ -214,18 +301,19 @@ pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
                     attached_images: vec![],
                 }
             }
-            Ok(o) => err_outcome(format!("读取剪贴板失败: {}", String::from_utf8_lossy(&o.stderr))),
+            Ok((false, _, stderr)) => err_outcome(format!("读取剪贴板失败: {}", stderr.trim())),
             Err(e) => err_outcome(format!("读取剪贴板失败: {}", e)),
         },
         "write" => {
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let escaped = text.replace('\'', "''");
-            let script = format!("Set-Clipboard -Value '{}'", escaped);
-            match Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .output()
-            {
-                Ok(o) if o.status.success() => {
+            // Pass via UTF-8 Base64 so quotes, newlines, and Chinese text NEVER get mangled by PowerShell escaping!
+            let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+            let script = format!(
+                "$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{}')); Set-Clipboard -Value $t",
+                b64
+            );
+            match run_ps_utf8_bounded(&script, true, 10) {
+                Ok((true, _, _)) => {
                     let msg = format!("已写入系统剪贴板 ({} chars)", text.chars().count());
                     ToolRunOutcome {
                         ok: true,
@@ -238,7 +326,7 @@ pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
                         attached_images: vec![],
                     }
                 }
-                Ok(o) => err_outcome(format!("写入剪贴板失败: {}", String::from_utf8_lossy(&o.stderr))),
+                Ok((false, _, stderr)) => err_outcome(format!("写入剪贴板失败: {}", stderr.trim())),
                 Err(e) => err_outcome(format!("写入剪贴板失败: {}", e)),
             }
         }
@@ -332,7 +420,8 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
                 };
             }
             let script = format!(
-                "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);' -Name FDWin -Namespace Win32; \
+                "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);' -Name FDWin -Namespace Win32; \
+                 [Win32.FDWin]::SetProcessDPIAware() | Out-Null; \
                  [Win32.FDWin]::SetCursorPos({}, {}) | Out-Null; \
                  [Win32.FDWin]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); \
                  [Win32.FDWin]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)",
@@ -342,11 +431,12 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
         }
         "type" => {
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            if text.is_empty() || text.len() > 2000 {
+            let char_len = text.chars().count();
+            if char_len == 0 || char_len > 2000 {
                 return err_outcome("text 长度需在 1..=2000 字符之间".into());
             }
             if dry_run {
-                let msg = format!("[dry_run] 校验通过：准备输入 {} 字符", text.chars().count());
+                let msg = format!("[dry_run] 校验通过：准备输入 {} 字符", char_len);
                 return ToolRunOutcome {
                     ok: true,
                     blocked_high_stakes: None,
@@ -358,24 +448,39 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
                     attached_images: vec![],
                 };
             }
-            // Escape SendKeys special chars safely
-            let mut safe = String::with_capacity(text.len() * 2);
-            for ch in text.chars() {
-                if matches!(ch, '+' | '^' | '%' | '~' | '(' | ')' | '{' | '}' | '[' | ']') {
-                    safe.push('{');
-                    safe.push(ch);
-                    safe.push('}');
-                } else if ch == '\'' {
-                    safe.push_str("''");
-                } else {
-                    safe.push(ch);
+            // For non-ASCII (e.g. Chinese) or multi-line text, use atomic clipboard paste (save -> UTF-8 paste -> restore)
+            // because SendKeys::SendWait drops CJK characters and fails on newlines!
+            if !text.is_ascii() || text.contains('\n') || text.contains('\r') {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+                let script = format!(
+                    "Add-Type -AssemblyName System.Windows.Forms; \
+                     $prev = $null; try {{ $prev = Get-Clipboard -Raw -ErrorAction SilentlyContinue }} catch {{}}; \
+                     $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{}')); \
+                     Set-Clipboard -Value $txt; Start-Sleep -Milliseconds 40; \
+                     [System.Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep -Milliseconds 60; \
+                     if ($null -ne $prev) {{ try {{ Set-Clipboard -Value $prev }} catch {{}} }}",
+                    b64
+                );
+                run_ps_action(&script, format!("已向当前焦点窗口输入 {} 字符 (UTF-8)", char_len))
+            } else {
+                let mut safe = String::with_capacity(text.len() * 2);
+                for ch in text.chars() {
+                    if matches!(ch, '+' | '^' | '%' | '~' | '(' | ')' | '{' | '}' | '[' | ']') {
+                        safe.push('{');
+                        safe.push(ch);
+                        safe.push('}');
+                    } else if ch == '\'' {
+                        safe.push_str("''");
+                    } else {
+                        safe.push(ch);
+                    }
                 }
+                let script = format!(
+                    "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{}')",
+                    safe
+                );
+                run_ps_action(&script, format!("已向当前焦点窗口输入 {} 字符", char_len))
             }
-            let script = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{}')",
-                safe
-            );
-            run_ps_action(&script, format!("已向当前焦点窗口输入 {} 字符", text.chars().count()))
         }
         "hotkey" => {
             let keys = args.get("keys").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -402,8 +507,9 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
                     attached_images: vec![],
                 };
             }
+            let sendkeys_seq = translate_hotkey_to_sendkeys(keys);
             if dry_run {
-                let msg = format!("[dry_run] 校验通过：准备发送快捷键 {}", keys);
+                let msg = format!("[dry_run] 校验通过：准备发送快捷键 {} (SendKeys: {})", keys, sendkeys_seq);
                 return ToolRunOutcome {
                     ok: true,
                     blocked_high_stakes: None,
@@ -415,7 +521,7 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
                     attached_images: vec![],
                 };
             }
-            let escaped = keys.replace('\'', "''");
+            let escaped = sendkeys_seq.replace('\'', "''");
             let script = format!(
                 "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{}')",
                 escaped
@@ -427,11 +533,8 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
 }
 
 fn run_ps_action(script: &str, ok_msg: String) -> ToolRunOutcome {
-    match Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-    {
-        Ok(o) if o.status.success() => ToolRunOutcome {
+    match run_ps_utf8_bounded(script, true, 12) {
+        Ok((true, _, _)) => ToolRunOutcome {
             ok: true,
             blocked_high_stakes: None,
             output_for_model: ok_msg.clone(),
@@ -441,9 +544,9 @@ fn run_ps_action(script: &str, ok_msg: String) -> ToolRunOutcome {
             compressed_chars: 0,
             attached_images: vec![],
         },
-        Ok(o) => err_outcome(format!(
+        Ok((false, _, stderr)) => err_outcome(format!(
             "桌面操作执行失败: {}",
-            String::from_utf8_lossy(&o.stderr).chars().take(180).collect::<String>()
+            stderr.trim().chars().take(180).collect::<String>()
         )),
         Err(e) => err_outcome(format!("桌面操作启动失败: {}", e)),
     }

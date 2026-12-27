@@ -3295,3 +3295,154 @@ fn test_v23_gateway_host_rebinding_413_and_like_escape() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v23_seven_dimension_stress_and_hardening() {
+    use crate::compaction::{build_segment_handoff_header, emergency_rule_trim, evaluate_waterline, WaterlineZone};
+    use crate::tools::browser::validate_http_url;
+    use crate::tools::desktop::{run_desktop_action, translate_hotkey_to_sendkeys};
+    use crate::tools::fs::{run_edit_file, run_read_file};
+    use crate::tools::shell::execute_sandboxed_shell_with_timeout;
+    use crate::types::{ChatMessage, InteractionMode, LedgerEntry, COORDINATOR_SESSION_ID};
+    use serde_json::json;
+    use std::time::Instant;
+
+    let state = make_temp_dir("xyz_v23_7dim_state");
+    let ws = make_temp_dir("xyz_v23_7dim_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Tool Calling: CRLF edit_file, empty target guard, ambiguous multi-match guard, binary read guard
+    fs::write(ws.join("win_crlf.rs"), "fn alpha() {\r\n    let x = 1;\r\n}\r\nfn beta() {\r\n    let y = 1;\r\n}\r\n").unwrap();
+    let empty_res = run_edit_file(&ws, &json!({"path": "win_crlf.rs", "target": "", "replacement": "bad"}), false, false);
+    assert!(!empty_res.ok && empty_res.output_for_model.contains("不能为空"));
+
+    let ambig_res = run_edit_file(&ws, &json!({"path": "win_crlf.rs", "target": "= 1;", "replacement": "= 2;"}), false, false);
+    assert!(!ambig_res.ok && ambig_res.output_for_model.contains("命中了 2 处"));
+
+    // LF-only target matches CRLF file transparently and preserves CRLF line endings!
+    let crlf_res = run_edit_file(
+        &ws,
+        &json!({"path": "win_crlf.rs", "target": "fn alpha() {\n    let x = 1;\n}", "replacement": "fn alpha() {\n    let x = 42;\n}"}),
+        false,
+        false,
+    );
+    assert!(crlf_res.ok, "err={}", crlf_res.output_for_model);
+    let edited_raw = fs::read_to_string(ws.join("win_crlf.rs")).unwrap();
+    assert!(edited_raw.contains("let x = 42;\r\n}"), "CRLF not preserved: {:?}", edited_raw);
+
+    fs::write(ws.join("bin.dat"), b"ABC\x00DEF").unwrap();
+    let bin_read = run_read_file(&ws, &json!({"path": "bin.dat"}));
+    assert!(!bin_read.ok && bin_read.output_for_model.contains("二进制"));
+
+    // 2. Shell Command Output Debugging: Lossless Chinese UTF-8 output + tree-kill timeout
+    let sh_utf8 = execute_sandboxed_shell_with_timeout(
+        &ws,
+        if cfg!(target_os = "windows") {
+            "Write-Output '中文错误诊断：第42行越界'"
+        } else {
+            "echo '中文错误诊断：第42行越界'"
+        },
+        true,
+        10,
+    );
+    assert!(sh_utf8.ok);
+    assert!(
+        sh_utf8.raw_output_for_human.contains("中文错误诊断：第42行越界"),
+        "garbled stdout: {}",
+        sh_utf8.raw_output_for_human
+    );
+
+    // 3. Browser Automation: SSRF cloud metadata blocked while localhost query URLs allowed
+    assert!(validate_http_url("http://169.254.169.254/latest/meta-data").is_err());
+    assert!(validate_http_url("http://metadata.google.internal/computeMetadata/v1/").is_err());
+    assert!(validate_http_url("http://127.0.0.1:3000/api?a=1&b=2").is_ok());
+
+    // 4. Desktop Automation: Hotkey translation + Chinese dry_run + redline guard
+    assert_eq!(translate_hotkey_to_sendkeys("ctrl+c"), "^c");
+    assert_eq!(translate_hotkey_to_sendkeys("ctrl+shift+p"), "^+p");
+    assert_eq!(translate_hotkey_to_sendkeys("alt+tab"), "%{TAB}");
+    assert_eq!(translate_hotkey_to_sendkeys("enter"), "{ENTER}");
+    let dt_cn = run_desktop_action(&json!({"action": "type", "text": "中文多行\n测试输入", "dry_run": true}), true);
+    assert!(dt_cn.ok);
+    let dt_blk = run_desktop_action(&json!({"action": "hotkey", "keys": "Alt+F4"}), true);
+    assert!(!dt_blk.ok && dt_blk.blocked_high_stakes.is_some());
+
+    // 5. Thinking Speed / Pre-Turn DB Latency: Batch ledger hit bump + O(1) count_messages
+    let mut rule_ids = Vec::new();
+    for i in 0..25 {
+        let id = format!("lr_stress_{}", i);
+        rule_ids.push(id.clone());
+        orch.store
+            .save_ledger(&LedgerEntry {
+                id,
+                kind: "constraint".into(),
+                content: format!("硬约束规则 #{}", i),
+                status: "active".into(),
+                created_model: Some("stress".into()),
+                hit_count: 0,
+                last_hit_at: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+    }
+    let t_batch = Instant::now();
+    orch.store.bump_ledger_hits_batch(&rule_ids);
+    assert!(t_batch.elapsed().as_millis() < 500, "batch ledger bump too slow");
+    assert!(orch.store.list_ledger(true).iter().all(|r| r.hit_count == 1));
+
+    // 6. Heavy Context Stress Test:
+    // (a) Giant 300,000-char log inside only 2 messages MUST still be strictly trimmed by emergency_rule_trim!
+    let giant_log = format!("HEAD_MARKER_{}_TAIL_MARKER", "错误堆栈日志数据".repeat(38_000));
+    let tiny_hist = vec![
+        ("user".to_string(), giant_log),
+        ("assistant".to_string(), "收到".to_string()),
+    ];
+    let trimmed = emergency_rule_trim(&tiny_hist, 8, 20_000);
+    let trimmed_chars: usize = trimmed.iter().map(|(_, c)| c.chars().count()).sum();
+    assert!(trimmed_chars <= 22_000, "giant log not bounded: {} chars", trimmed_chars);
+    assert!(trimmed[0].1.contains("HEAD_MARKER_") && trimmed[0].1.contains("_TAIL_MARKER"));
+
+    // (b) 100-message heavy session (~240k chars > 0.60E) waterline + soft compaction + FTS5 needle recall!
+    let t_ctx = Instant::now();
+    for turn in 1..=100u32 {
+        let body = if turn == 5 {
+            "关键历史锚点：数据库迁移版本号为 SCHEMA_REV_99812，严禁回退。".to_string()
+        } else {
+            format!("第 {} 轮调试输出：{}", turn, "模块状态正常，继续推进下一步验证。".repeat(160))
+        };
+        orch.store
+            .append_message(&ChatMessage {
+                id: format!("m_stress_{}", turn),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn,
+                role: if turn % 2 == 1 { "user".into() } else { "assistant".into() },
+                content: body,
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: None,
+                reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
+                compacted: false,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+    }
+    assert!(orch.store.count_messages(COORDINATOR_SESSION_ID) >= 100);
+    let active_before = orch.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
+    let wl = evaluate_waterline(&active_before, active_before.len(), 128_000);
+    assert_ne!(wl.zone, WaterlineZone::PrefixCacheReuse, "100 large msgs should exceed 0.60E");
+    let header = build_segment_handoff_header(&active_before[..90], None, &orch.store.list_ledger(true), &[], &[]);
+    assert!(header.contains("已安全归档 90 条早期原文"));
+    let compacted_n = orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
+    assert!(compacted_n >= 85);
+    // Needle buried at Turn #5 MUST remain 100% recallable via SQLite FTS5 after soft compaction!
+    let needle_hits = orch.store.search_recall("SCHEMA_REV_99812", Some(COORDINATOR_SESSION_ID), 1);
+    assert!(needle_hits.iter().any(|h| h.turn == 5), "Turn #5 needle lost after compaction!");
+    assert!(t_ctx.elapsed().as_secs() < 15, "100-msg heavy context stress took too long: {:?}", t_ctx.elapsed());
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

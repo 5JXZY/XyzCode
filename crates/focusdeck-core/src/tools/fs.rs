@@ -13,9 +13,24 @@ pub fn run_read_file(cwd: &Path, args: &Value) -> ToolRunOutcome {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
-    let Ok(content) = fs::read_to_string(&full) else {
+    let meta = match fs::metadata(&full) {
+        Ok(m) => m,
+        Err(_) => return err_outcome(format!("文件不存在或无法读取: {}", rel)),
+    };
+    if meta.len() > 2 * 1024 * 1024 {
+        return err_outcome(format!(
+            "文件过大 ({:.1} MB > 2 MB 保护上限)，请改用 grep_files 检索或分段命令读取: {}",
+            meta.len() as f64 / (1024.0 * 1024.0),
+            rel
+        ));
+    }
+    let Ok(raw_bytes) = fs::read(&full) else {
         return err_outcome(format!("文件不存在或无法读取: {}", rel));
     };
+    if raw_bytes.iter().take(4096).any(|&b| b == 0) {
+        return err_outcome(format!("检测到二进制文件，无法按纯文本读取（若为图片请用 inspect_image）: {}", rel));
+    }
+    let content = String::from_utf8_lossy(&raw_bytes);
     let lines: Vec<&str> = content.lines().collect();
     let start = args.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
     let end = args
@@ -176,6 +191,9 @@ pub fn run_edit_file(
     let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
     let replacement = args.get("replacement").and_then(|v| v.as_str()).unwrap_or("");
+    if target.is_empty() {
+        return err_outcome("edit_file 的 target 不能为空（如需整文件写入请用 write_file）".into());
+    }
     let (full, rel) = match confine_path(cwd, raw_path) {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
@@ -186,13 +204,38 @@ pub fn run_edit_file(
     let Ok(current) = fs::read_to_string(&full) else {
         return err_outcome(format!("文件不存在: {}", rel));
     };
-    let Some(pos) = current.find(target) else {
+    // Support Windows CRLF files transparently when LLM sends LF-only target/replacement.
+    let (eff_target, eff_repl) = if current.contains(target) {
+        (target.to_string(), replacement.to_string())
+    } else if current.contains("\r\n") && !target.contains("\r\n") {
+        let crlf_target = target.replace('\n', "\r\n");
+        if current.contains(&crlf_target) {
+            let crlf_repl = if replacement.contains("\r\n") {
+                replacement.to_string()
+            } else {
+                replacement.replace('\n', "\r\n")
+            };
+            (crlf_target, crlf_repl)
+        } else {
+            return err_outcome(format!("未在 {} 中匹配到 target 文本，请先 read_file 核对", rel));
+        }
+    } else {
         return err_outcome(format!("未在 {} 中匹配到 target 文本，请先 read_file 核对", rel));
     };
-    let mut next = String::with_capacity(current.len() + replacement.len());
+    let match_count = current.matches(&eff_target).count();
+    if match_count > 1 {
+        return err_outcome(format!(
+            "target 在 {} 中命中了 {} 处（存在歧义），请多附带 1~2 行上下文以确保唯一精确定位",
+            rel, match_count
+        ));
+    }
+    let Some(pos) = current.find(&eff_target) else {
+        return err_outcome(format!("未在 {} 中匹配到 target 文本，请先 read_file 核对", rel));
+    };
+    let mut next = String::with_capacity(current.len() + eff_repl.len());
     next.push_str(&current[..pos]);
-    next.push_str(replacement);
-    next.push_str(&current[pos + target.len()..]);
+    next.push_str(&eff_repl);
+    next.push_str(&current[pos + eff_target.len()..]);
     match fs::write(&full, next) {
         Ok(_) => {
             let msg = format!("已精确更新 {}", rel);

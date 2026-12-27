@@ -35,6 +35,49 @@ pub fn execute_sandboxed_shell_with_timeout(
     )
 }
 
+const MAX_SHELL_PIPE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Kills an entire child process tree on Windows (`taskkill /T /F`) so timed-out shells/browsers never leave zombie children.
+pub(crate) fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(target_os = "windows")]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn read_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < cap {
+                    let take = n.min(cap - out.len());
+                    out.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    if truncated {
+        out.extend_from_slice("\n...[输出超过 2MB 保护上限已安全截断]...".as_bytes());
+    }
+    out
+}
+
 /// Executes a sandboxed shell command with static least-privilege `$XYZ_SECRET_*` injection
 /// and automatic plaintext secret redaction from stdout/stderr.
 pub fn execute_sandboxed_shell_with_secrets(
@@ -66,7 +109,12 @@ pub fn execute_sandboxed_shell_with_secrets(
     }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        // Force UTF-8 output encoding on Chinese/non-UTF8 Windows consoles so error diagnostics are never garbled!
+        let utf8_wrapped = format!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; {}",
+            command
+        );
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_wrapped]);
         c
     } else {
         let mut c = Command::new("/bin/sh");
@@ -96,20 +144,12 @@ pub fn execute_sandboxed_shell_with_secrets(
         }
     };
 
-    // Drain stdout/stderr concurrently on tiny reader threads so pipe buffers can NEVER deadlock
-    let out_handle = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
+    // Drain stdout/stderr concurrently with 2MB memory cap so pipe buffers can NEVER deadlock or OOM
+    let out_handle = child.stdout.take().map(|s| {
+        std::thread::spawn(move || read_pipe_bounded(s, MAX_SHELL_PIPE_BYTES))
     });
-    let err_handle = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
+    let err_handle = child.stderr.take().map(|s| {
+        std::thread::spawn(move || read_pipe_bounded(s, MAX_SHELL_PIPE_BYTES))
     });
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(1, 300));
@@ -120,8 +160,7 @@ pub fn execute_sandboxed_shell_with_secrets(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_tree(&mut child);
                     break -124;
                 }
                 std::thread::sleep(Duration::from_millis(35));

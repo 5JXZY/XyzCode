@@ -281,37 +281,50 @@ pub fn build_segment_handoff_header(
 }
 
 /// Deterministic emergency rule-based trim (`>=0.95E` or upstream API jitter fallback — never blocks).
+/// Strictly enforces `max_total_chars` (by Unicode char count) even when few messages carry giant pasted logs!
 pub fn emergency_rule_trim(
     history: &[(String, String)],
     keep_recent: usize,
     max_total_chars: usize,
 ) -> Vec<(String, String)> {
-    let total_chars: usize = history.iter().map(|(_, c)| c.len()).sum();
-    if total_chars <= max_total_chars || history.len() <= keep_recent {
+    let total_chars: usize = history.iter().map(|(_, c)| c.chars().count()).sum();
+    if total_chars <= max_total_chars {
         return history.to_vec();
     }
-    let split = history.len().saturating_sub(keep_recent);
+    let keep = keep_recent.max(1);
+    let split = history.len().saturating_sub(keep);
     let dropped = split;
-    let mut trimmed = vec![(
-        "system".to_string(),
-        format!(
-            "[应急规则兜底裁剪] 为保障 ≥0.95E 硬线不断流，已将较早 {} 条上下文归档至 SQLite FTS5，保留最近 {} 轮完整原文。",
-            dropped, keep_recent
-        ),
-    )];
-    let per_msg_cap = (max_total_chars / keep_recent.max(1)).max(1_200);
-    for (r, c) in &history[split..] {
-        if c.chars().count() > per_msg_cap {
-            let head: String = c.chars().take(per_msg_cap / 2).collect();
+    let mut trimmed = Vec::with_capacity(keep + 1);
+    if dropped > 0 {
+        trimmed.push((
+            "system".to_string(),
+            format!(
+                "[应急规则兜底裁剪] 为保障 ≥0.95E 硬线不断流，已将较早 {} 条上下文归档至 SQLite FTS5，保留最近 {} 轮完整原文。",
+                dropped, keep
+            ),
+        ));
+    }
+    let kept_slice = &history[split..];
+    let header_chars = trimmed.first().map(|(_, c)| c.chars().count()).unwrap_or(0);
+    let budget = max_total_chars.saturating_sub(header_chars).max(1_200);
+    let per_msg_cap = (budget / kept_slice.len().max(1)).max(400);
+    for (r, c) in kept_slice {
+        let clen = c.chars().count();
+        if clen > per_msg_cap {
+            let marker = "\n...[中间超长片段已按规则折叠]...\n";
+            let usable = per_msg_cap.saturating_sub(marker.chars().count()).max(120);
+            let head_n = (usable * 3) / 5;
+            let tail_n = usable.saturating_sub(head_n);
+            let head: String = c.chars().take(head_n).collect();
             let tail: String = c
                 .chars()
                 .rev()
-                .take(per_msg_cap / 3)
+                .take(tail_n)
                 .collect::<String>()
                 .chars()
                 .rev()
                 .collect();
-            trimmed.push((r.clone(), format!("{}\n...[中间超长片段已按规则折叠]...\n{}", head, tail)));
+            trimmed.push((r.clone(), format!("{}{}{}", head, marker, tail)));
         } else {
             trimmed.push((r.clone(), c.clone()));
         }

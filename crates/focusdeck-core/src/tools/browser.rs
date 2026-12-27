@@ -3,8 +3,10 @@
 //! - `browser_inspect`: Native local Chromium/Edge `--headless=new --dump-dom` JS-rendered DOM + optional PNG screenshot -> Vision!
 //! - `browser_open`: Opens URL in user's visible system browser
 
+use super::shell::kill_process_tree;
 use super::vision::load_image_attachment;
 use super::{err_outcome, ToolRunOutcome};
+use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
 use std::io::Read;
@@ -22,7 +24,46 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     if u.len() > 2048 || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("URL 格式非法或包含控制字符".into());
     }
+    let after_scheme = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_low = if host_port.starts_with('[') {
+        host_port.split(']').next().unwrap_or("").trim_start_matches('[').to_ascii_lowercase()
+    } else {
+        host_port.split(':').next().unwrap_or("").to_ascii_lowercase()
+    };
+    if host_low.is_empty() {
+        return Err("URL 缺少合法主机名".into());
+    }
+    // Block cloud IMDS / link-local metadata SSRF endpoints while permitting localhost/127.0.0.1 dev servers.
+    if host_low == "169.254.169.254"
+        || host_low == "metadata.google.internal"
+        || host_low == "metadata.goog"
+        || host_low.contains("169.254.169.254")
+        || host_low == "fd00:ec2::254"
+    {
+        return Err(format!("SSRF 安全拦截：禁止访问云元数据内网地址 ({})", host_low));
+    }
     Ok(u.to_string())
+}
+
+fn shared_browser_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .connect_timeout(Duration::from_secs(8))
+                .tcp_nodelay(true)
+                .user_agent("XyzCode/2.3 (Pure-Rust)")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Locates an already-installed system Chromium/Edge/Chrome binary (0 MB bundled overhead!).
@@ -114,11 +155,7 @@ pub fn run_browser_fetch(args: &Value) -> ToolRunOutcome {
             .build()
             .map_err(|e| e.to_string())?;
         rt.block_on(async move {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .user_agent("XyzCode/1.1 (Pure-Rust)")
-                .build()
-                .map_err(|e| e.to_string())?;
+            let client = shared_browser_http_client()?;
             let resp = client.get(&url).send().await.map_err(|e| format!("HTTP 请求失败: {}", e))?;
             let status = resp.status().as_u16();
             let ct = resp
@@ -127,7 +164,19 @@ pub fn run_browser_fetch(args: &Value) -> ToolRunOutcome {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-            let body = resp.text().await.map_err(|e| format!("读取响应体失败: {}", e))?;
+            // Stream with strict 2MB memory ceiling so huge pages/downloads never OOM!
+            let mut stream = resp.bytes_stream();
+            let mut buf = Vec::new();
+            const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024;
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk.map_err(|e| format!("读取响应体失败: {}", e))?;
+                let remain = MAX_FETCH_BYTES.saturating_sub(buf.len());
+                if remain == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&bytes[..bytes.len().min(remain)]);
+            }
+            let body = String::from_utf8_lossy(&buf).to_string();
             Ok((status, ct, body))
         })
     })
@@ -290,7 +339,10 @@ pub fn run_browser_open(args: &Value) -> ToolRunOutcome {
         Err(e) => return err_outcome(e),
     };
     let res = if cfg!(target_os = "windows") {
-        Command::new("cmd").args(["/C", "start", "", &url]).spawn()
+        // Avoid `cmd /C start` so `&` in query strings can NEVER cause shell command injection!
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .spawn()
     } else if cfg!(target_os = "macos") {
         Command::new("open").arg(&url).spawn()
     } else {
@@ -343,8 +395,7 @@ fn run_chromium_cmd(bin: &Path, args: &[&str], timeout_secs: u64) -> Result<Stri
             Ok(Some(_)) => break,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_tree(&mut child);
                     return Err(format!("无头浏览器执行超过 {} 秒已超时终止", timeout_secs));
                 }
                 std::thread::sleep(Duration::from_millis(50));

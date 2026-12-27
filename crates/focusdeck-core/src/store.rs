@@ -354,6 +354,17 @@ impl FocusStore {
             .collect()
     }
 
+    pub fn count_messages(&self, session_id: &str) -> usize {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM chat_messages WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
     pub fn soft_compact(&self, session_id: &str, keep_recent_turns: u32) -> usize {
         let conn = self.conn.lock().unwrap();
         let max_turn: u32 = conn
@@ -590,14 +601,43 @@ impl FocusStore {
     }
 
     pub fn bump_ledger_hit(&self, id: &str) {
-        for mut e in self.list_ledger(true) {
-            if e.id == id {
+        self.bump_ledger_hits_batch(&[id.to_string()]);
+    }
+
+    /// Single-transaction batch hit counter update (eliminates O(N^2) pre-turn SQLite thrashing!).
+    pub fn bump_ledger_hits_batch(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let conn = self.conn.lock().unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT id, json FROM ledger_entries WHERE status = 'active'")
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .ok()
+                    .map(|it| it.flatten().collect())
+            })
+            .unwrap_or_default();
+        let now = Utc::now().to_rfc3339();
+        let _ = conn.execute_batch("BEGIN IMMEDIATE;");
+        for (id, raw) in rows {
+            if !id_set.contains(id.as_str()) {
+                continue;
+            }
+            if let Ok(mut e) = serde_json::from_str::<LedgerEntry>(&raw) {
                 e.hit_count += 1;
-                e.last_hit_at = Some(Utc::now().to_rfc3339());
-                let _ = self.save_ledger(&e);
-                break;
+                e.last_hit_at = Some(now.clone());
+                if let Ok(updated) = serde_json::to_string(&e) {
+                    let _ = conn.execute(
+                        "UPDATE ledger_entries SET json = ?1 WHERE id = ?2",
+                        params![updated, id],
+                    );
+                }
             }
         }
+        let _ = conn.execute_batch("COMMIT;");
     }
 
     // ---- Dead-End Negative Samples ----

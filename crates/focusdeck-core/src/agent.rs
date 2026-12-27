@@ -23,8 +23,26 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
 };
+
+/// Shared HTTP/2 + TLS keep-alive client pool across all agent turns (eliminates 150-400ms TLS cold start per turn!).
+fn shared_agent_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .connect_timeout(Duration::from_secs(15))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(8)
+                .tcp_nodelay(true)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -314,9 +332,9 @@ where
     FDelta: FnMut(&str),
     FBeat: FnMut(&str),
 {
-    let client = match reqwest::Client::builder().timeout(Duration::from_secs(120)).build() {
+    let client = match shared_agent_http_client() {
         Ok(c) => c,
-        Err(e) => return ByokResult::failed(e.to_string()),
+        Err(e) => return ByokResult::failed(e),
     };
 
     let tools = workspace_tool_schemas(req.read_only, req.allow_shell, req.allow_dispatch);
@@ -1277,13 +1295,13 @@ where
 
 pub async fn test_provider_connectivity(p: &ProviderConfig) -> Result<String, String> {
     let t0 = Instant::now();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_agent_http_client()?;
     let url = format!("{}/chat/completions", normalize_openai_base_url(&p.base_url));
     let model = if p.fast_model.is_empty() { &p.default_model } else { &p.fast_model };
-    let mut req = client.post(&url).json(&json!({
+    let mut req = client
+        .post(&url)
+        .timeout(Duration::from_secs(15))
+        .json(&json!({
         "model": model,
         "messages": [{ "role": "user", "content": "Reply OK" }],
         "max_tokens": 8,
@@ -1309,12 +1327,9 @@ pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<
     if base.is_empty() {
         return Err("Base URL 不能为空".into());
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = shared_agent_http_client()?;
     let url = format!("{}/models", base);
-    let mut req = client.get(&url);
+    let mut req = client.get(&url).timeout(Duration::from_secs(12));
     if !api_key.trim().is_empty() {
         req = req.bearer_auth(api_key.trim());
     }
