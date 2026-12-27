@@ -7,7 +7,9 @@ use crate::widgets::{
     syntax_highlight_code_job, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::git::{discard_diff_hunk, revert_single_file, stage_diff_hunk, FileDiff};
+use focusdeck_core::git::{
+    discard_diff_hunk_by_header, revert_single_file, stage_diff_hunk_by_header, FileDiff,
+};
 use std::sync::Arc;
 
 impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
@@ -204,7 +206,9 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let mut line_no: usize = 0;
                     let mut hunk_counter: usize = 0;
-                    for (idx, dl) in f.lines.iter().take(90).enumerate() {
+                    let max_show = 160usize;
+                    let total_lines = f.lines.len();
+                    for (idx, dl) in f.lines.iter().take(max_show).enumerate() {
                         if dl.text.starts_with("diff --git")
                             || dl.text.starts_with("index ")
                             || dl.text.starts_with("--- ")
@@ -270,10 +274,10 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                                 ui.spacing_mut().item_spacing.x = 3.0;
                                                 if f.status != "??" {
                                                     if btn_ghost(ui, p, "撤销块")
-                                                        .on_hover_text("P0-4 手术刀：仅撤销当前 Hunk，保留本文件其余好改动")
+                                                        .on_hover_text("P0-4 手术刀：按 Hunk 头精准撤销此块（已暂存块将先安全退回未暂存区）")
                                                         .clicked()
                                                     {
-                                                        match discard_diff_hunk(&self.orch.workspace_dir(), &f.path, h_idx) {
+                                                        match discard_diff_hunk_by_header(&self.orch.workspace_dir(), &f.path, &dl.text, h_idx) {
                                                             Ok(m) => {
                                                                 self.set_toast(m);
                                                                 self.refresh_workspace_views();
@@ -282,10 +286,10 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                                         }
                                                     }
                                                     if btn_ghost(ui, p, "暂存块")
-                                                        .on_hover_text("P0-4 手术刀：仅暂存当前 Hunk 到 Git 暂存区")
+                                                        .on_hover_text("P0-4 手术刀：按 Hunk 头精准暂存此块到 Git 暂存区")
                                                         .clicked()
                                                     {
-                                                        match stage_diff_hunk(&self.orch.workspace_dir(), &f.path, h_idx) {
+                                                        match stage_diff_hunk_by_header(&self.orch.workspace_dir(), &f.path, &dl.text, h_idx) {
                                                             Ok(m) => {
                                                                 self.set_toast(m);
                                                                 self.refresh_workspace_views();
@@ -404,6 +408,20 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                     });
                             }
                         }
+                    }
+                    if total_lines > max_show {
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(12, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "… 还有 {} 行未展开（完整变更可通过顶部「生成 PR」或终端 `git diff` 查看）",
+                                        total_lines - max_show
+                                    ))
+                                    .color(p.fg_subtle)
+                                    .size(10.8),
+                                );
+                            });
                     }
                     ui.add_space(8.0);
                 }

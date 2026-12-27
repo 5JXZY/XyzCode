@@ -781,3 +781,120 @@ pub fn discard_diff_hunk(cwd: &Path, rel_path: &str, hunk_index: usize) -> Resul
         h.deletions
     ))
 }
+
+fn hunk_range_prefix(header: &str) -> &str {
+    // Extracts `@@ -a,b +c,d @@` prefix so minor context-title spacing never breaks header matching
+    if let Some(rest) = header.strip_prefix("@@ ") {
+        if let Some(end) = rest.find(" @@") {
+            return &header[..end + 6];
+        }
+    }
+    header.trim()
+}
+
+fn find_hunk_by_header_or_idx(hunks: &[DiffHunk], target_header: &str, fallback_idx: usize) -> Option<DiffHunk> {
+    let want_prefix = hunk_range_prefix(target_header);
+    hunks
+        .iter()
+        .find(|h| h.header.trim() == target_header.trim() || hunk_range_prefix(&h.header) == want_prefix)
+        .or_else(|| hunks.get(fallback_idx))
+        .cloned()
+}
+
+/// Parses STAGED unified diff (`git diff --cached`) so users can also surgically unstage individual hunks!
+pub fn parse_staged_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
+    if !is_git_repo(cwd) {
+        return vec![];
+    }
+    let patch = run_git(cwd, &["diff", "--cached", "--no-color", "--", rel_path]).unwrap_or_default();
+    if patch.trim().is_empty() {
+        return vec![];
+    }
+    let mut file_header = String::new();
+    let mut hunks_raw: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_hunk = false;
+    for line in patch.lines() {
+        if line.starts_with("@@ ") {
+            in_hunk = true;
+            hunks_raw.push((line.to_string(), vec![line.to_string()]));
+        } else if !in_hunk {
+            file_header.push_str(line);
+            file_header.push('\n');
+        } else if let Some(last) = hunks_raw.last_mut() {
+            last.1.push(line.to_string());
+        }
+    }
+    hunks_raw
+        .into_iter()
+        .enumerate()
+        .map(|(index, (header, lines))| {
+            let mut additions = 0usize;
+            let mut deletions = 0usize;
+            for l in lines.iter().skip(1) {
+                if l.starts_with('+') && !l.starts_with("+++") {
+                    additions += 1;
+                } else if l.starts_with('-') && !l.starts_with("---") {
+                    deletions += 1;
+                }
+            }
+            let mut raw_patch = file_header.clone();
+            for l in &lines {
+                raw_patch.push_str(l);
+                raw_patch.push('\n');
+            }
+            DiffHunk {
+                index,
+                header,
+                additions,
+                deletions,
+                raw_patch,
+            }
+        })
+        .collect()
+}
+
+/// SSD Header-Safe Hunk Stage: matches the exact `@@ ... @@` header in unstaged diff so partially
+/// staged files never suffer index drift when staging later hunks!
+pub fn stage_diff_hunk_by_header(
+    cwd: &Path,
+    rel_path: &str,
+    hunk_header: &str,
+    fallback_idx: usize,
+) -> Result<String, String> {
+    let hunks = parse_file_diff_hunks(cwd, rel_path);
+    let Some(h) = find_hunk_by_header_or_idx(&hunks, hunk_header, fallback_idx) else {
+        return Err(format!("该 Hunk 已处于暂存区或无未暂存修改 ({})", rel_path));
+    };
+    run_git_apply_stdin(cwd, &["apply", "--cached", "--recount"], &h.raw_patch)?;
+    Ok(format!(
+        "已精准暂存 {} 的 Hunk (+{} -{})",
+        rel_path, h.additions, h.deletions
+    ))
+}
+
+/// SSD Header-Safe Hunk Discard: matches exact `@@ ... @@` header (or unstages+reverts if already staged).
+pub fn discard_diff_hunk_by_header(
+    cwd: &Path,
+    rel_path: &str,
+    hunk_header: &str,
+    fallback_idx: usize,
+) -> Result<String, String> {
+    let unstaged = parse_file_diff_hunks(cwd, rel_path);
+    if let Some(h) = find_hunk_by_header_or_idx(&unstaged, hunk_header, fallback_idx) {
+        run_git_apply_stdin(cwd, &["apply", "-R", "--recount"], &h.raw_patch)?;
+        return Ok(format!(
+            "已精准撤销 {} 的未暂存 Hunk (+{} -{})，其余修改完好保留",
+            rel_path, h.additions, h.deletions
+        ));
+    }
+    // If hunk was already staged, surgically unstage it back to working tree cleanly!
+    let staged = parse_staged_diff_hunks(cwd, rel_path);
+    if let Some(h) = find_hunk_by_header_or_idx(&staged, hunk_header, fallback_idx) {
+        run_git_apply_stdin(cwd, &["apply", "--cached", "-R", "--recount"], &h.raw_patch)?;
+        return Ok(format!(
+            "已将该已暂存 Hunk 移回未暂存区 ({} +{} -{})，再点一次可彻底撤销",
+            rel_path, h.additions, h.deletions
+        ));
+    }
+    Err(format!("未找到 {} 对应的可撤销 Hunk", rel_path))
+}

@@ -2293,4 +2293,59 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);
     }
+
+    #[test]
+    fn test_v2_ssd_hunk_header_partial_stage_unstage_and_abs_glob_lock() {
+        use crate::git::{
+            discard_diff_hunk_by_header, parse_file_diff_hunks, parse_staged_diff_hunks,
+            stage_diff_hunk_by_header,
+        };
+        use crate::project_rules::glob_matches;
+
+        let repo = make_temp_dir("xyz_v2_ssd_hunk");
+        Command::new("git").args(["init", "-b", "main"]).current_dir(&repo).output().unwrap();
+        Command::new("git").args(["config", "user.email", "ssd@xyzcode.dev"]).current_dir(&repo).output().unwrap();
+        Command::new("git").args(["config", "user.name", "XyzCode"]).current_dir(&repo).output().unwrap();
+
+        let orig: String = (1..=30).map(|i| format!("row_{}\n", i)).collect();
+        fs::write(repo.join("multi.txt"), &orig).unwrap();
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
+        Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output().unwrap();
+
+        // Modify row_1 (hunk 0) and row_30 (hunk 1)
+        let edited = orig.replace("row_1\n", "ROW_1_EDITED\n").replace("row_30\n", "ROW_30_EDITED\n");
+        fs::write(repo.join("multi.txt"), &edited).unwrap();
+        let hunks = parse_file_diff_hunks(&repo, "multi.txt");
+        assert_eq!(hunks.len(), 2);
+        let h0_hdr = hunks[0].header.clone();
+        let h1_hdr = hunks[1].header.clone();
+
+        // Stage Hunk 0 by exact header; Hunk 1 stays unstaged
+        stage_diff_hunk_by_header(&repo, "multi.txt", &h0_hdr, 0).unwrap();
+        assert_eq!(parse_staged_diff_hunks(&repo, "multi.txt").len(), 1);
+        assert_eq!(parse_file_diff_hunks(&repo, "multi.txt").len(), 1);
+
+        // Now discard Hunk 1 by exact header EVEN THOUGH visual index was 1 while unstaged len is 1!
+        discard_diff_hunk_by_header(&repo, "multi.txt", &h1_hdr, 1).unwrap();
+        let txt = fs::read_to_string(repo.join("multi.txt")).unwrap();
+        assert!(txt.contains("ROW_1_EDITED"));
+        assert!(txt.contains("row_30"));
+        assert!(!txt.contains("ROW_30_EDITED"));
+
+        // Calling discard on already-staged Hunk 0 safely unstages it back to working tree!
+        let unstage_msg = discard_diff_hunk_by_header(&repo, "multi.txt", &h0_hdr, 0).unwrap();
+        assert!(unstage_msg.contains("未暂存区"));
+        assert!(parse_staged_diff_hunks(&repo, "multi.txt").is_empty());
+        assert_eq!(parse_file_diff_hunks(&repo, "multi.txt").len(), 1);
+
+        // Absolute path inside workspace normalizes via confine_path and matches Architect `docs/**` glob!
+        let abs_doc = repo.join("docs/arch.md");
+        let (_, rel_doc) = confine_path(&repo, &abs_doc.to_string_lossy()).unwrap();
+        assert_eq!(rel_doc, "docs/arch.md");
+        assert!(glob_matches("docs/**", &rel_doc));
+        assert!(!glob_matches("docs/**", "src/main.rs"));
+
+        let _ = fs::remove_dir_all(&repo);
+    }
 }

@@ -78,6 +78,29 @@ fn strip_win_verbatim(p: &Path) -> PathBuf {
     }
 }
 
+fn canonicalize_with_existing_ancestor(p: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return strip_win_verbatim(&c);
+    }
+    let mut tail = Vec::new();
+    let mut cur = p.to_path_buf();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            return strip_win_verbatim(p);
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return strip_win_verbatim(p);
+        };
+        cur = parent.to_path_buf();
+    }
+    let mut base = strip_win_verbatim(&std::fs::canonicalize(&cur).unwrap_or(cur));
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    base
+}
+
 pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String> {
     if let Some(fence_reason) = check_storage_privacy_fence(raw) {
         return Err(fence_reason);
@@ -88,15 +111,9 @@ pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String>
     let clean_root = strip_win_verbatim(&std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
     let raw_trimmed = raw.trim();
     let candidate = if Path::new(raw_trimmed).is_absolute() {
-        let abs = PathBuf::from(raw_trimmed);
-        strip_win_verbatim(&std::fs::canonicalize(&abs).unwrap_or(abs))
+        canonicalize_with_existing_ancestor(Path::new(raw_trimmed))
     } else {
-        let joined = clean_root.join(raw_trimmed);
-        if joined.exists() {
-            strip_win_verbatim(&std::fs::canonicalize(&joined).unwrap_or(joined))
-        } else {
-            joined
-        }
+        canonicalize_with_existing_ancestor(&clean_root.join(raw_trimmed))
     };
     let rel = candidate
         .strip_prefix(&clean_root)

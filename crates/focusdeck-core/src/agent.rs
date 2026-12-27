@@ -8,9 +8,10 @@ use crate::project_rules::glob_matches;
 use crate::secrets_vault::SecretsVault;
 use crate::store::FocusStore;
 use crate::tools::{
-    execute_sandboxed_shell_with_secrets, execute_workspace_tool, shell::DEFAULT_SHELL_TIMEOUT_SECS,
-    workspace_tool_schemas, ImageAttachment,
+    confine_path, execute_sandboxed_shell_with_secrets, execute_workspace_tool,
+    shell::DEFAULT_SHELL_TIMEOUT_SECS, workspace_tool_schemas, ImageAttachment,
 };
+use crate::worktree_env::allocate_worktree_port_slot;
 use crate::types::{
     compute_weighted_tau, CliDriverInfo, ProviderConfig, ProviderKind, TokenLedger, ToolCallRecord,
 };
@@ -590,10 +591,27 @@ where
                 continue;
             }
 
-            // P1-5: Deterministic Role Mode File-Glob Hard Write Lock (e.g. Architect mode -> `*.md` only!)
+            // P1-5: Deterministic Role Mode File-Glob Hard Write Lock (normalized through `confine_path` so
+            // absolute paths inside workspace match globs accurately and outside paths are always blocked!)
             if matches!(tc.name.as_str(), "write_file" | "edit_file") && !req.write_globs.is_empty() {
                 let raw_p = parsed_args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let rel_p = raw_p.replace('\\', "/").trim_start_matches("./").to_string();
+                let rel_p = match confine_path(&req.cwd, raw_p) {
+                    Ok((_, rel)) => rel,
+                    Err(err_msg) => {
+                        tool_records.push(ToolCallRecord {
+                            id: tc.id.clone(),
+                            name: tc.name.clone(),
+                            args_summary: raw_p.to_string(),
+                            result_summary: "路径越界拦截".into(),
+                            status: "blocked".into(),
+                            duration_ms: 0,
+                            raw_output_chars: 0,
+                            compressed_chars: 0,
+                        });
+                        messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": err_msg }));
+                        continue;
+                    }
+                };
                 let allowed = req.write_globs.iter().any(|g| glob_matches(g, &rel_p));
                 if !allowed {
                     let msg = format!(
@@ -678,12 +696,20 @@ where
                         .get("timeout_secs")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS);
-                    let injected = req
+                    let mut injected = req
                         .vault
                         .as_ref()
                         .and_then(|v| v.lock().ok())
                         .map(|v| v.resolve_referenced_for_shell(command))
                         .unwrap_or_default();
+                    // P0-3: Inject deterministic worktree port deconfliction vars into EVERY agent shell call
+                    // so parallel Workers & Arena races never collide on localhost:3000/5173/8080!
+                    let cwd_str = req.cwd.to_string_lossy();
+                    let is_primary = !cwd_str.contains(".focusdeck-worktrees");
+                    let port_alloc = allocate_worktree_port_slot(&cwd_str, is_primary);
+                    for (k, v) in port_alloc.to_env_map() {
+                        injected.entry(k).or_insert(v);
+                    }
                     execute_sandboxed_shell_with_secrets(
                         &req.cwd,
                         command,

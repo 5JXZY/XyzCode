@@ -371,28 +371,36 @@ fn stdio_jsonrpc(
     let _ = stdin.flush();
     drop(stdin);
 
-    let reader = BufReader::new(stdout);
-    let mut target_result: Option<Result<Value, String>> = None;
-    for line in reader.lines().take(64).flatten() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            if val.get("id").and_then(|v| v.as_i64()) == Some(2) {
-                if let Some(err) = val.get("error") {
-                    let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("MCP Stdio Error");
-                    target_result = Some(Err(format!("MCP 错误: {}", msg)));
-                } else {
-                    target_result = Some(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().take(128).flatten() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('{') {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if val.get("id").and_then(|v| v.as_i64()) == Some(2) {
+                    if let Some(err) = val.get("error") {
+                        let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("MCP Stdio Error");
+                        let _ = tx.send(Err(format!("MCP 错误: {}", msg)));
+                    } else {
+                        let _ = tx.send(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
+                    }
+                    return;
                 }
-                break;
             }
         }
-    }
+        let _ = tx.send(Err("MCP Stdio 未返回 id=2 响应".into()));
+    });
+
+    let target_result = match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(res) => res,
+        Err(_) => Err("MCP Stdio 响应超时（15s），已强制终止子进程防止卡死".into()),
+    };
     let _ = child.kill();
     let _ = child.wait();
-    target_result.unwrap_or_else(|| Err("MCP Stdio 未返回 id=2 响应".into()))
+    target_result
 }
 
 /// Probes an external MCP server (`tools/list`), caches discovered tools into SQLite, and returns the updated server.
@@ -475,17 +483,26 @@ pub fn call_external_mcp_tool(
         McpTransport::StreamableHttp => http_jsonrpc(&srv, "tools/call", params, vault),
         McpTransport::Stdio => stdio_jsonrpc(&srv, "tools/call", params, vault),
     }?;
-    // Extract standard MCP `content: [{type: "text", text: "..."}]` cleanly
-    if let Some(arr) = res.get("content").and_then(|v| v.as_array()) {
+    // Extract standard MCP `content: [{type: "text", text: "..."}]` cleanly and honor `isError: true`
+    let is_err = res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+    let rendered = if let Some(arr) = res.get("content").and_then(|v| v.as_array()) {
         let texts: Vec<String> = arr
             .iter()
             .filter_map(|item| item.get("text").and_then(|t| t.as_str()).map(String::from))
             .collect();
         if !texts.is_empty() {
-            return Ok(texts.join("\n"));
+            texts.join("\n")
+        } else {
+            serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string())
         }
+    } else {
+        serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string())
+    };
+    if is_err {
+        Err(format!("MCP 工具返回错误: {}", rendered))
+    } else {
+        Ok(rendered)
     }
-    Ok(serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string()))
 }
 
 /// Renders the ultra-lean 3-state prompt block for external MCP servers.

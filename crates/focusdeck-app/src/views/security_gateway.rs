@@ -59,11 +59,15 @@ impl FocusDeckApp {
             .id_salt("xyzcode_security_gateway_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // ================================================================
-                // ROW 1 (Above the Fold): P0-1 Outbound MCP Client (Left) + P0-2/3 Project Rules & Worktree Env (Right)
-                // ================================================================
+                let col_w = ((ui.available_width() - 16.0) * 0.5).max(220.0);
+                // Unified Single 2-Column Masonry: guarantees exact 50/50 alignment & zero right-edge drift!
                 ui.columns(2, |cols| {
-                    // LEFT: P0-1 Outbound MCP Client (Stdio + Streamable HTTP + 3-State Lazy)
+                    cols[0].set_max_width(col_w);
+                    cols[1].set_max_width(col_w);
+
+                    // ================================================================
+                    // LEFT COLUMN: P0-1 Outbound MCP Client -> Capability Packs -> Local API/MCP Gateway
+                    // ================================================================
                     surface_card(&mut cols[0], p, |ui| {
                         let mcp_list = self.orch.list_external_mcp_servers();
                         ui.horizontal(|ui| {
@@ -201,7 +205,181 @@ impl FocusDeckApp {
                         }
                     });
 
-                    // RIGHT: P0-2 Zero-Migration Project Rules + P0-3 Worktree Env & Port Deconfliction
+                    cols[0].add_space(10.0);
+
+                    surface_card(&mut cols[0], p, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("能力包三态按需加载").color(p.fg).strong().size(13.4));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                pill_badge(ui, p, "清单 1 行", Tone::Brand);
+                            });
+                        });
+                        ui.label(
+                            RichText::new("将低频工具设为「清单」可节省约 60% 系统提示词 Token，需要时由 AI 自动 use_pack 挂载。")
+                                .color(p.fg_muted)
+                                .size(11.0),
+                        );
+                        ui.add_space(8.0);
+
+                        let packs = self.orch.list_capability_packs();
+                        for pk in packs {
+                            Frame::NONE
+                                .fill(p.card_elevated)
+                                .corner_radius(CornerRadius::same(8))
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(Margin::symmetric(9, 6))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&pk.def.title).color(p.fg).strong().size(11.8));
+                                            if pk.mounted_in_session {
+                                                pill_badge(ui, p, "已挂载", Tone::Success);
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                for mode in [PackMode::Off, PackMode::Manifest, PackMode::AlwaysOn] {
+                                                    let active = pk.mode == mode;
+                                                    let r = if active {
+                                                        btn_accent(ui, p, mode.label_zh())
+                                                    } else {
+                                                        btn_ghost(ui, p, mode.label_zh())
+                                                    };
+                                                    if r.clicked() {
+                                                        let _ = self.orch.set_capability_pack_mode(&pk.def.id, mode);
+                                                        self.set_toast(format!("「{}」已设为 {}", pk.def.title, mode.label_zh()));
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        ui.label(
+                                            RichText::new(&pk.def.one_line_summary)
+                                                .color(p.fg_subtle)
+                                                .size(10.5),
+                                        );
+                                    });
+                                });
+                            ui.add_space(5.0);
+                        }
+                    });
+
+                    cols[0].add_space(10.0);
+
+                    surface_card(&mut cols[0], p, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("本地统一 API & MCP 网关").color(p.fg).strong().size(13.4));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(ref addr) = gw_addr {
+                                    if btn_secondary(ui, p, "停止").clicked() {
+                                        self.orch.stop_gateway();
+                                        self.set_toast("本地 API & MCP 网关已停止");
+                                    }
+                                    pill_badge(ui, p, addr, Tone::Success);
+                                } else if btn_primary(ui, p, "启动网关").clicked() {
+                                    let orch = Arc::clone(&self.orch);
+                                    let toast = Arc::clone(&self.toast);
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match orch.start_gateway(None).await {
+                                            Ok(a) => {
+                                                if let Ok(mut t) = toast.lock() {
+                                                    *t = Some(format!("本地网关已监听 http://{} (Origin CSRF 拦截已启用)", a));
+                                                }
+                                            }
+                                            Err(e) => {
+                                                if let Ok(mut t) = toast.lock() {
+                                                    *t = Some(format!("启动网关失败: {}", e));
+                                                }
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new("默认监听 127.0.0.1:17830，提供 /v1/*、/mcp (JSON-RPC 2.0) 与 /compat/openai/v1/*；强制拒绝 Origin 跨站头，令牌仅存 SHA-256 哈希。")
+                                .color(p.fg_muted)
+                                .size(11.0),
+                        );
+                        ui.add_space(8.0);
+
+                        ui.horizontal(|ui| {
+                            studio_text_input(ui, p, &mut self.gw_token_label, "令牌备注 (Cursor MCP)", false, (ui.available_width() - 176.0).max(76.0));
+                            if btn_accent(ui, p, "+ 令牌").clicked() {
+                                let label = std::mem::take(&mut self.gw_token_label);
+                                let scopes = vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()];
+                                match create_scoped_api_token(&self.orch.state_dir, &label, scopes) {
+                                    Ok(created) => {
+                                        self.gw_last_created_token = Some(created.plaintext_token);
+                                        self.set_toast("已生成新令牌（明文仅展示一次，请立即复制）");
+                                    }
+                                    Err(e) => self.set_toast(format!("生成令牌失败: {}", e)),
+                                }
+                            }
+                            if btn_ghost(ui, p, "复制 MCP").clicked() {
+                                let port = gw_addr
+                                    .as_deref()
+                                    .and_then(|s| s.rsplit(':').next())
+                                    .unwrap_or("17830");
+                                let snippet = format!(
+                                    "{{\"mcpServers\":{{\"xyzcode\":{{\"url\":\"http://127.0.0.1:{}/mcp\",\"headers\":{{\"Authorization\":\"Bearer <YOUR_XYZ_TOKEN>\"}}}}}}}}",
+                                    port
+                                );
+                                ctx.copy_text(snippet);
+                                self.set_toast("已复制 Streamable HTTP MCP JSON 配置");
+                            }
+                        });
+
+                        if let Some(ref raw_tok) = self.gw_last_created_token.clone() {
+                            ui.add_space(6.0);
+                            Frame::NONE
+                                .fill(p.accent_surface)
+                                .corner_radius(CornerRadius::same(7))
+                                .stroke(Stroke::new(1.0_f32, p.accent))
+                                .inner_margin(Margin::symmetric(9, 6))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(middle_ellipsis(raw_tok, 24)).monospace().color(p.accent_fg).strong().size(11.0));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "×").clicked() {
+                                                self.gw_last_created_token = None;
+                                            }
+                                            if btn_primary(ui, p, "复制明文").clicked() {
+                                                ctx.copy_text(raw_tok.clone());
+                                                self.set_toast("已复制 Bearer Token 到剪贴板");
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+
+                        let tokens = list_api_tokens(&self.orch.state_dir);
+                        if !tokens.is_empty() {
+                            ui.add_space(6.0);
+                            for t in tokens.iter().take(4) {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&t.label).color(p.fg).strong().size(11.4));
+                                    ui.label(RichText::new(&t.token_prefix).monospace().color(p.fg_subtle).size(10.6));
+                                    pill_badge(
+                                        ui,
+                                        p,
+                                        if t.revoked { "已吊销" } else { "有效" },
+                                        if t.revoked { Tone::Danger } else { Tone::Success },
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if !t.revoked && btn_ghost(ui, p, "吊销").clicked() {
+                                            let _ = revoke_api_token(&self.orch.state_dir, &t.id);
+                                            self.set_toast(format!("已即时吊销令牌「{}」", t.label));
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                    });
+
+                    // ================================================================
+                    // RIGHT COLUMN: P0-2/3 Project Rules & Worktree -> Encrypted Vault -> Remote Pairing
+                    // ================================================================
                     surface_card(&mut cols[1], p, |ui| {
                         let rep = self.rules_report.clone();
                         let port_alloc = self.orch.current_worktree_port_allocation();
@@ -294,201 +472,21 @@ impl FocusDeckApp {
                             }
                         });
                     });
-                });
 
-                ui.add_space(10.0);
+                    cols[1].add_space(10.0);
 
-                // Balanced 2-Column Masonry Row 2: Capability Packs / Gateway (Left) + Vault / Pairing (Right)
-                ui.columns(2, |cols| {
-                    // ================================================================
-                    // LEFT COLUMN: Card 1 (3-State Capability Packs) + Card 3 (Local API/MCP Gateway)
-                    // ================================================================
-                    surface_card(&mut cols[0], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("能力包三态按需加载").color(p.fg).strong().size(13.6));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "清单仅占 1 行", Tone::Brand);
-                            });
-                        });
-                        ui.label(
-                            RichText::new("将低频工具设为「清单」可节省约 60% 系统提示词 Token，需要时由 AI 自动 use_pack 挂载。")
-                                .color(p.fg_muted)
-                                .size(11.2),
-                        );
-                        ui.add_space(8.0);
-
-                        let packs = self.orch.list_capability_packs();
-                        for pk in packs {
-                            Frame::NONE
-                                .fill(p.card_elevated)
-                                .corner_radius(CornerRadius::same(8))
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        // Row 1: Title + 3-State Segmented Switcher (zero overlap!)
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(&pk.def.title).color(p.fg).strong().size(12.0));
-                                            if pk.mounted_in_session {
-                                                pill_badge(ui, p, "已挂载", Tone::Success);
-                                            }
-                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                for mode in [PackMode::Off, PackMode::Manifest, PackMode::AlwaysOn] {
-                                                    let active = pk.mode == mode;
-                                                    let r = if active {
-                                                        btn_accent(ui, p, mode.label_zh())
-                                                    } else {
-                                                        btn_ghost(ui, p, mode.label_zh())
-                                                    };
-                                                    if r.clicked() {
-                                                        let _ = self.orch.set_capability_pack_mode(&pk.def.id, mode);
-                                                        self.set_toast(format!("「{}」已设为 {}", pk.def.title, mode.label_zh()));
-                                                    }
-                                                }
-                                            });
-                                        });
-                                        // Row 2: Full-width clean 1-line summary
-                                        ui.label(
-                                            RichText::new(&pk.def.one_line_summary)
-                                                .color(p.fg_subtle)
-                                                .size(10.6),
-                                        );
-                                    });
-                                });
-                            ui.add_space(5.0);
-                        }
-                    });
-
-                    cols[0].add_space(10.0);
-
-                    surface_card(&mut cols[0], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("本地统一 API & MCP 网关").color(p.fg).strong().size(13.6));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if let Some(ref addr) = gw_addr {
-                                    if btn_secondary(ui, p, "停止").clicked() {
-                                        self.orch.stop_gateway();
-                                        self.set_toast("本地 API & MCP 网关已停止");
-                                    }
-                                    pill_badge(ui, p, addr, Tone::Success);
-                                } else if btn_primary(ui, p, "启动 127.0.0.1:17830").clicked() {
-                                    let orch = Arc::clone(&self.orch);
-                                    let toast = Arc::clone(&self.toast);
-                                    let ctx_c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        match orch.start_gateway(None).await {
-                                            Ok(a) => {
-                                                if let Ok(mut t) = toast.lock() {
-                                                    *t = Some(format!("本地网关已监听 http://{} (Origin CSRF 拦截已启用)", a));
-                                                }
-                                            }
-                                            Err(e) => {
-                                                if let Ok(mut t) = toast.lock() {
-                                                    *t = Some(format!("启动网关失败: {}", e));
-                                                }
-                                            }
-                                        }
-                                        ctx_c.request_repaint();
-                                    });
-                                }
-                            });
-                        });
-                        ui.label(
-                            RichText::new("统一提供 /v1/* REST、/mcp (JSON-RPC 2.0) 与 /compat/openai/v1/*；强制拒绝 Origin 跨站头，令牌仅存 SHA-256 哈希。")
-                                .color(p.fg_muted)
-                                .size(11.1),
-                        );
-                        ui.add_space(8.0);
-
-                        ui.horizontal(|ui| {
-                            studio_text_input(ui, p, &mut self.gw_token_label, "令牌备注 (如 Cursor MCP)", false, 140.0);
-                            if btn_accent(ui, p, "+ 生成令牌").clicked() {
-                                let label = std::mem::take(&mut self.gw_token_label);
-                                let scopes = vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()];
-                                match create_scoped_api_token(&self.orch.state_dir, &label, scopes) {
-                                    Ok(created) => {
-                                        self.gw_last_created_token = Some(created.plaintext_token);
-                                        self.set_toast("已生成新令牌（明文仅展示一次，请立即复制）");
-                                    }
-                                    Err(e) => self.set_toast(format!("生成令牌失败: {}", e)),
-                                }
-                            }
-                            if btn_ghost(ui, p, "复制 MCP").clicked() {
-                                let port = gw_addr
-                                    .as_deref()
-                                    .and_then(|s| s.rsplit(':').next())
-                                    .unwrap_or("17830");
-                                let snippet = format!(
-                                    "{{\"mcpServers\":{{\"xyzcode\":{{\"url\":\"http://127.0.0.1:{}/mcp\",\"headers\":{{\"Authorization\":\"Bearer <YOUR_XYZ_TOKEN>\"}}}}}}}}",
-                                    port
-                                );
-                                ctx.copy_text(snippet);
-                                self.set_toast("已复制 Streamable HTTP MCP JSON 配置");
-                            }
-                        });
-
-                        if let Some(ref raw_tok) = self.gw_last_created_token.clone() {
-                            ui.add_space(6.0);
-                            Frame::NONE
-                                .fill(p.accent_surface)
-                                .corner_radius(CornerRadius::same(7))
-                                .stroke(Stroke::new(1.0_f32, p.accent))
-                                .inner_margin(Margin::symmetric(9, 6))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(middle_ellipsis(raw_tok, 24)).monospace().color(p.accent_fg).strong().size(11.0));
-                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                            if btn_ghost(ui, p, "×").clicked() {
-                                                self.gw_last_created_token = None;
-                                            }
-                                            if btn_primary(ui, p, "复制明文").clicked() {
-                                                ctx.copy_text(raw_tok.clone());
-                                                self.set_toast("已复制 Bearer Token 到剪贴板");
-                                            }
-                                        });
-                                    });
-                                });
-                        }
-
-                        let tokens = list_api_tokens(&self.orch.state_dir);
-                        if !tokens.is_empty() {
-                            ui.add_space(6.0);
-                            for t in tokens.iter().take(4) {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&t.label).color(p.fg).strong().size(11.4));
-                                    ui.label(RichText::new(&t.token_prefix).monospace().color(p.fg_subtle).size(10.6));
-                                    pill_badge(
-                                        ui,
-                                        p,
-                                        if t.revoked { "已吊销" } else { "有效" },
-                                        if t.revoked { Tone::Danger } else { Tone::Success },
-                                    );
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        if !t.revoked && btn_ghost(ui, p, "吊销").clicked() {
-                                            let _ = revoke_api_token(&self.orch.state_dir, &t.id);
-                                            self.set_toast(format!("已即时吊销令牌「{}」", t.label));
-                                        }
-                                    });
-                                });
-                            }
-                        }
-                    });
-
-                    // ================================================================
-                    // RIGHT COLUMN: Card 2 (Encrypted Secrets Vault) + Card 4 (P2 Remote Pairing Bridge)
-                    // ================================================================
+                    // Encrypted Secrets Vault
                     surface_card(&mut cols[1], p, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("加密秘密保险箱 (secrets.vault)").color(p.fg).strong().size(13.6));
+                            ui.label(RichText::new("加密秘密保险箱 (secrets.vault)").color(p.fg).strong().size(13.2));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "$XYZ_SECRET_* 注入", Tone::Success);
+                                pill_badge(ui, p, "$XYZ_SECRET_*", Tone::Success);
                             });
                         });
                         ui.label(
                             RichText::new("PBKDF2-HMAC-SHA256 + Encrypt-then-MAC 落盘加密；Shell 仅静态注入命令中显式引用的密钥，绝不泄露给模型或日志。")
                                 .color(p.fg_muted)
-                                .size(11.2),
+                                .size(11.0),
                         );
                         ui.add_space(8.0);
 
@@ -501,7 +499,7 @@ impl FocusDeckApp {
                                     &mut self.vault_passphrase,
                                     if exists { "输入主口令解锁保险箱..." } else { "设置主口令创建加密保险箱 (≥4字符)..." },
                                     true,
-                                    (ui.available_width() - 90.0).max(140.0),
+                                    (ui.available_width() - 112.0).max(90.0),
                                 );
                                 if btn_primary(ui, p, if exists { "解锁" } else { "创建解锁" }).clicked() {
                                     let pass = std::mem::take(&mut self.vault_passphrase);
@@ -523,8 +521,8 @@ impl FocusDeckApp {
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                studio_text_input(ui, p, &mut self.vault_new_name, "名称 (DEPLOY_TOKEN)", false, 136.0);
-                                studio_text_input(ui, p, &mut self.vault_new_value, "秘密值", true, (ui.available_width() - 208.0).max(90.0));
+                                studio_text_input(ui, p, &mut self.vault_new_name, "名称 (DEPLOY_TOKEN)", false, 118.0);
+                                studio_text_input(ui, p, &mut self.vault_new_value, "秘密值", true, (ui.available_width() - 78.0).max(70.0));
                                 if btn_accent(ui, p, "存入").clicked() {
                                     let n = self.vault_new_name.clone();
                                     let v = std::mem::take(&mut self.vault_new_value);
