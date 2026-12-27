@@ -165,7 +165,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                 }
             });
 
-        egui::Window::new("FocusDeck Quick Command Palette")
+        egui::Window::new("XyzCode Quick Command Palette")
             .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)

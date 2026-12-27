@@ -89,7 +89,7 @@ impl FocusDeckApp {    pub(super) fn render_workflows_view(&mut self, ui: &mut e
             "配置桌面弹窗与飞书、企微、钉钉、QQ、邮件等推送渠道",
             |ui| {
                 if btn_primary(ui, p, "测试原生系统弹窗").clicked() {
-                    let _ = send_desktop_popup("FocusDeck Studio (Pure Rust)", "原生桌面通知链路正常，L2 拍板卡将第一时间送达！");
+                    let _ = send_desktop_popup("XyzCode", "原生桌面通知链路正常，待拍板交付卡将第一时间送达！");
                     self.set_toast("已发送原生系统桌面弹窗测试");
                 }
             },
@@ -142,7 +142,7 @@ impl FocusDeckApp {    pub(super) fn render_workflows_view(&mut self, ui: &mut e
                                     let toast = Arc::clone(&self.toast);
                                     let c = ctx.clone();
                                     self.rt.spawn(async move {
-                                        let r = send_channel_message(&ch_c, "FocusDeck Studio 联调测试", "100% 纯 Rust 通知链路正常！").await;
+                                        let r = send_channel_message(&ch_c, "XyzCode 联调测试", "100% 纯 Rust 通知链路正常！").await;
                                         if let Ok(mut t) = toast.lock() {
                                             *t = Some(match r {
                                                 Ok(m) => format!("推送成功: {}", m),

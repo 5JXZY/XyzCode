@@ -702,14 +702,40 @@ impl FocusStore {
     ) -> Result<(usize, usize)> {
         let msgs = self.list_messages(source_session, false, 500);
         let mut copied = 0usize;
+        let prefix: String = new_session_id.chars().take(10).collect();
         for mut m in msgs.into_iter().filter(|m| m.turn <= up_to_turn) {
-            m.id = format!("fork_{}_{}", &new_session_id[..new_session_id.len().min(10)], m.turn);
+            m.id = format!("fork_{}_{}", prefix, m.turn);
             m.session_id = new_session_id.to_string();
             let _ = self.append_message(&m);
             copied += 1;
         }
         let ledger_count = self.list_ledger(true).len();
         Ok((copied, ledger_count))
+    }
+
+    /// Seamlessly upgrades built-in welcome message (`msg_welcome_0`) to latest XyzCode copy without touching user messages.
+    pub fn migrate_welcome_message(&self, new_content: &str, new_model_label: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let existing: Option<String> = conn
+                .query_row("SELECT json FROM messages WHERE id = 'msg_welcome_0'", [], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(raw) = existing {
+                if let Ok(mut msg) = serde_json::from_str::<ChatMessage>(&raw) {
+                    if msg.content.contains("FocusDeck") {
+                        msg.content = new_content.to_string();
+                        msg.model_label = Some(new_model_label.to_string());
+                        if let Ok(j) = serde_json::to_string(&msg) {
+                            let _ = conn.execute(
+                                "UPDATE messages SET content = ?1, json = ?2 WHERE id = 'msg_welcome_0'",
+                                params![msg.content, j],
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ---- F4: Decoupled Compute Telemetry (FS-Direct ratio + Attach/Handoff latency) ----

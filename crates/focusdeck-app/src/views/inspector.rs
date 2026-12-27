@@ -98,7 +98,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                             match create_github_pr(
                                 &self.orch.workspace_dir(),
                                 &title,
-                                "Created via FocusDeck Studio (100% Pure Rust Orca Edition).",
+                                "Created via XyzCode (100% Pure Rust).",
                             ) {
                                 Ok(url) => self.set_toast(format!("PR 已创建: {}", url)),
                                 Err(e) => self.set_toast(e),

@@ -477,7 +477,7 @@ fn crc8_simple(bytes: &[u8]) -> u8 {
     c
 }
 
-/// Encodes current pet state into a 16-char offline shareable code: `FD-XXXX-XXXX-XXXX`.
+/// Encodes current pet state into a 16-char offline shareable code: `XZ-XXXX-XXXX-XXXX`.
 pub fn encode_jogress_code(st: &CompanionState) -> String {
     let sp = st.current_species();
     let shiny_bit = if st.shiny_species.contains(&sp.id) { 1u8 } else { 0u8 };
@@ -490,23 +490,23 @@ pub fn encode_jogress_code(st: &CompanionState) -> String {
     ];
     let chk = crc8_simple(&raw);
     format!(
-        "FD-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}",
+        "XZ-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}",
         raw[0], raw[1], raw[2], raw[3], raw[4], chk
     )
 }
 
-/// Validates and decodes an offline 16-char Jogress code (`FD-XXXX-XXXX-XXXX`).
+/// Validates and decodes an offline 16-char Jogress code (`XZ-XXXX-XXXX-XXXX` or legacy `FD-XXXX-XXXX-XXXX`).
 pub fn decode_jogress_code(code: &str) -> Result<JogressPayload, String> {
-    let clean: String = code
-        .trim()
-        .to_uppercase()
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .collect();
-    // Strip leading "FD" hex prefix if user included "FD-"
-    let hex_part = clean.strip_prefix("FD").unwrap_or(&clean);
+    let upper = code.trim().to_uppercase();
+    let stripped = upper
+        .strip_prefix("XZ-")
+        .or_else(|| upper.strip_prefix("FD-"))
+        .or_else(|| upper.strip_prefix("XZ"))
+        .or_else(|| upper.strip_prefix("FD"))
+        .unwrap_or(&upper);
+    let hex_part: String = stripped.chars().filter(|c| c.is_ascii_hexdigit()).collect();
     if hex_part.len() != 12 {
-        return Err("联展码格式应为 FD-XXXX-XXXX-XXXX（共 12 位十六进制数据）".into());
+        return Err("联展码格式应为 XZ-XXXX-XXXX-XXXX（共 12 位十六进制数据）".into());
     }
     let mut bytes = [0u8; 6];
     for i in 0..6 {
@@ -572,7 +572,7 @@ pub fn render_profile_markdown(st: &CompanionState) -> String {
     let shiny = if st.shiny_species.contains(&sp.id) { "✦ 异色" } else { "" };
     let code = encode_jogress_code(st);
     format!(
-        "### FocusDeck 宠物档案 · #{:03} {} {}\n- **血统与时期**：{}系 · {}（第 {} 代 · {}）\n- **图鉴进度**：{}/240 形态 · 奇遇 {}/12 · 专注 {} 轮 · 探险 {} 次\n- **工程战绩**：{} XP · 一次验真 {} 次 · 护栏挡险 {} 次\n- **离线联展码**：`{}`（粘贴到 FocusDeck 即可跨血统共鸣）",
+        "### XyzCode 宠物档案 · #{:03} {} {}\n- **血统与时期**：{}系 · {}（第 {} 代 · {}）\n- **图鉴进度**：{}/240 形态 · 奇遇 {}/12 · 专注 {} 轮 · 探险 {} 次\n- **工程战绩**：{} XP · 一次验真 {} 次 · 护栏挡险 {} 次\n- **离线联展码**：`{}`（粘贴到 XyzCode 即可跨血统共鸣）",
         sp.id,
         sp.name,
         shiny,
@@ -620,7 +620,7 @@ pub fn export_profile_svg(st: &CompanionState, out_path: &Path) -> Result<std::p
   <text x="164" y="102" fill="#D4C9BC" font-family="sans-serif" font-size="13">图鉴 {dex}/240  ·  奇遇 {rec}/12  ·  星尘 {dust}</text>
   <text x="164" y="126" fill="#A89F96" font-family="sans-serif" font-size="12">XP {xp}  ·  验收 {acc}  ·  挡险 {grd}  ·  专注 {foc} 轮  ·  探险 {adv} 次</text>
   <line x1="20" y1="164" x2="520" y2="164" stroke="#322D29"/>
-  <text x="22" y="192" fill="#8C837A" font-family="sans-serif" font-size="12">FocusDeck Studio · 离线联展共鸣码</text>
+  <text x="22" y="192" fill="#8C837A" font-family="sans-serif" font-size="12">XyzCode · 离线联展共鸣码</text>
   <text x="518" y="192" text-anchor="end" fill="#C46D48" font-family="monospace" font-size="14" font-weight="700">{code}</text>
 </svg>"##,
         p_hex = p_hex,

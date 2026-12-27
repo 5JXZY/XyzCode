@@ -116,7 +116,7 @@ pub fn run_browser_fetch(args: &Value) -> ToolRunOutcome {
         rt.block_on(async move {
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(15))
-                .user_agent("FocusDeck-Studio/1.1 (Pure-Rust)")
+                .user_agent("XyzCode/1.1 (Pure-Rust)")
                 .build()
                 .map_err(|e| e.to_string())?;
             let resp = client.get(&url).send().await.map_err(|e| format!("HTTP 请求失败: {}", e))?;

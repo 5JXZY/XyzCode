@@ -105,7 +105,7 @@ impl FocusDeckApp {
                         false,
                     );
                     let tip = if !comp.adopted {
-                        "领养你的 FocusDeck 专注数码蛋"
+                        "领养你的 XyzCode 专注数码蛋"
                     } else if comp.minimized {
                         "点击展开数码蛋侧栏栖息窝"
                     } else {
@@ -159,7 +159,7 @@ impl FocusDeckApp {
                     ui.set_max_width(214.0);
                     // Quiet, confident native wordmark (no flashy "ATELIER" tag)
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("FocusDeck").color(p.fg).strong().size(14.0));
+                        ui.label(RichText::new("XyzCode").color(p.fg).strong().size(14.5));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if btn_ghost(ui, p, "+").on_hover_text("派发新任务 (Ctrl+K)").clicked() {
                                 self.show_dispatch_modal = true;

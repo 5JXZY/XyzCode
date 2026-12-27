@@ -278,7 +278,7 @@ impl FocusOrchestrator {
                 reasoning_effort: effort.as_api_str().map(String::from),
                 cwd: cwd.clone(),
                 system_prompt: format!(
-                    "你是 FocusDeck Studio 后台隔离执行器（职业规范：{}）。直接修改代码并运行验证，严禁修改 Git HEAD 中已有的旧测试文件。",
+                    "你是 XyzCode 后台隔离执行器（职业规范：{}）。直接修改代码并运行验证，严禁修改 Git HEAD 中已有的旧测试文件。",
                     prof.name
                 ),
                 history: vec![("user".into(), full_prompt)],

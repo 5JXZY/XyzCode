@@ -180,9 +180,10 @@ pub fn list_workspace_entries(cwd: &Path, rel_dir: &str) -> Vec<WorkspaceEntry> 
     let mut git_map: HashMap<String, String> = HashMap::new();
     if let Ok(st) = run_git(cwd, &["status", "--porcelain=v1"]) {
         for line in st.lines() {
-            if line.len() >= 4 {
-                let code = line[..2].trim().to_string();
-                let p = line[3..].trim().trim_matches('"').replace('\\', "/");
+            let chars: Vec<char> = line.chars().collect();
+            if chars.len() >= 4 {
+                let code: String = chars[..2].iter().collect::<String>().trim().to_string();
+                let p: String = chars[3..].iter().collect::<String>().trim().trim_matches('"').replace('\\', "/");
                 git_map.insert(p, code);
             }
         }
@@ -241,9 +242,10 @@ pub fn get_workspace_diff(cwd: &Path) -> (bool, String, Vec<FileDiff>) {
     let status = run_git(cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
     let mut files = Vec::new();
 
-    for line in status.lines().filter(|l| l.len() >= 4).take(50) {
-        let code = line[..2].trim().to_string();
-        let file_path = line[3..].trim().trim_matches('"').replace('\\', "/");
+    for line in status.lines().filter(|l| l.chars().count() >= 4).take(50) {
+        let chars: Vec<char> = line.chars().collect();
+        let code: String = chars[..2].iter().collect::<String>().trim().to_string();
+        let file_path: String = chars[3..].iter().collect::<String>().trim().trim_matches('"').replace('\\', "/");
         let mut diff_lines = Vec::new();
         let mut adds = 0usize;
         let mut dels = 0usize;

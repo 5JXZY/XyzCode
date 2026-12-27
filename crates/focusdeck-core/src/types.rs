@@ -211,10 +211,13 @@ impl ProviderConfig {
         if s.is_empty() {
             return "无 Key".to_string();
         }
-        if s.len() <= 8 {
+        let chars: Vec<char> = s.chars().collect();
+        if chars.len() <= 8 {
             return "••••••••".to_string();
         }
-        format!("{}••••{}", &s[..4], &s[s.len() - 4..])
+        let head: String = chars[..4].iter().collect();
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("{}••••{}", head, tail)
     }
 }
 

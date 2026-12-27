@@ -367,7 +367,7 @@ impl FocusOrchestrator {
         let review = tasks.iter().filter(|t| t.status == TaskStatus::NeedsReview).count();
         let stalled = tasks.iter().filter(|t| t.status == TaskStatus::Stalled).count();
         let mut md = format!(
-            "# FocusDeck Studio 零 Token 工作日报 ({})\n\n",
+            "# XyzCode 零 Token 工作日报 ({})\n\n",
             Utc::now().format("%Y-%m-%d")
         );
         md.push_str(&format!(

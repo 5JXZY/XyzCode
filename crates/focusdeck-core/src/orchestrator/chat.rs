@@ -501,7 +501,7 @@ impl FocusOrchestrator {
                 mode,
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
-                model_label: Some("FocusDeck System".into()),
+                model_label: Some("XyzCode System".into()),
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -550,7 +550,7 @@ fn build_coordinator_system_prompt(
         InteractionMode::Steward => "【常驻管家模式 (K>=3)】简单问题直接作答；涉及多条独立并行任务时调用 `dispatch_background_task` 派发给隔离 Worker，汇报控制在 450 字金字塔结论以内。",
     };
     let mut parts = vec![
-        format!("你是 FocusDeck Studio (纯 Rust 原生专注工作台) 常驻 AI 管家，当前职业场景：{}。", profession_name),
+        format!("你是 XyzCode (纯 Rust 原生专注工作台) 常驻 AI 管家，当前职业场景：{}。", profession_name),
         format!("当前工作区：{}", cwd.to_string_lossy()),
         mode_desc.to_string(),
         format!("【职业硬约束】\n{}", hard_constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n")),

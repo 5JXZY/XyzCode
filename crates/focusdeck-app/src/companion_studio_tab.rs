@@ -239,7 +239,7 @@ impl FocusDeckApp {
                         ui,
                         p,
                         &mut self.jogress_code_input,
-                        "输入好友的 16 位联展码 (FD-XXXX-XXXX-XXXX) 进行跨血统共鸣...",
+                        "输入好友的 16 位联展码 (XZ-XXXX-XXXX-XXXX) 进行跨血统共鸣...",
                         false,
                         (ui.available_width() - 108.0).max(200.0),
                     );

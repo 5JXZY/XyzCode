@@ -1464,11 +1464,14 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         let _ = orch2.adopt_egg_family(PetFamily::Tide, String::new()).unwrap();
         let _ = orch2.hatch_companion_egg(true).unwrap();
         let friend_code = orch2.companion_jogress_code();
-        assert!(friend_code.starts_with("FD-"));
+        assert!(friend_code.starts_with("XZ-"));
         assert_eq!(friend_code.len(), 17);
         let parsed = decode_jogress_code(&friend_code).unwrap();
         assert_eq!(parsed.family, PetFamily::Tide);
-        assert!(decode_jogress_code("FD-FFFF-FFFF-FFFF").is_err(), "Tampered checksum must fail");
+        // Verify backward compatibility with legacy FD- prefix!
+        let legacy_code = friend_code.replacen("XZ-", "FD-", 1);
+        assert_eq!(decode_jogress_code(&legacy_code).unwrap().family, PetFamily::Tide);
+        assert!(decode_jogress_code("XZ-FFFF-FFFF-FFFF").is_err(), "Tampered checksum must fail");
 
         let jog_msg = orch1.apply_companion_jogress_code(&friend_code).unwrap();
         assert!(jog_msg.contains("潮汐"));
@@ -1487,7 +1490,7 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         assert!(svg_text.contains("<svg"));
         assert!(svg_text.contains(&orch1.companion_jogress_code()));
         let md = orch1.companion_profile_markdown();
-        assert!(md.contains("FocusDeck 宠物档案"));
+        assert!(md.contains("XyzCode 宠物档案"));
 
         let _ = fs::remove_dir_all(&state1);
         let _ = fs::remove_dir_all(&state2);
@@ -1588,5 +1591,43 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
 
         let _ = fs::remove_dir_all(&state);
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn test_xyzcode_hardening_utf8_key_masking_session_fork_and_welcome_migration() {
+        use crate::types::{ProviderConfig, ProviderKind, COORDINATOR_SESSION_ID};
+
+        // 1. UTF-8 API key masking must NEVER panic on Chinese/Emoji/short strings!
+        for raw_key in ["", "短密", "请在这里粘贴我的中文密钥1234", "🔑🚀✨中文密钥测试ABCDE", "sk-live-1234567890abcdef"] {
+            let cfg = ProviderConfig {
+                id: "p1".into(),
+                name: "Test".into(),
+                kind: ProviderKind::OpenAI,
+                base_url: "https://example.com/v1".into(),
+                api_key: raw_key.into(),
+                default_model: "m1".into(),
+                fast_model: "m2".into(),
+                is_default: true,
+                enabled: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+            };
+            let masked = cfg.masked_key();
+            assert!(!masked.is_empty());
+        }
+
+        // 2. Fresh store seeds clean XyzCode welcome & non-ASCII fork session ID never panics!
+        let state = std::env::temp_dir().join(format!("xyzcode-harden-{}", Uuid::new_v4()));
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+        let msgs = orch.store.list_messages(COORDINATOR_SESSION_ID, false, 5);
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].content.contains("XyzCode 工作台已就绪"));
+        let (copied, _) = orch
+            .store
+            .fork_conversation_as_of(COORDINATOR_SESSION_ID, 1, "中文会话分叉测试ID")
+            .unwrap();
+        assert_eq!(copied, 1);
+
+        let _ = fs::remove_dir_all(&state);
     }
 }

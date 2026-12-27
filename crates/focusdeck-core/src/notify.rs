@@ -117,7 +117,7 @@ pub fn all_channel_specs() -> &'static [ChannelSpec] {
             channel_type: "webhook",
             label: "通用自定义 Webhook",
             supports_two_way: false,
-            hint: "POST JSON 载荷（自动携带 X-FocusDeck-Signature HMAC-SHA256）",
+            hint: "POST JSON 载荷（自动携带 X-XyzCode-Signature HMAC-SHA256）",
             fields: &[("url", "Webhook URL", false), ("secret", "HMAC Secret（可选）", true)],
         },
     ]
@@ -135,7 +135,7 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
-    let text = format!("【FocusDeck Studio】{}\n{}", title, body);
+    let text = format!("【XyzCode】{}\n{}", title, body);
 
     let resp = match ch.channel_type.as_str() {
         "feishu" => {
@@ -300,7 +300,7 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
                 .body(payload_str.clone());
             if let Some(sec) = ch.config.get("secret").filter(|s| !s.trim().is_empty()) {
                 let sig = hmac_sha256_b64(sec.trim().as_bytes(), payload_str.as_bytes());
-                r = r.header("X-FocusDeck-Signature", sig);
+                r = r.header("X-XyzCode-Signature", sig);
             }
             r.send().await
         }
@@ -338,7 +338,7 @@ pub fn send_desktop_popup(title: &str, body: &str) -> Result<(), String> {
              $n.Item(0).AppendChild($t.CreateTextNode('{}')) | Out-Null; \
              $n.Item(1).AppendChild($t.CreateTextNode('{}')) | Out-Null; \
              $toast = [Windows.UI.Notifications.ToastNotification]::new($t); \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FocusDeck Studio').Show($toast)",
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('XyzCode').Show($toast)",
             clean_t, clean_b
         );
         let _ = Command::new("powershell.exe")

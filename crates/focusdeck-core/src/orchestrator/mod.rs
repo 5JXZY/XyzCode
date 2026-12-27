@@ -85,27 +85,30 @@ impl FocusOrchestrator {
             store.set_meta("profession_id", "fullstack")?;
         }
 
-        // Seed calm, concise human welcome message on first launch
+        // Seed or seamlessly upgrade built-in welcome message to calm XyzCode copy
+        let welcome_body = [
+            "XyzCode 工作台已就绪。",
+            "",
+            "直接输入你的任务，或使用 `@文件` 引用代码、`#快捷词` 调用上下文银行、`Ctrl+K` 派发后台并发任务；右侧会实时展示代码改动与检查点。",
+        ]
+        .join("\n");
         if store.list_messages(COORDINATOR_SESSION_ID, false, 1).is_empty() {
             let welcome = ChatMessage {
                 id: "msg_welcome_0".into(),
                 session_id: COORDINATOR_SESSION_ID.into(),
                 turn: 1,
                 role: "assistant".into(),
-                content: [
-                    "FocusDeck 工作台已就绪。",
-                    "",
-                    "直接输入你的任务，或使用 `@文件` 引用代码、`#快捷词` 调用上下文银行、`Ctrl+K` 派发后台并发任务；右侧会实时展示代码改动与检查点。",
-                ]
-                .join("\n"),
+                content: welcome_body,
                 mode: InteractionMode::Steward,
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
-                model_label: Some("FocusDeck".into()),
+                model_label: Some("XyzCode".into()),
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             };
             let _ = store.append_message(&welcome);
+        } else {
+            store.migrate_welcome_message(&welcome_body, "XyzCode");
         }
 
         // Seed 6 out-of-the-box Context Bank entries on first initialization (never re-seeds if user intentionally cleared)
@@ -605,7 +608,7 @@ impl FocusOrchestrator {
     pub fn export_companion_card_svg(&self, custom_path: Option<&Path>) -> Result<PathBuf, String> {
         let path = custom_path
             .map(PathBuf::from)
-            .unwrap_or_else(|| self.state_dir.join("focusdeck-pet-card.svg"));
+            .unwrap_or_else(|| self.state_dir.join("xyzcode-pet-card.svg"));
         export_profile_svg(&self.companion_state(), &path)
     }
 

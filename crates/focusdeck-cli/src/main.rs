@@ -37,7 +37,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("FocusDeck Studio (Pure Rust v1.1.0 · MITNC-1.0)");
+            println!("XyzCode (Pure Rust v1.1.0 · MITNC-1.0)");
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -57,7 +57,7 @@ async fn main() -> Result<()> {
         "chat" => {
             let text = args[1..].join(" ");
             if text.trim().is_empty() {
-                eprintln!("用法: focusdeck chat <你的指令>");
+                eprintln!("用法: xyzcode chat <你的指令>");
                 std::process::exit(1);
             }
             let reply = orch.send_chat(&text, None, None).await?;
@@ -138,7 +138,7 @@ async fn main() -> Result<()> {
             let decay = orch.run_decay_audit();
             let tel = orch.get_decoupled_telemetry();
             let ckpts = orch.store.list_checkpoints(None);
-            println!("=== FocusDeck Studio 全链路健康体检 (Pure Rust v1.1.0) ===");
+            println!("=== XyzCode 全链路健康体检 (Pure Rust v1.1.0) ===");
             println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
             println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
             println!("[OK] 本机外部 CLI 驱动: {} / {} 已就绪", installed_clis, drivers.len());
@@ -184,7 +184,7 @@ async fn main() -> Result<()> {
         }
         "new-worktree" => {
             let Some(branch) = args.get(1) else {
-                eprintln!("用法: focusdeck new-worktree <branch_name> [setup_cmd]");
+                eprintln!("用法: xyzcode new-worktree <branch_name> [setup_cmd]");
                 std::process::exit(1);
             };
             let setup = if args.len() > 2 { Some(args[2..].join(" ")) } else { None };
@@ -225,7 +225,7 @@ async fn main() -> Result<()> {
             let moves = orch.list_speculative_moves(None);
             let pending_moves = moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
             println!(
-                "=== FocusDeck 任务预言机 & 提前出招雷达 (样本 {} · 误差 ±{:.0}s · 命中率 {}%) ===",
+                "=== XyzCode 任务预言机 & 提前出招雷达 (样本 {} · 误差 ±{:.0}s · 命中率 {}%) ===",
                 cal.samples,
                 cal.mae_secs,
                 cal.accuracy_pct()
@@ -250,7 +250,7 @@ async fn main() -> Result<()> {
         }
         "queue" => {
             if args.len() < 4 {
-                eprintln!("用法: focusdeck queue <task_id|coordinator> <on_success|on_fail|hold> <下轮指令>");
+                eprintln!("用法: xyzcode queue <task_id|coordinator> <on_success|on_fail|hold> <下轮指令>");
                 std::process::exit(1);
             }
             let target = &args[1];
@@ -273,7 +273,7 @@ async fn main() -> Result<()> {
             match sub {
                 "list" => {
                     let list = orch.list_bank_entries();
-                    println!("=== FocusDeck 上下文银行 ({} 条可复用资产) ===", list.len());
+                    println!("=== XyzCode 上下文银行 ({} 条可复用资产) ===", list.len());
                     for e in list {
                         let pin = if e.pinned { "★ " } else { "" };
                         println!(
@@ -302,7 +302,7 @@ async fn main() -> Result<()> {
                 }
                 "add" => {
                     if args.len() < 4 {
-                        eprintln!("用法: focusdeck bank add <shortcut> <title> <content>");
+                        eprintln!("用法: xyzcode bank add <shortcut> <title> <content>");
                         std::process::exit(1);
                     }
                     let sc = &args[2];
@@ -327,7 +327,7 @@ async fn main() -> Result<()> {
                     let n = orch.import_bank_json(args.get(2).map(std::path::Path::new))?;
                     println!("已导入 {} 条上下文银行资产", n);
                 }
-                _ => println!("用法: focusdeck bank [list | search <q> | add <shortcut> <title> <text> | distill <text> | export | import]"),
+                _ => println!("用法: xyzcode bank [list | search <q> | add <shortcut> <title> <text> | distill <text> | export | import]"),
             }
         }
         "pet" => {
@@ -369,7 +369,7 @@ async fn main() -> Result<()> {
                 }
                 "jogress" => {
                     let Some(code) = args.get(2) else {
-                        eprintln!("用法: focusdeck pet jogress <FD-XXXX-XXXX-XXXX>");
+                        eprintln!("用法: xyzcode pet jogress <XZ-XXXX-XXXX-XXXX>");
                         std::process::exit(1);
                     };
                     match orch.apply_companion_jogress_code(code) {
@@ -388,7 +388,7 @@ async fn main() -> Result<()> {
                 "duck" => {
                     let q = args[2..].join(" ");
                     if q.trim().is_empty() {
-                        eprintln!("用法: focusdeck pet duck <描述卡住的问题>");
+                        eprintln!("用法: xyzcode pet duck <描述卡住的问题>");
                         std::process::exit(1);
                     }
                     let r = orch.rubber_duck_with_companion(&q);
@@ -421,7 +421,7 @@ async fn main() -> Result<()> {
                     let stage = st.stage();
                     let sp = st.current_species();
                     let (lo, hi) = stage.threshold_range();
-                    println!("=== FocusDeck 宠物伴侣 ===");
+                    println!("=== XyzCode 宠物伴侣 ===");
                     println!(
                         "物种: #{:03} {} ({} · {} · {} · 第{}代) | 阶段: {} ({}/{} XP) | 图鉴: {}/240",
                         sp.id,
@@ -452,7 +452,7 @@ async fn main() -> Result<()> {
             }
         }
         "selftest" => {
-            println!("=== FocusDeck Studio 五大核心能力生产环境实测 ===");
+            println!("=== XyzCode 五大核心能力生产环境实测 ===");
             let cwd = orch.workspace_dir();
 
             // 1. Model + Compaction Waterline
@@ -546,7 +546,7 @@ async fn main() -> Result<()> {
             let _ = std::fs::remove_dir_all(cwd.join(".focusdeck-captures"));
         }
         _ => {
-            println!("FocusDeck Studio CLI (100% Pure Rust · Orca CLI Parity)");
+            println!("XyzCode CLI (100% Pure Rust)");
             println!("子命令: status | doctor | selftest | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep] | export-settings | import-settings");
         }
     }
