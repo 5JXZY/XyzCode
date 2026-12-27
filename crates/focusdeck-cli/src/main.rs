@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v2.2.0 · MITNC-1.0)");
+            println!("XyzCode (Pure Rust v2.3.0 · MITNC-1.0)");
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
             let decay = orch.run_decay_audit();
             let tel = orch.get_decoupled_telemetry();
             let ckpts = orch.store.list_checkpoints(None);
-            println!("=== XyzCode 全链路健康体检 (Pure Rust v2.2.0) ===");
+            println!("=== XyzCode 全链路健康体检 (Pure Rust v2.3.0) ===");
             println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
             println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
             println!("[OK] 本机外部 CLI 驱动: {} / {} 已就绪", installed_clis, drivers.len());
@@ -786,9 +786,23 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
             let pred = orch.predict_draft_oracle(&prompt, &[], &[], orch.default_compute_spec().profile);
-            println!("=== 派单前 0-Token 草案预言 ===");
-            println!("预估 ETA: {} | 一次通过率: {}% ({}) | 预计消耗: ~{:.1}k τ", format_eta_range(pred.eta_p50_secs, pred.eta_p90_secs), pred.predicted_pass_pct, pred.risk_level.label(), pred.expected_tau as f64 / 1000.0);
+            let scenarios = orch.compare_oracle_scenarios(&prompt, &[], &[]);
+            println!("=== 派单前 0-Token 草案预言 (v2.3) ===");
+            println!(
+                "预估 ETA: {} | 可信度: {}% | 一次通过率: {}% ({}) | 预计消耗: ~{:.1}k τ",
+                format_eta_range(pred.eta_p50_secs, pred.eta_p90_secs),
+                pred.confidence_pct,
+                pred.predicted_pass_pct,
+                pred.risk_level.label(),
+                pred.expected_tau as f64 / 1000.0
+            );
+            println!("推荐模式: {} · 推荐步数上限: {} 步", pred.recommended_mode, pred.recommended_steps);
+            let stages: Vec<String> = pred.stage_eta.iter().map(|(k, v)| format!("{} ~{}s", k, v)).collect();
+            println!("阶段拆解: {}", stages.join(" -> "));
             println!("结论: {}", pred.expected_outcome);
+            for sc in scenarios {
+                println!("  [{}] {} | ETA ~{}s | {:.1}k τ | 通过 {}% — {}", sc.label, sc.badge, sc.eta_p50_secs, sc.expected_tau as f64 / 1000.0, sc.pass_pct, sc.note);
+            }
             for r in pred.risk_reasons {
                 println!("- 风险/建议: {}", r);
             }
@@ -905,7 +919,7 @@ async fn main() -> Result<()> {
             println!("{}", rm.markdown);
         }
         _ => {
-            println!("XyzCode CLI (100% Pure Rust v2.2.0)");
+            println!("XyzCode CLI (100% Pure Rust v2.3.0)");
             println!("子命令: status | doctor | run [--json] <prompt> | selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }

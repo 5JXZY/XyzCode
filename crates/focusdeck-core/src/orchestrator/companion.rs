@@ -4,9 +4,10 @@ use super::FocusOrchestrator;
 use crate::companion::{CompanionAction, CompanionState, EggArchetype, GeneAxis};
 use crate::pet_dex::{resolve_species, PetFamily, PetSpecies};
 use crate::pet_ecosystem::{
-    breed_chroma_egg, check_or_invite_visitor, feed_pet_from_git_commit, mark_daily_delight,
-    place_snack_in_bowl, rubber_duck_analyze, toggle_pasture_member, unlock_pet_skill,
-    CommitFeastReport, DailyTaskKind, PetSkill, RubberDuckReply, SnackItem,
+    answer_pet_riddle, breed_chroma_egg, check_or_invite_visitor, daily_pet_riddle,
+    evaluate_pet_achievements, feed_pet_from_git_commit, mark_daily_delight, place_snack_in_bowl,
+    rubber_duck_analyze, toggle_pasture_member, unlock_pet_skill, CommitFeastReport,
+    DailyTaskKind, PetRiddle, PetSkill, RubberDuckReply, SnackItem,
 };
 use crate::pet_retention::{
     advance_adventure, apply_jogress_code, encode_jogress_code, evaluate_secret_recipes,
@@ -103,9 +104,16 @@ impl FocusOrchestrator {
 
     pub fn pet_companion(&self) -> String {
         let mut st = self.companion_state();
-        let line = st.pet_greeting();
+        let line = if !st.catchphrase.trim().is_empty() && st.interactions % 2 == 1 {
+            format!("「{}」", st.catchphrase.trim())
+        } else {
+            st.pet_greeting()
+        };
         if st.adopted {
-            let (evolved, evo_line) = st.award_merit(CompanionAction::Idle, 2, GeneAxis::Explore, None);
+            st.boost_mood(6);
+            let xp_gain = if st.flow_resonance_active() { 3 } else { 2 };
+            let (evolved, evo_line) = st.award_merit(CompanionAction::Idle, xp_gain, GeneAxis::Explore, None);
+            let _ = evaluate_pet_achievements(&mut st);
             let _ = self.save_companion_state(&st);
             let out = if evolved { evo_line } else { line };
             if let Ok(mut rt) = self.companion_rt.lock() {
@@ -113,7 +121,7 @@ impl FocusOrchestrator {
                 rt.trigger_action(
                     if evolved { CompanionAction::Celebrating } else { CompanionAction::Idle },
                     Some(out.clone()),
-                    2,
+                    xp_gain,
                     evolved,
                     4,
                 );
@@ -468,6 +476,53 @@ impl FocusOrchestrator {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.state_dir.join("xyzcode-pet-card.svg"));
         export_profile_svg(&self.companion_state(), &path)
+    }
+
+    // ---- v2.3 Pet Companion 2.0: Custom Catchphrase, Achievements & Geek Riddle Mini-Game ----
+
+    pub fn set_companion_catchphrase(&self, phrase: &str) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let clean: String = phrase.trim().chars().take(48).collect();
+        st.catchphrase = clean.clone();
+        if !clean.is_empty() {
+            st.push_diary(format!("学会了你的专属口头禅：「{}」", clean));
+        }
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(if clean.is_empty() {
+            "已清空专属口头禅，恢复默认陪伴语录".into()
+        } else {
+            format!("已设置宠物专属口头禅：「{}」", clean)
+        })
+    }
+
+    pub fn refresh_companion_achievements(&self) -> Vec<&'static str> {
+        let mut st = self.companion_state();
+        let newly = evaluate_pet_achievements(&mut st);
+        if !newly.is_empty() {
+            let _ = self.save_companion_state(&st);
+        }
+        newly
+    }
+
+    pub fn current_companion_riddle(&self) -> PetRiddle {
+        let st = self.companion_state();
+        daily_pet_riddle(st.quiz_solved as usize)
+    }
+
+    pub fn answer_companion_riddle(&self, riddle_id: usize, choice_idx: usize) -> (bool, String) {
+        let mut st = self.companion_state();
+        let (ok, msg) = answer_pet_riddle(&mut st, riddle_id, choice_idx);
+        let _ = self.save_companion_state(&st);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                if ok { CompanionAction::Celebrating } else { CompanionAction::Comforting },
+                Some(msg.clone()),
+                if ok { 25 } else { 5 },
+                ok,
+                6,
+            );
+        }
+        (ok, msg)
     }
 
     // ========================================================================

@@ -45,6 +45,13 @@ impl BankCategory {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankRevision {
+    pub saved_at: String,
+    pub content: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BankEntry {
     pub id: String,
     /// Short `#trigger` slug without `#`, e.g. `min-diff`, `root-cause`
@@ -60,8 +67,31 @@ pub struct BankEntry {
     pub pinned: bool,
     pub use_count: u32,
     pub last_used_at: Option<String>,
+    /// v2.3: Rolling last-5 revision snapshots for 1-click rollback!
+    #[serde(default)]
+    pub revisions: Vec<BankRevision>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl BankEntry {
+    pub fn push_revision(&mut self, note: impl Into<String>) {
+        if self.content.trim().is_empty() {
+            return;
+        }
+        if self.revisions.first().map(|r| r.content == self.content).unwrap_or(false) {
+            return;
+        }
+        self.revisions.insert(
+            0,
+            BankRevision {
+                saved_at: Utc::now().format("%m-%d %H:%M").to_string(),
+                content: self.content.clone(),
+                note: note.into(),
+            },
+        );
+        self.revisions.truncate(5);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +221,7 @@ pub fn default_seed_entries() -> Vec<BankEntry> {
             pinned,
             use_count: if pinned { 1 } else { 0 },
             last_used_at: None,
+            revisions: vec![],
             created_at: now.clone(),
             updated_at: now.clone(),
         })
@@ -495,4 +526,131 @@ pub fn compute_bank_stats(entries: &[BankEntry]) -> BankStats {
             .saturating_add(saved_per_use * (e.use_count.max(1) as usize));
     }
     st
+}
+
+// ============================================================================
+// Context Bank v2.3: Domain Packs, Multi-Entry Bundle Composer & 0-Token Deduplication
+// ============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub struct BankDomainPack {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub tagline: &'static str,
+    pub entries: &'static [(&'static str, &'static str, BankCategory, &'static str)],
+}
+
+pub fn builtin_domain_packs() -> &'static [BankDomainPack] {
+    &[
+        BankDomainPack {
+            id: "rust_backend",
+            name: "Rust / 后端排障包",
+            tagline: "借用检查 · 并发竞态 · 零告警发布清单",
+            entries: &[
+                ("rust-zero-warn", "Rust 零警告与边界加固", BankCategory::PinnedRule, "所有修改必须通过 `cargo test --workspace` 与零编译器警告；严禁对外部输入使用未校验的 `unwrap()` 或 UTF-8 字节下标切片。"),
+                ("async-deadlock", "异步锁与超时排查", BankCategory::DebugContext, "检查 `Mutex` 是否跨 `.await` 持有、子进程是否设置硬超时、SQLite 是否开启 `WAL + busy_timeout`，并给出最小复现单测。"),
+                ("schema-compat", "数据持久化向后兼容", BankCategory::SessionPattern, "新增结构体字段必须加 `#[serde(default)]`，确保老用户本地 SQLite/JSON 数据零迁移无缝反序列化。"),
+            ],
+        },
+        BankDomainPack {
+            id: "frontend_craft",
+            name: "前端 / UI 视觉打磨包",
+            tagline: "同心圆角 · 零裁切 · 双主题对比度",
+            entries: &[
+                ("ui-apple-craft", "Apple/Linear 细节打磨清单", BankCategory::Snippet, "逐项检查：1) 同心圆角比例统一；2) 窄分屏零重叠/零文字裁切；3) 悬停与按压手感反馈；4) 浅色/深色双主题对比度一致。"),
+                ("ui-layout-audit", "响应式与滚动溢出自检", BankCategory::DebugContext, "检查长列表是否包裹在有界 `ScrollArea` 中、右侧按钮是否会压住左侧长标题（需 `.truncate()` 或固定宽度预留）。"),
+            ],
+        },
+        BankDomainPack {
+            id: "security_audit",
+            name: "安全审计与红线包",
+            tagline: "路径穿越 · 凭据脱敏 · 最小权限",
+            entries: &[
+                ("sec-path-fence", "路径穿越与文件名净化", BankCategory::PinnedRule, "所有外部路径必须经规范化校验确保严格落在工作区内，拦截 `..`、隐藏点文件与 NUL 二进制负载。"),
+                ("sec-secret-mask", "日志与 URL 凭据零明文", BankCategory::PinnedRule, "严禁将 API Key、Token 或带凭据的 Query String 写入日志、异常信息或跨进程环境变量。"),
+            ],
+        },
+        BankDomainPack {
+            id: "refactor_tdd",
+            name: "架构重构与 TDD 包",
+            tagline: "反屎山拆解 · 先测后改 · 小步提交",
+            entries: &[
+                ("tdd-red-green", "先写失败回归测试再修复", BankCategory::SessionPattern, "先针对 `{{bug_name}}` 编写可稳定复现的失败单测，再做最小实现让单测转绿，最后复跑全量套件确认零回归。"),
+                ("anti-spaghetti", "反屎山模块化拆解规范", BankCategory::Snippet, "单文件超过 1000 行或函数超过 200 行时按单一职责拆分子模块，抽离重复样板构造器，保持零死代码与清晰接口边界。"),
+            ],
+        },
+    ]
+}
+
+#[derive(Debug, Clone)]
+pub struct DuplicateBankPair {
+    pub keep_id: String,
+    pub keep_shortcut: String,
+    pub drop_id: String,
+    pub drop_shortcut: String,
+    pub similarity_pct: u32,
+}
+
+fn char_bigrams(s: &str) -> HashSet<(char, char)> {
+    let chars: Vec<char> = s
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, ',' | '.' | '，' | '。' | '；' | ':' | '：' | '`' | '*'))
+        .collect();
+    let mut set = HashSet::new();
+    for w in chars.windows(2) {
+        set.insert((w[0], w[1]));
+    }
+    set
+}
+
+/// 0-Token Jaccard 2-gram similarity detector to spot redundant or near-duplicate bank assets.
+pub fn find_duplicate_bank_pairs(entries: &[BankEntry]) -> Vec<DuplicateBankPair> {
+    let grams: Vec<HashSet<(char, char)>> = entries.iter().map(|e| char_bigrams(&e.content)).collect();
+    let mut out = Vec::new();
+    for i in 0..entries.len() {
+        if grams[i].len() < 8 {
+            continue;
+        }
+        for j in (i + 1)..entries.len() {
+            if grams[j].len() < 8 {
+                continue;
+            }
+            let inter = grams[i].intersection(&grams[j]).count();
+            let union = grams[i].union(&grams[j]).count().max(1);
+            let sim = (inter as f64 / union as f64) * 100.0;
+            if sim >= 58.0 {
+                // Keep the higher-use / pinned entry as primary
+                let (keep, drop) = if (entries[i].pinned, entries[i].use_count)
+                    >= (entries[j].pinned, entries[j].use_count)
+                {
+                    (&entries[i], &entries[j])
+                } else {
+                    (&entries[j], &entries[i])
+                };
+                out.push(DuplicateBankPair {
+                    keep_id: keep.id.clone(),
+                    keep_shortcut: keep.shortcut.clone(),
+                    drop_id: drop.id.clone(),
+                    drop_shortcut: drop.shortcut.clone(),
+                    similarity_pct: sim.round() as u32,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.similarity_pct.cmp(&a.similarity_pct));
+    out
+}
+
+/// Composes multiple selected Context Bank entries into a single clean, structured context bundle.
+pub fn compose_context_bundle(entries: &[BankEntry], selected_ids: &[String]) -> (String, usize) {
+    let mut blocks = Vec::new();
+    for id in selected_ids {
+        if let Some(e) = entries.iter().find(|x| &x.id == id) {
+            blocks.push(format!("[上下文资产 #{} · {}]\n{}", e.shortcut, e.title, e.content.trim()));
+        }
+    }
+    let joined = blocks.join("\n\n");
+    let est_tokens = (joined.chars().count() / 2).max(if joined.is_empty() { 0 } else { 1 });
+    (joined, est_tokens)
 }

@@ -202,6 +202,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) roadmap_preview_stage: Option<EvolutionStage>,
     pub(crate) roadmap_branch_filter: Option<GeneAxis>,
     pub(crate) roadmap_fx_preview_until: f64,
+    pub(crate) pet_catchphrase_input: String,
+    pub(crate) pet_quiz_feedback: Option<(bool, String)>,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -215,6 +217,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) bank_filter_cat: Option<BankCategory>,
     pub(crate) bank_distill_preview: Option<String>,
     pub(crate) bank_var_values: HashMap<String, String>,
+    pub(crate) bank_selected_bundle: Vec<String>,
+    pub(crate) bank_rev_open_id: Option<String>,
 
     // Task Oracle & Speculative Next-Move Queue input state
     pub(crate) oracle_target_id: String,
@@ -561,6 +565,8 @@ impl FocusDeckApp {
             } else {
                 0.0
             },
+            pet_catchphrase_input: comp_st.catchphrase.clone(),
+            pet_quiz_feedback: None,
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),
@@ -572,6 +578,8 @@ impl FocusDeckApp {
             bank_filter_cat: None,
             bank_distill_preview: None,
             bank_var_values: HashMap::new(),
+            bank_selected_bundle: Vec::new(),
+            bank_rev_open_id: None,
             oracle_target_id: "coordinator".into(),
             oracle_move_cond: MoveCondition::OnSuccess,
             oracle_move_prompt: String::new(),

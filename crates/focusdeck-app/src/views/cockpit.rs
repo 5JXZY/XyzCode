@@ -186,11 +186,104 @@ impl FocusDeckApp {
                         pill_badge(
                             ui,
                             p,
-                            &format!("~{:.1}k τ", draft_pred.expected_tau as f64 / 1000.0),
+                            &format!("~{:.1}k τ · 可信度 {}%", draft_pred.expected_tau as f64 / 1000.0, draft_pred.confidence_pct),
                             Tone::Neutral,
+                        );
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("推荐 {} · {}步", draft_pred.recommended_mode, draft_pred.recommended_steps),
+                            Tone::Purple,
                         );
                         if let Some(first_reason) = draft_pred.risk_reasons.first() {
                             ui.label(RichText::new(first_reason).color(p.fg_muted).size(11.0));
+                        }
+                    });
+                    // v2.3: 4-Stage ETA Breakdown Strip
+                    if !draft_pred.stage_eta.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("阶段耗时拆解:").color(p.fg_subtle).size(10.6));
+                            for (st_lbl, st_sec) in &draft_pred.stage_eta {
+                                ui.label(
+                                    RichText::new(format!("{} ~{}s", st_lbl, st_sec))
+                                        .monospace()
+                                        .color(p.fg_muted)
+                                        .size(10.6),
+                                );
+                            }
+                        });
+                    }
+                    // v2.3: 3-Strategy What-If Scenario Comparator Cards!
+                    let scenarios = self.orch.compare_oracle_scenarios(&self.oracle_draft_prompt, &f_list, &c_list);
+                    ui.add_space(6.0);
+                    ui.columns(3, |cols| {
+                        for (idx, sc) in scenarios.iter().enumerate() {
+                            if idx >= 3 { break; }
+                            let c_ui = &mut cols[idx];
+                            egui::Frame::NONE
+                                .fill(if idx == 1 { p.accent_surface } else { p.card_elevated })
+                                .corner_radius(CornerRadius::same(9))
+                                .stroke(egui::Stroke::new(1.0_f32, if idx == 1 { p.accent_border } else { p.border }))
+                                .inner_margin(egui::Margin::symmetric(9, 7))
+                                .show(c_ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(sc.label).color(p.fg).strong().size(11.6));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(RichText::new(sc.badge).color(p.accent_fg).size(9.8));
+                                        });
+                                    });
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "ETA ~{}s · {:.1}k τ · 通过 {}%",
+                                            sc.eta_p50_secs,
+                                            sc.expected_tau as f64 / 1000.0,
+                                            sc.pass_pct
+                                        ))
+                                        .monospace()
+                                        .color(p.fg_muted)
+                                        .size(10.4),
+                                    );
+                                    ui.label(RichText::new(sc.note).color(p.fg_subtle).size(10.2));
+                                    ui.add_space(3.0);
+                                    if btn_ghost(ui, p, "按此策略派单").clicked() {
+                                        self.d_prompt = self.oracle_draft_prompt.clone();
+                                        self.d_files = self.oracle_draft_files.clone();
+                                        self.d_compute_profile = sc.compute_profile;
+                                        self.d_flagship = sc.flagship;
+                                        self.show_dispatch_modal = true;
+                                    }
+                                });
+                        }
+                    });
+                }
+
+                // v2.3: Calibration Error Trend Sparkline (when historical samples exist)
+                if !cal.recent_errors.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("校准偏差趋势 (实际-预估):").color(p.fg_subtle).size(10.4));
+                        let sp_w = 132.0_f32;
+                        let sp_h = 20.0_f32;
+                        let (sr, _) = ui.allocate_exact_size(Vec2::new(sp_w, sp_h), Sense::hover());
+                        let pnt = ui.painter();
+                        pnt.rect_filled(sr, CornerRadius::same(4), p.input_bg);
+                        let mid_y = sr.center().y;
+                        pnt.line_segment([egui::pos2(sr.left() + 2.0, mid_y), egui::pos2(sr.right() - 2.0, mid_y)], egui::Stroke::new(1.0_f32, p.divider));
+                        let n = cal.recent_errors.len();
+                        let max_abs = cal.recent_errors.iter().map(|e| e.abs()).max().unwrap_or(10).max(10) as f32;
+                        let mut pts = Vec::with_capacity(n);
+                        for (i, &err) in cal.recent_errors.iter().enumerate() {
+                            let x = if n <= 1 { sr.center().x } else { sr.left() + 6.0 + (sp_w - 12.0) * (i as f32 / (n - 1) as f32) };
+                            let y = mid_y - ((err as f32 / max_abs) * (sp_h * 0.42));
+                            pts.push(egui::pos2(x, y));
+                        }
+                        if pts.len() >= 2 {
+                            pnt.add(egui::Shape::line(pts.clone(), egui::Stroke::new(1.5_f32, p.accent)));
+                        }
+                        for pt in pts {
+                            pnt.circle_filled(pt, 2.0, p.accent);
                         }
                     });
                 }
@@ -296,6 +389,16 @@ impl FocusDeckApp {
                         match self.orch.enqueue_speculative_move(&self.oracle_target_id, self.oracle_move_cond, &prompt) {
                             Ok(mv) => self.set_toast(format!("已预排 Step +{} ({})", mv.step_order, mv.condition.label())),
                             Err(e) => self.set_toast(format!("预排失败: {}", e)),
+                        }
+                    }
+                    if pending_cnt > 0
+                        && btn_ghost(ui, p, "存银行")
+                            .on_hover_text("将当前预排队列一键打包为上下文银行连招资产")
+                            .clicked()
+                    {
+                        match self.orch.save_speculative_queue_to_bank(&self.oracle_target_id, "") {
+                            Ok(e) => self.set_toast(format!("已将预排连招打包存入银行 #{}", e.shortcut)),
+                            Err(e) => self.set_toast(e),
                         }
                     }
                 });

@@ -8,6 +8,7 @@ use crate::widgets::{
     paint_species_creature_tiered, paint_sunlit_meadow, pill_badge, species_colors,
     studio_text_input, studio_toggle_row, truncate_chars, Tone,
 };
+use focusdeck_core::pet_ecosystem::ALL_PET_ACHIEVEMENTS;
 use focusdeck_core::pet_retention::PetAccessory;
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::{CompanionAction, EvolutionStage, FloatingPetMode, PetMotionTier};
@@ -21,6 +22,10 @@ impl FocusDeckApp {
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_companion_adopt = false;
+            return;
+        }
         egui::Window::new("companion_adopt_sheet")
             .title_bar(false)
             .collapsible(false)
@@ -560,8 +565,15 @@ impl FocusDeckApp {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
-                                "第 {} 代 · {} XP · 星尘 {} · 探险 {}% · 专注 {} 轮 · 奇遇 {}/12",
-                                st.generation, st.xp, st.stardust, st.adventure_progress, st.focus_sessions_done, st.unlocked_recipes.len()
+                                "第 {} 代 · 羁绊 Lv.{} · 心情 {}% ({}) · {} XP · 星尘 {} · 勋章 {}/{}",
+                                st.generation,
+                                st.bond_level(),
+                                st.mood,
+                                st.mood_label(),
+                                st.xp,
+                                st.stardust,
+                                st.achievements.len(),
+                                ALL_PET_ACHIEVEMENTS.len()
                             ))
                             .color(p.fg_subtle)
                             .size(11.0),
@@ -681,11 +693,53 @@ impl FocusDeckApp {
                         cols[0].add_space(5.0);
                     }
 
-                    cols[1].label(RichText::new("成长记录").color(p.fg).strong().size(12.0));
+                    cols[1].label(RichText::new("专属口头禅 · 成就勋章 · 暗号小谜题").color(p.fg).strong().size(12.0));
                     cols[1].add_space(4.0);
-                    egui::ScrollArea::vertical().id_salt("pet_diary_scroll").max_height(105.0).show(&mut cols[1], |ui| {
-                        for line in st.diary.iter().take(8) {
-                            ui.label(RichText::new(line).color(p.fg_muted).size(10.6));
+                    cols[1].horizontal(|ui| {
+                        studio_text_input(ui, p, &mut self.pet_catchphrase_input, "设置宠物口头禅（如：先写单测再提交）", false, (ui.available_width() - 62.0).max(110.0));
+                        if btn_secondary(ui, p, "保存").clicked() {
+                            match self.orch.set_companion_catchphrase(&self.pet_catchphrase_input) {
+                                Ok(m) => self.set_toast(m),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                    });
+                    cols[1].add_space(5.0);
+                    cols[1].horizontal_wrapped(|ui| {
+                        for ach in ALL_PET_ACHIEVEMENTS {
+                            let got = st.achievements.iter().any(|a| a == ach.id);
+                            pill_badge(
+                                ui,
+                                p,
+                                if got { ach.title } else { ach.title },
+                                if got { Tone::Success } else { Tone::Neutral },
+                            );
+                        }
+                    });
+                    cols[1].add_space(6.0);
+                    let riddle = self.orch.current_companion_riddle();
+                    cols[1].label(RichText::new(format!("极客暗号 #{}：{}", riddle.id + 1, riddle.question)).color(p.fg).size(10.8));
+                    cols[1].add_space(3.0);
+                    cols[1].horizontal_wrapped(|ui| {
+                        for (c_idx, choice) in riddle.choices.iter().enumerate() {
+                            if btn_ghost(ui, p, choice).clicked() {
+                                let (ok, msg) = self.orch.answer_companion_riddle(riddle.id, c_idx);
+                                self.pet_quiz_feedback = Some((ok, msg.clone()));
+                                self.set_toast(msg);
+                            }
+                        }
+                    });
+                    if let Some((ok, ref fb)) = self.pet_quiz_feedback {
+                        cols[1].label(
+                            RichText::new(truncate_chars(fb, 90))
+                                .color(if ok { p.success_fg } else { p.warning_fg })
+                                .size(10.4),
+                        );
+                    }
+                    cols[1].add_space(4.0);
+                    egui::ScrollArea::vertical().id_salt("pet_diary_scroll").max_height(64.0).show(&mut cols[1], |ui| {
+                        for line in st.diary.iter().take(6) {
+                            ui.label(RichText::new(line).color(p.fg_muted).size(10.4));
                             ui.add_space(2.0);
                         }
                     });

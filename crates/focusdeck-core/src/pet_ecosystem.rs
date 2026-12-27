@@ -630,3 +630,168 @@ pub fn check_anniversary_and_holiday(st: &mut CompanionState) -> Option<String> 
     }
     None
 }
+
+// ============================================================================
+// 7. v2.3: 8 Engineering Achievement Badges + 0-Token Geek Riddle Mini-Game
+// ============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub struct PetAchievement {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub condition_text: &'static str,
+    pub reward_stardust: u32,
+}
+
+pub const ALL_PET_ACHIEVEMENTS: &[PetAchievement] = &[
+    PetAchievement { id: "ach_hatch", title: "初遇破壳", condition_text: "完成首次数码蛋孵化", reward_stardust: 40 },
+    PetAchievement { id: "ach_bond5", title: "羁绊挚友", condition_text: "与伙伴互动达到 20 次", reward_stardust: 40 },
+    PetAchievement { id: "ach_dex5", title: "图鉴收藏家", condition_text: "点亮至少 5 种宠物图鉴", reward_stardust: 50 },
+    PetAchievement { id: "ach_bank", title: "银行大亨", condition_text: "上下文银行累计支取 ≥ 5 次", reward_stardust: 40 },
+    PetAchievement { id: "ach_oracle", title: "预言先手王", condition_text: "触发预言机自动连招 ≥ 1 次", reward_stardust: 40 },
+    PetAchievement { id: "ach_focus", title: "心流陪读官", condition_text: "完成至少 1 轮宠物专注钟", reward_stardust: 40 },
+    PetAchievement { id: "ach_quiz", title: "极客暗号达人", condition_text: "答对至少 3 道伙伴暗号小谜题", reward_stardust: 45 },
+    PetAchievement { id: "ach_ascend", title: "飞升先驱", condition_text: "完成至少 1 次世代飞升传承", reward_stardust: 80 },
+];
+
+/// Evaluates all 8 milestone achievements and unlocks newly qualified ones (+stardust & diary entry!).
+pub fn evaluate_pet_achievements(st: &mut CompanionState) -> Vec<&'static str> {
+    let mut newly = Vec::new();
+    for ach in ALL_PET_ACHIEVEMENTS {
+        if st.achievements.iter().any(|a| a == ach.id) {
+            continue;
+        }
+        let qualified = match ach.id {
+            "ach_hatch" => st.hatched,
+            "ach_bond5" => st.interactions >= 20,
+            "ach_dex5" => st.unlocked_species.len() >= 5,
+            "ach_bank" => st.bank_uses_count >= 5,
+            "ach_oracle" => st.oracle_combos_count >= 1,
+            "ach_focus" => st.focus_sessions_done >= 1,
+            "ach_quiz" => st.quiz_solved >= 3,
+            "ach_ascend" => st.generation >= 2,
+            _ => false,
+        };
+        if qualified {
+            st.achievements.push(ach.id.to_string());
+            st.stardust = st.stardust.saturating_add(ach.reward_stardust);
+            st.boost_mood(6);
+            st.push_diary(format!("解锁成就勋章「{}」(+{} 星尘)！", ach.title, ach.reward_stardust));
+            newly.push(ach.title);
+        }
+    }
+    newly
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PetRiddle {
+    pub id: usize,
+    pub question: &'static str,
+    pub choices: [&'static str; 3],
+    pub correct_idx: usize,
+    pub explanation: &'static str,
+}
+
+pub const PET_RIDDLES: &[PetRiddle] = &[
+    PetRiddle {
+        id: 0,
+        question: "在 Rust 中，哪个关键字用于把值的所有权转移到闭包中？",
+        choices: ["move", "copy", "own"],
+        correct_idx: 0,
+        explanation: "`move` 会强制闭包获取捕获变量的所有权，常用于 `thread::spawn` 与异步任务。",
+    },
+    PetRiddle {
+        id: 1,
+        question: "SQLite 并发读写时，开启哪种日志模式可避免读写互相阻塞？",
+        choices: ["DELETE", "WAL", "MEMORY"],
+        correct_idx: 1,
+        explanation: "WAL (Write-Ahead Logging) 允许读操作与单个写操作并发执行。",
+    },
+    PetRiddle {
+        id: 2,
+        question: "Git 中哪条命令可以在不切换主工作目录的情况下并行检出多个分支？",
+        choices: ["git stash", "git worktree", "git cherry-pick"],
+        correct_idx: 1,
+        explanation: "`git worktree` 为每个分支创建独立物理工作目录，共享同一份对象库。",
+    },
+    PetRiddle {
+        id: 3,
+        question: "HTTP 429 状态码通常代表什么含义？",
+        choices: ["请求体过大", "请求频率超限 (Too Many Requests)", "网关超时"],
+        correct_idx: 1,
+        explanation: "遇到 HTTP 429 应采用指数退避重试，避免雪崩式重试。",
+    },
+    PetRiddle {
+        id: 4,
+        question: "防止新结构体字段反序列化旧 JSON 失败，Serde 应添加哪个属性？",
+        choices: ["#[serde(default)]", "#[serde(skip)]", "#[serde(flatten)]"],
+        correct_idx: 0,
+        explanation: "`#[serde(default)]` 在旧数据缺失字段时自动填充默认值，确保零迁移升级。",
+    },
+    PetRiddle {
+        id: 5,
+        question: "对含中文的 Rust `&str` 直接执行 `&s[..5]` 可能引发什么问题？",
+        choices: ["自动截断 5 个汉字", "运行时 UTF-8 字符边界 panic", "编译期自动转为 char"],
+        correct_idx: 1,
+        explanation: "中文 UTF-8 占 3 字节，应始终用 `.chars().take(n)` 按字符安全切片。",
+    },
+    PetRiddle {
+        id: 6,
+        question: "XyzCode 的 0.6E 锯齿软压核心目的是什么？",
+        choices: ["清空历史日志", "在 60% 有效窗口提前压缩以保住 KV Cache 命中", "关闭多轮对话"],
+        correct_idx: 1,
+        explanation: "在上下文腐化前软压并保留 FTS5 原文，兼顾低延迟、高缓存命中与跨月记忆。",
+    },
+    PetRiddle {
+        id: 7,
+        question: "以下哪项操作在 XyzCode 护栏中会被硬锁拦截？",
+        choices: ["新增回归单元测试", "修改 Git HEAD 中既有老测试凑绿灯", "运行 cargo test"],
+        correct_idx: 1,
+        explanation: "既有测试防作弊红线锁 (#10) 严禁 AI 篡改老测试来伪造通过。",
+    },
+];
+
+pub fn daily_pet_riddle(seed: usize) -> PetRiddle {
+    PET_RIDDLES[seed % PET_RIDDLES.len()]
+}
+
+pub fn answer_pet_riddle(st: &mut CompanionState, riddle_id: usize, choice_idx: usize) -> (bool, String) {
+    let r = PET_RIDDLES[riddle_id % PET_RIDDLES.len()];
+    let bonus_mult: f64 = if st.flow_resonance_active() { 1.2 } else { 1.0 };
+    if choice_idx == r.correct_idx {
+        let xp = (25.0 * bonus_mult).round() as u64;
+        let dust = (20.0 * bonus_mult).round() as u32;
+        st.xp = st.xp.saturating_add(xp);
+        st.stardust = st.stardust.saturating_add(dust);
+        st.quiz_solved = st.quiz_solved.saturating_add(1);
+        st.interactions = st.interactions.saturating_add(1);
+        st.boost_mood(10);
+        let new_achs = evaluate_pet_achievements(st);
+        let ach_note = if new_achs.is_empty() {
+            String::new()
+        } else {
+            format!(" · 解锁勋章：{}", new_achs.join(" / "))
+        };
+        let msg = format!(
+            "答对啦！+{} XP · +{} 星尘 · 心情 +10{} | {}",
+            xp, dust, ach_note, r.explanation
+        );
+        st.push_diary(format!("暗号解谜成功（累计 {} 题）", st.quiz_solved));
+        st.updated_at = Utc::now().to_rfc3339();
+        (true, msg)
+    } else {
+        st.xp = st.xp.saturating_add(5);
+        st.interactions = st.interactions.saturating_add(1);
+        st.boost_mood(3);
+        st.updated_at = Utc::now().to_rfc3339();
+        (
+            false,
+            format!(
+                "差一点点，{} 给你加油 (+5 XP)！正解是「{}」：{}",
+                st.display_name(),
+                r.choices[r.correct_idx],
+                r.explanation
+            ),
+        )
+    }
+}

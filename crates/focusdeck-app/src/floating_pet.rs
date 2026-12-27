@@ -341,14 +341,24 @@ impl FocusDeckApp {
                     ui.add_space(6.0);
                     hairline_divider(ui, p);
                     ui.add_space(5.0);
-                    ui.horizontal(|ui| {
-                        pill_badge(ui, p, &format!("Worker {}", active_workers), Tone::Neutral);
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(ui, p, &format!("Lv.{} · 心情{}%", st.bond_level(), st.mood), if st.flow_resonance_active() { Tone::Success } else { Tone::Brand });
                         pill_badge(
                             ui,
                             p,
                             &format!("待拍板 {}", unread_l2_count),
                             if unread_l2_count > 0 { Tone::Orange } else { Tone::Success },
                         );
+                        if btn_ghost(ui, p, "专注25m").on_hover_text("一键开启 25 分钟免打扰宠物陪读钟").clicked() {
+                            self.orch.start_companion_focus_timer(25);
+                            self.set_toast("已开启 25 分钟宠物陪读专注钟");
+                        }
+                        if btn_ghost(ui, p, "招访客").on_hover_text("检查食盆招待串门访客").clicked() {
+                            match self.orch.check_companion_visitor() {
+                                Ok(m) => self.set_toast(m),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
                     });
                     if let Some(top_l2) = unread_l2.first() {
                         ui.add_space(4.0);

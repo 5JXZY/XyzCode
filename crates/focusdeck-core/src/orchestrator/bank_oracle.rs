@@ -3,12 +3,14 @@
 use super::FocusOrchestrator;
 use crate::companion::{CompanionAction, GeneAxis};
 use crate::context_bank::{
-    distill_context_l0, normalize_shortcut, rank_bank_entries, BankCategory, BankEntry,
-    DistillReport, HabitCandidate,
+    builtin_domain_packs, compose_context_bundle, distill_context_l0, find_duplicate_bank_pairs,
+    normalize_shortcut, rank_bank_entries, BankCategory, BankEntry, DistillReport,
+    DuplicateBankPair, HabitCandidate,
 };
 use crate::oracle::{
-    evaluate_next_speculative_move, predict_task, MoveCondition, MoveStatus, NextMoveDecision,
-    OracleCalibration, SpeculativeMove, TaskPrediction,
+    compare_draft_scenarios, evaluate_next_speculative_move, predict_task, MoveCondition,
+    MoveStatus, NextMoveDecision, OracleCalibration, OracleScenario, SpeculativeMove,
+    TaskPrediction,
 };
 use crate::pet_ecosystem::{mark_daily_delight, DailyTaskKind, PetSkill};
 use crate::pet_retention::evaluate_secret_recipes;
@@ -57,6 +59,14 @@ impl FocusOrchestrator {
         } else {
             None
         };
+        let mut revisions = prev.as_ref().map(|p| p.revisions.clone()).unwrap_or_default();
+        if let Some(ref p_old) = prev {
+            if p_old.content.trim() != content.trim() {
+                let mut snap = p_old.clone();
+                snap.push_revision("编辑前自动快照");
+                revisions = snap.revisions;
+            }
+        }
         let entry = BankEntry {
             id: prev
                 .as_ref()
@@ -76,6 +86,7 @@ impl FocusOrchestrator {
             pinned,
             use_count: prev.as_ref().map(|p| p.use_count).unwrap_or(0),
             last_used_at: prev.as_ref().and_then(|p| p.last_used_at.clone()),
+            revisions,
             created_at: prev.as_ref().map(|p| p.created_at.clone()).unwrap_or_else(|| now.clone()),
             updated_at: now,
         };
@@ -380,4 +391,152 @@ impl FocusOrchestrator {
         }
     }
 
+    // ---- v2.3 Context Bank 2.0 & Task Oracle 2.0 Methods ----
+
+    /// Restores a BankEntry back to a saved historical revision snapshot (1-click rollback!).
+    pub fn restore_bank_entry_revision(&self, id: &str, rev_idx: usize) -> Result<BankEntry, String> {
+        let mut entry = self
+            .store
+            .list_bank_entries()
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| "未找到该上下文银行条目".to_string())?;
+        let target_content = entry
+            .revisions
+            .get(rev_idx)
+            .map(|r| r.content.clone())
+            .ok_or_else(|| "历史快照索引超出范围".to_string())?;
+        entry.push_revision("回滚前自动备份");
+        entry.content = target_content;
+        entry.updated_at = Utc::now().to_rfc3339();
+        self.store.upsert_bank_entry(&entry).map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    /// 1-click installs a curated built-in domain Context Bank pack (skipping existing shortcuts).
+    pub fn install_bank_domain_pack(&self, pack_id: &str) -> Result<usize, String> {
+        let pack = builtin_domain_packs()
+            .iter()
+            .find(|p| p.id == pack_id)
+            .ok_or_else(|| format!("未找到行业资产包: {}", pack_id))?;
+        let existing: std::collections::HashSet<String> = self
+            .store
+            .list_bank_entries()
+            .into_iter()
+            .map(|e| e.shortcut.to_lowercase())
+            .collect();
+        let mut added = 0usize;
+        for (sc, title, cat, content) in pack.entries {
+            if existing.contains(&sc.to_lowercase()) {
+                continue;
+            }
+            self.save_bank_entry(
+                None,
+                sc,
+                title,
+                *cat,
+                content,
+                false,
+                vec![pack.id.to_string()],
+                false,
+                content.chars().count(),
+            )
+            .map_err(|e| e.to_string())?;
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    /// 0-Token Jaccard similarity detector for redundant Context Bank entries.
+    pub fn find_bank_duplicates(&self) -> Vec<DuplicateBankPair> {
+        find_duplicate_bank_pairs(&self.store.list_bank_entries())
+    }
+
+    /// Merges two duplicate bank entries: preserves primary, merges use_count, archives secondary content as revision, deletes duplicate.
+    pub fn merge_duplicate_bank_entries(&self, keep_id: &str, drop_id: &str) -> Result<String, String> {
+        let all = self.store.list_bank_entries();
+        let mut keep = all
+            .iter()
+            .find(|e| e.id == keep_id)
+            .cloned()
+            .ok_or_else(|| "未找到保留条目".to_string())?;
+        let drop_e = all
+            .iter()
+            .find(|e| e.id == drop_id)
+            .cloned()
+            .ok_or_else(|| "未找到待合并重复条目".to_string())?;
+        keep.use_count = keep.use_count.saturating_add(drop_e.use_count);
+        keep.revisions.insert(
+            0,
+            crate::context_bank::BankRevision {
+                saved_at: Utc::now().format("%m-%d %H:%M").to_string(),
+                content: drop_e.content.clone(),
+                note: format!("合并自 #{}", drop_e.shortcut),
+            },
+        );
+        keep.revisions.truncate(5);
+        keep.updated_at = Utc::now().to_rfc3339();
+        self.store.upsert_bank_entry(&keep).map_err(|e| e.to_string())?;
+        self.store.delete_bank_entry(drop_id).map_err(|e| e.to_string())?;
+        Ok(format!(
+            "已合并重复资产 #{} -> #{}（累计复用 {} 次，旧版内容已存历史快照）",
+            drop_e.shortcut, keep.shortcut, keep.use_count
+        ))
+    }
+
+    /// Composes multiple selected bank entries into a structured bundle and records usage.
+    pub fn compose_bank_bundle(&self, ids: &[String]) -> (String, usize) {
+        let all = self.store.list_bank_entries();
+        let (txt, tok) = compose_context_bundle(&all, ids);
+        for id in ids {
+            let _ = self.withdraw_bank_entry(id);
+        }
+        (txt, tok)
+    }
+
+    /// Task Oracle 2.0: 0-Token 3-Strategy What-If Scenario Comparator for a draft prompt.
+    pub fn compare_oracle_scenarios(
+        &self,
+        prompt: &str,
+        expected_files: &[String],
+        check_commands: &[String],
+    ) -> Vec<OracleScenario> {
+        let cal = self.oracle_calibration();
+        let dead_ends = self.store.list_dead_ends();
+        compare_draft_scenarios(prompt, expected_files, check_commands, &dead_ends, &cal)
+    }
+
+    /// Packs current pending speculative queue into a reusable Context Bank combo asset.
+    pub fn save_speculative_queue_to_bank(&self, target_id: &str, title: &str) -> Result<BankEntry, String> {
+        let moves: Vec<_> = self
+            .list_speculative_moves(Some(target_id))
+            .into_iter()
+            .filter(|m| matches!(m.status, MoveStatus::Pending | MoveStatus::Frozen))
+            .collect();
+        if moves.is_empty() {
+            return Err("当前队列暂无待触发预排招式可打包".into());
+        }
+        let body = moves
+            .iter()
+            .map(|m| format!("[Step +{} · {}] {}", m.step_order, m.condition.short_tag(), m.prompt))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let clean_title = if title.trim().is_empty() {
+            format!("预言连招包 ({}步)", moves.len())
+        } else {
+            title.trim().to_string()
+        };
+        self.save_bank_entry(
+            None,
+            "oracle-combo",
+            &clean_title,
+            BankCategory::SessionPattern,
+            &body,
+            false,
+            vec!["oracle".into(), "连招".into()],
+            false,
+            body.chars().count(),
+        )
+        .map_err(|e| e.to_string())
+    }
 }

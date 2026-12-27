@@ -2014,7 +2014,7 @@ fn test_bank_templates_draft_oracle_notify_quiet_hours_and_floating_pet_mode() {
     );
     assert!(draft_pred.eta_p90_secs >= draft_pred.eta_p50_secs);
     assert!(!draft_pred.risk_reasons.is_empty());
-    assert_eq!(speculative_combo_presets().len(), 3);
+    assert!(speculative_combo_presets().len() >= 4);
     orch.reset_oracle_calibration().unwrap();
 
     // 3. Notification Hub: Overnight Quiet Hours (23:00 -> 08:00) + HighStakes Bypass + Inbox
@@ -2917,6 +2917,101 @@ fn test_v22_inverted_url_normalization_http400_downgrade_200_error_and_binary_fs
     assert!(bin_err.contains("二进制"));
 
     let _ = srv.join();
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_v23_context_bank_2_oracle_2_and_pet_2_comprehensive() {
+    use crate::context_bank::{builtin_domain_packs, BankCategory};
+    use crate::oracle::{speculative_combo_presets, MoveCondition};
+    use crate::pet_dex::PetFamily;
+
+    let state = make_temp_dir("xyz_v23_state");
+    let ws = make_temp_dir("xyz_v23_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Context Bank 2.0: Domain Packs, Revision Rollback, Jaccard Deduplication & Multi-Entry Bundle
+    assert!(builtin_domain_packs().len() >= 4);
+    let added = orch.install_bank_domain_pack("rust_backend").unwrap();
+    assert!(added >= 3);
+    assert_eq!(orch.install_bank_domain_pack("rust_backend").unwrap(), 0);
+
+    let e1 = orch
+        .save_bank_entry(None, "custom-dbg", "排查规范 v1", BankCategory::DebugContext, "第一步先看日志，第二步跑最小复现单测再修复。", false, vec![], false, 0)
+        .unwrap();
+    let e1_v2 = orch
+        .save_bank_entry(Some(&e1.id), "custom-dbg", "排查规范 v2", BankCategory::DebugContext, "改坏的新版本内容", false, vec![], false, 0)
+        .unwrap();
+    assert_eq!(e1_v2.revisions.len(), 1);
+    let restored = orch.restore_bank_entry_revision(&e1.id, 0).unwrap();
+    assert!(restored.content.contains("第一步先看日志"));
+
+    let dup = orch
+        .save_bank_entry(None, "custom-dbg-copy", "重复排查规范", BankCategory::DebugContext, "第一步先看日志，第二步跑最小复现单测再修复！", false, vec![], false, 0)
+        .unwrap();
+    let dups = orch.find_bank_duplicates();
+    assert!(dups.iter().any(|d| (d.keep_id == e1.id && d.drop_id == dup.id) || (d.keep_id == dup.id && d.drop_id == e1.id)));
+    let merge_msg = orch.merge_duplicate_bank_entries(&e1.id, &dup.id).unwrap();
+    assert!(merge_msg.contains("已合并"));
+    assert!(orch.list_bank_entries().iter().all(|x| x.id != dup.id));
+
+    let all = orch.list_bank_entries();
+    let pick_ids: Vec<String> = all.iter().take(2).map(|x| x.id.clone()).collect();
+    let (bundle_txt, est_tok) = orch.compose_bank_bundle(&pick_ids);
+    assert!(est_tok > 10 && bundle_txt.contains("[上下文资产 #"));
+
+    // 2. Task Oracle 2.0: Confidence, 4-Stage ETA Breakdown, Recommended Mode/Steps, 3-Scenario What-If & Queue->Bank Pack
+    assert!(speculative_combo_presets().len() >= 4);
+    let pred = orch.predict_draft_oracle(
+        "全面重构并发调度器并排查 panic 报错",
+        &["a.rs".into(), "b.rs".into(), "c.rs".into(), "d.rs".into(), "e.rs".into()],
+        &["cargo test".into()],
+        ComputeProfile::IsolatedWorktree,
+    );
+    assert!(pred.confidence_pct >= 52 && pred.confidence_pct <= 94);
+    assert_eq!(pred.stage_eta.len(), 4);
+    assert_eq!(pred.recommended_mode, "debug");
+    assert_eq!(pred.recommended_steps, 40);
+
+    let scenarios = orch.compare_oracle_scenarios("全面重构并发调度器", &["a.rs".into(), "b.rs".into()], &[]);
+    assert_eq!(scenarios.len(), 3);
+    assert!(scenarios[0].eta_p50_secs <= scenarios[1].eta_p50_secs);
+    assert!(scenarios[2].pass_pct >= scenarios[1].pass_pct);
+
+    orch.record_oracle_observation(60, 52, 2, 80, true);
+    let cal = orch.oracle_calibration();
+    assert_eq!(cal.recent_errors.len(), 1);
+    assert_eq!(cal.recent_errors[0], -8);
+
+    let _ = orch.enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, "运行全量单测并校验零警告").unwrap();
+    let packed = orch.save_speculative_queue_to_bank("coordinator", "单测收口连招").unwrap();
+    assert!(packed.content.contains("Step +1"));
+
+    // 3. Pet Companion 2.0: Mood + Bond Level + Custom Catchphrase + 8 Achievements + Geek Riddle Quiz
+    let _ = orch.adopt_egg_family(PetFamily::Frost, "霜青小灵".into()).unwrap();
+    let _ = orch.hatch_companion_egg(true).unwrap();
+    let cp_msg = orch.set_companion_catchphrase("先写单测再提交！").unwrap();
+    assert!(cp_msg.contains("先写单测再提交"));
+    assert_eq!(orch.companion_state().catchphrase, "先写单测再提交！");
+
+    let _ = orch.pet_companion();
+    let _ = orch.pet_companion();
+    let st_after_pet = orch.companion_state();
+    assert!(st_after_pet.mood >= 90);
+    assert!(st_after_pet.flow_resonance_active());
+    assert!(st_after_pet.bond_level() >= 1);
+
+    for _ in 0..3 {
+        let r = orch.current_companion_riddle();
+        let (ok, msg) = orch.answer_companion_riddle(r.id, r.correct_idx);
+        assert!(ok, "expected correct answer: {}", msg);
+    }
+    let st_final = orch.companion_state();
+    assert_eq!(st_final.quiz_solved, 3);
+    assert!(st_final.achievements.contains(&"ach_hatch".to_string()));
+    assert!(st_final.achievements.contains(&"ach_quiz".to_string()));
+
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }

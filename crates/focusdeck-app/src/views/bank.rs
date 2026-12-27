@@ -10,7 +10,8 @@ use crate::widgets::{
 };
 use eframe::egui::{self, Align, RichText};
 use focusdeck_core::context_bank::{
-    distill_context_l0, extract_template_vars, render_template_vars, BankCategory,
+    builtin_domain_packs, compose_context_bundle, distill_context_l0, extract_template_vars,
+    render_template_vars, BankCategory,
 };
 
 impl FocusDeckApp {
@@ -262,10 +263,60 @@ impl FocusDeckApp {
 
             ui.add_space(10.0);
 
-            // 3. Search + Category Filter + Reusable Asset Cards
+            // 2.5 v2.3: Built-in 4 Domain Asset Packs + 0-Token Duplicate Detection Banner
             surface_card(ui, p, |ui| {
-                ui.horizontal(|ui| {
-                    studio_text_input(ui, p, &mut self.bank_search, "检索 #触发码 / 标题 / 调试内容...", false, 240.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("精选行业资产包 · 一键入库").color(p.fg).strong().size(12.6));
+                    ui.label(RichText::new("自动跳过已有触发词，零门槛开箱复用").color(p.fg_subtle).size(11.0));
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for pack in builtin_domain_packs() {
+                        if btn_secondary(ui, p, &format!("+ {} ({}条)", pack.name, pack.entries.len()))
+                            .on_hover_text(pack.tagline)
+                            .clicked()
+                        {
+                            match self.orch.install_bank_domain_pack(pack.id) {
+                                Ok(0) => self.set_toast(format!("「{}」中的资产已全部在库中", pack.name)),
+                                Ok(n) => self.set_toast(format!("已一键导入「{}」{} 条高频资产", pack.name, n)),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                    }
+                });
+
+                let dup_pairs = self.orch.find_bank_duplicates();
+                if !dup_pairs.is_empty() {
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(6.0);
+                    let first = &dup_pairs[0];
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(ui, p, &format!("0-Token 去重体检 · {} 组相似", dup_pairs.len()), Tone::Warning);
+                        ui.label(
+                            RichText::new(format!(
+                                "#{} 与 #{} 相似度 {}%",
+                                first.keep_shortcut, first.drop_shortcut, first.similarity_pct
+                            ))
+                            .color(p.fg_muted)
+                            .size(11.4),
+                        );
+                        if btn_accent(ui, p, "一键合并保留高复用").clicked() {
+                            match self.orch.merge_duplicate_bank_entries(&first.keep_id, &first.drop_id) {
+                                Ok(m) => self.set_toast(m),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                    });
+                }
+            });
+
+            ui.add_space(10.0);
+
+            // 3. Search + Category Filter + Multi-Select Bundle Bar + Reusable Asset Cards
+            surface_card(ui, p, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    studio_text_input(ui, p, &mut self.bank_search, "检索 #触发码 / 标题 / 调试内容...", false, 230.0);
                     ui.add_space(6.0);
                     if (if self.bank_filter_cat.is_none() { btn_primary(ui, p, "全部") } else { btn_ghost(ui, p, "全部") }).clicked() {
                         self.bank_filter_cat = None;
@@ -277,6 +328,59 @@ impl FocusDeckApp {
                         }
                     }
                 });
+
+                let all_entries = self.orch.list_bank_entries();
+                self.bank_selected_bundle.retain(|id| all_entries.iter().any(|e| &e.id == id));
+                if !self.bank_selected_bundle.is_empty() {
+                    let (_, est_tok) = compose_context_bundle(&all_entries, &self.bank_selected_bundle);
+                    ui.add_space(6.0);
+                    accent_card(ui, p, Tone::Brand, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            pill_badge(
+                                ui,
+                                p,
+                                &format!("组合套餐 · 已选 {} 项 (~{} tok)", self.bank_selected_bundle.len(), est_tok),
+                                Tone::Brand,
+                            );
+                            if btn_accent(ui, p, "组合注入对话").clicked() {
+                                let ids = std::mem::take(&mut self.bank_selected_bundle);
+                                let (bundle_txt, _) = self.orch.compose_bank_bundle(&ids);
+                                let rendered = render_template_vars(&bundle_txt, &self.bank_var_values);
+                                if !self.chat_input.trim().is_empty() {
+                                    self.chat_input.push_str("\n\n");
+                                }
+                                self.chat_input.push_str(&rendered);
+                                self.tab = MainTab::Chat;
+                                self.set_toast(format!("已组合注入 {} 条上下文资产到主对话", ids.len()));
+                            }
+                            if btn_secondary(ui, p, "另存为套餐").clicked() {
+                                let ids = self.bank_selected_bundle.clone();
+                                let (bundle_txt, _) = compose_context_bundle(&all_entries, &ids);
+                                let title = format!("组合套餐 ({}项)", ids.len());
+                                match self.orch.save_bank_entry(
+                                    None,
+                                    "combo",
+                                    &title,
+                                    BankCategory::SessionPattern,
+                                    &bundle_txt,
+                                    false,
+                                    vec!["combo".into()],
+                                    false,
+                                    bundle_txt.chars().count(),
+                                ) {
+                                    Ok(e) => {
+                                        self.bank_selected_bundle.clear();
+                                        self.set_toast(format!("已另存组合套餐 #{}", e.shortcut));
+                                    }
+                                    Err(e) => self.set_toast(format!("保存套餐失败: {}", e)),
+                                }
+                            }
+                            if btn_ghost(ui, p, "清空勾选").clicked() {
+                                self.bank_selected_bundle.clear();
+                            }
+                        });
+                    });
+                }
                 ui.add_space(8.0);
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
@@ -296,7 +400,15 @@ impl FocusDeckApp {
                             hairline_divider(ui, p);
                             ui.add_space(6.0);
                         }
+                        let mut in_bundle = self.bank_selected_bundle.iter().any(|x| x == &entry.id);
                         ui.horizontal(|ui| {
+                            if ui.checkbox(&mut in_bundle, "").on_hover_text("勾选加入多条目组合套餐").changed() {
+                                if in_bundle {
+                                    self.bank_selected_bundle.push(entry.id.clone());
+                                } else {
+                                    self.bank_selected_bundle.retain(|x| x != &entry.id);
+                                }
+                            }
                             ui.label(RichText::new(format!("#{}", entry.shortcut)).monospace().color(p.accent_fg).strong().size(11.8));
                             ui.label(RichText::new(&entry.title).color(p.fg).strong().size(12.8));
                             let scope = if entry.scope_workspace.is_some() { "本仓" } else { "全局" };
@@ -315,6 +427,15 @@ impl FocusDeckApp {
                                     .clicked()
                                 {
                                     let _ = self.orch.toggle_bank_pin(&entry.id);
+                                }
+                                if !entry.revisions.is_empty() {
+                                    let rev_open = self.bank_rev_open_id.as_deref() == Some(entry.id.as_str());
+                                    if btn_ghost(ui, p, &format!("历史({})", entry.revisions.len()))
+                                        .on_hover_text("查看与一键回滚历史版本快照")
+                                        .clicked()
+                                    {
+                                        self.bank_rev_open_id = if rev_open { None } else { Some(entry.id.clone()) };
+                                    }
                                 }
                                 if btn_ghost(ui, p, "编辑").clicked() {
                                     self.bank_editing_id = Some(entry.id.clone());
@@ -380,6 +501,31 @@ impl FocusDeckApp {
                                 .color(p.fg_muted)
                                 .size(11.4),
                         );
+                        // v2.3: Expandable Historical Revision Snapshots with 1-Click Rollback
+                        if self.bank_rev_open_id.as_deref() == Some(entry.id.as_str()) && !entry.revisions.is_empty() {
+                            ui.add_space(4.0);
+                            accent_card(ui, p, Tone::Neutral, |ui| {
+                                ui.label(RichText::new("历史版本快照（最近 5 版 · 一键回滚）").color(p.fg).strong().size(11.0));
+                                for (r_idx, rev) in entry.revisions.iter().enumerate() {
+                                    ui.add_space(3.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&rev.saved_at).monospace().color(p.fg_subtle).size(10.2));
+                                        ui.label(RichText::new(format!("· {} · {}", rev.note, truncate_chars(&rev.content, 48))).color(p.fg_muted).size(10.6));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "回滚到此版").clicked() {
+                                                match self.orch.restore_bank_entry_revision(&entry.id, r_idx) {
+                                                    Ok(e) => {
+                                                        self.bank_rev_open_id = None;
+                                                        self.set_toast(format!("已将 #{} 回滚至 {} 快照", e.shortcut, rev.saved_at));
+                                                    }
+                                                    Err(e) => self.set_toast(e),
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        }
                         ui.add_space(6.0);
                     }
                 }

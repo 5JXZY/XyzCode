@@ -433,8 +433,24 @@ pub struct CompanionState {
     pub motion_tier: PetMotionTier,
     #[serde(default)]
     pub floating_mode: FloatingPetMode,
+    /// v2.3: Zero-guilt positive mood (40..=100; >= 90 triggers "+20% 心流共鸣" XP/stardust bonus!).
+    #[serde(default = "default_mood")]
+    pub mood: u8,
+    /// v2.3: User-customized pet catchphrase / focus motto shown in tooltips & desktop bubbles.
+    #[serde(default)]
+    pub catchphrase: String,
+    /// v2.3: Unlocked engineering milestone achievement badge IDs.
+    #[serde(default)]
+    pub achievements: Vec<String>,
+    /// v2.3: Total daily geek riddles solved with companion.
+    #[serde(default)]
+    pub quiz_solved: u32,
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn default_mood() -> u8 {
+    85
 }
 
 fn default_family() -> PetFamily {
@@ -506,6 +522,10 @@ impl Default for CompanionState {
             ball_best_bounces: 0,
             motion_tier: PetMotionTier::Normal,
             floating_mode: FloatingPetMode::DesktopCorner,
+            mood: 85,
+            catchphrase: String::new(),
+            achievements: vec![],
+            quiz_solved: 0,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -515,6 +535,32 @@ impl Default for CompanionState {
 impl CompanionState {
     pub fn stage(&self) -> EvolutionStage {
         EvolutionStage::from_xp(self.xp)
+    }
+
+    /// v2.3: Companion bond level (Lv.1..=99) derived from interactions, focus sessions, and tasks.
+    pub fn bond_level(&self) -> u32 {
+        let pts = self.interactions
+            + (self.focus_sessions_done as u64) * 8
+            + self.tasks_accepted * 4
+            + (self.quiz_solved as u64) * 5;
+        ((pts / 12) + 1).clamp(1, 99) as u32
+    }
+
+    pub fn mood_label(&self) -> &'static str {
+        match self.mood {
+            90..=100 => "神采奕奕 (+20% 心流加成)",
+            70..=89 => "心情愉悦",
+            55..=69 => "安静陪伴",
+            _ => "略微犯困 (轻抚回满)",
+        }
+    }
+
+    pub fn flow_resonance_active(&self) -> bool {
+        self.mood >= 90
+    }
+
+    pub fn boost_mood(&mut self, delta: u8) {
+        self.mood = self.mood.saturating_add(delta).clamp(40, 100);
     }
 
     pub fn current_species(&self) -> PetSpecies {

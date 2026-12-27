@@ -115,6 +115,12 @@ pub struct OracleCalibration {
     pub ewma_pass_rate: f64,
     pub mae_secs: f64,
     pub outcome_hits: u32,
+    /// v2.3: Last 12 signed prediction errors (`actual_secs - predicted_p50_secs`) for Sparkline trend!
+    #[serde(default)]
+    pub recent_errors: Vec<i64>,
+    /// v2.3: Cumulative estimated tau saved via pre-queued speculative hits.
+    #[serde(default)]
+    pub total_tau_saved_by_prequeue: u64,
 }
 
 impl Default for OracleCalibration {
@@ -126,6 +132,8 @@ impl Default for OracleCalibration {
             ewma_pass_rate: 0.82,
             mae_secs: 8.0,
             outcome_hits: 0,
+            recent_errors: vec![],
+            total_tau_saved_by_prequeue: 0,
         }
     }
 }
@@ -164,6 +172,12 @@ impl OracleCalibration {
         if pred_pass == actual_passed {
             self.outcome_hits += 1;
         }
+        let signed_err = (actual_secs as i64) - (predicted_p50_secs as i64);
+        self.recent_errors.push(signed_err.clamp(-120, 120));
+        if self.recent_errors.len() > 12 {
+            let excess = self.recent_errors.len() - 12;
+            self.recent_errors.drain(0..excess);
+        }
         self.samples += 1;
     }
 
@@ -192,6 +206,60 @@ pub struct TaskPrediction {
     pub risk_reasons: Vec<String>,
     pub expected_outcome: String,
     pub overtime_alert: bool,
+    /// v2.3: Real prediction confidence (58% cold-start -> 94% calibrated).
+    #[serde(default)]
+    pub confidence_pct: u32,
+    /// v2.3: 4-stage ETA breakdown (`读取分析` / `代码修改` / `校验测试` / `交付整理`).
+    #[serde(default)]
+    pub stage_eta: Vec<(String, u64)>,
+    /// v2.3: Recommended Role Mode (`code` / `debug` / `architect` / `tdd` / `review`).
+    #[serde(default)]
+    pub recommended_mode: String,
+    /// v2.3: Recommended max autonomous tool steps (`15` / `25` / `40` / `60`).
+    #[serde(default)]
+    pub recommended_steps: usize,
+}
+
+fn infer_stage_breakdown(eta_p50: u64) -> Vec<(String, u64)> {
+    let s1 = (eta_p50 * 24 / 100).max(2);
+    let s2 = (eta_p50 * 44 / 100).max(3);
+    let s3 = (eta_p50 * 22 / 100).max(2);
+    let s4 = eta_p50.saturating_sub(s1 + s2 + s3).max(1);
+    vec![
+        ("读取分析".into(), s1),
+        ("代码修改".into(), s2),
+        ("校验测试".into(), s3),
+        ("交付整理".into(), s4),
+    ]
+}
+
+fn infer_mode_and_steps(prompt: &str, file_n: usize) -> (String, usize) {
+    let low = prompt.to_lowercase();
+    let mode = if low.contains("bug") || low.contains("报错") || low.contains("排查") || low.contains("崩溃") || low.contains("panic") {
+        "debug"
+    } else if low.contains("tdd") || low.contains("单测") || low.contains("测试") {
+        "tdd"
+    } else if low.contains("审查") || low.contains("审计") || low.contains("review") {
+        "review"
+    } else if low.contains("架构") || low.contains("方案") || low.contains("设计") {
+        "architect"
+    } else {
+        "code"
+    };
+    let steps = if file_n >= 5 || low.contains("重构") || low.contains("全面") {
+        40
+    } else if file_n >= 3 {
+        25
+    } else {
+        15
+    };
+    (mode.into(), steps)
+}
+
+fn infer_confidence_pct(cal: &OracleCalibration, file_n: usize) -> u32 {
+    let base = 58u32 + (cal.samples.min(12) * 3);
+    let penalty = if file_n >= 5 { 6 } else { 0 };
+    base.saturating_sub(penalty).clamp(52, 94)
 }
 
 /// Computes a 0-Token multi-factor prediction (ETA P50/P90, Expected Pass %, Token budget & Risk).
@@ -318,6 +386,7 @@ pub fn predict_task(
         )
     };
 
+    let (recommended_mode, recommended_steps) = infer_mode_and_steps(&task.prompt, file_n);
     TaskPrediction {
         task_id: task.id.clone(),
         eta_p50_secs,
@@ -333,6 +402,10 @@ pub fn predict_task(
         risk_reasons,
         expected_outcome,
         overtime_alert,
+        confidence_pct: infer_confidence_pct(cal, file_n),
+        stage_eta: infer_stage_breakdown(eta_p50_secs),
+        recommended_mode,
+        recommended_steps,
     }
 }
 
@@ -491,6 +564,7 @@ pub fn predict_draft_prompt(
         }
     );
 
+    let (recommended_mode, recommended_steps) = infer_mode_and_steps(prompt, inferred_files);
     TaskPrediction {
         task_id: "draft_preview".into(),
         eta_p50_secs,
@@ -506,7 +580,89 @@ pub fn predict_draft_prompt(
         risk_reasons,
         expected_outcome,
         overtime_alert: false,
+        confidence_pct: infer_confidence_pct(cal, inferred_files),
+        stage_eta: infer_stage_breakdown(eta_p50_secs),
+        recommended_mode,
+        recommended_steps,
     }
+}
+
+/// v2.3: What-If 3-Strategy Scenario Comparator (0-Token instant trade-off table!).
+#[derive(Debug, Clone)]
+pub struct OracleScenario {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub badge: &'static str,
+    pub compute_profile: ComputeProfile,
+    pub flagship: bool,
+    pub eta_p50_secs: u64,
+    pub expected_tau: u64,
+    pub pass_pct: u32,
+    pub note: &'static str,
+}
+
+pub fn compare_draft_scenarios(
+    prompt: &str,
+    expected_files: &[String],
+    check_commands: &[String],
+    dead_ends: &[DeadEndEntry],
+    cal: &OracleCalibration,
+) -> Vec<OracleScenario> {
+    let base = predict_draft_prompt(
+        prompt,
+        expected_files,
+        check_commands,
+        ComputeProfile::IsolatedWorktree,
+        dead_ends,
+        cal,
+    );
+    let fast_eta = (base.eta_p50_secs * 68 / 100).max(8);
+    let fast_tau = (base.expected_tau * 62 / 100).max(4_000);
+    let fast_pass = base.predicted_pass_pct.saturating_sub(8).max(30);
+
+    let std_eta = base.eta_p50_secs;
+    let std_tau = base.expected_tau;
+    let std_pass = base.predicted_pass_pct;
+
+    let safe_eta = (base.eta_p50_secs * 128 / 100).max(std_eta + 8);
+    let safe_tau = (base.expected_tau * 155 / 100).max(std_tau + 5_000);
+    let safe_pass = (base.predicted_pass_pct + 11).min(97);
+
+    vec![
+        OracleScenario {
+            id: "fast_l1",
+            label: "极速直推",
+            badge: "L1 本地 · 省钱",
+            compute_profile: ComputeProfile::LocalShell,
+            flagship: false,
+            eta_p50_secs: fast_eta,
+            expected_tau: fast_tau,
+            pass_pct: fast_pass,
+            note: "零分支开销，适合单文件快修",
+        },
+        OracleScenario {
+            id: "balanced_l2",
+            label: "标准隔离",
+            badge: "L2 Worktree · 推荐",
+            compute_profile: ComputeProfile::IsolatedWorktree,
+            flagship: false,
+            eta_p50_secs: std_eta,
+            expected_tau: std_tau,
+            pass_pct: std_pass,
+            note: "物理隔离 + 自动验真，性价比最优",
+        },
+        OracleScenario {
+            id: "flagship_guard",
+            label: "旗舰双保险",
+            badge: "L2 + 强模型",
+            compute_profile: ComputeProfile::IsolatedWorktree,
+            flagship: true,
+            eta_p50_secs: safe_eta,
+            expected_tau: safe_tau,
+            pass_pct: safe_pass,
+            note: "强推理模型主攻，复杂重构一次稳过",
+        },
+    ]
 }
 
 /// Curated multi-step speculative combo templates (1-click Step +1 / +2 pre-queue!).
@@ -541,6 +697,14 @@ pub fn speculative_combo_presets() -> &'static [SpeculativeComboPreset] {
             steps: &[
                 (MoveCondition::OnSuccess, "执行端到端冒烟验证，确认接口与交互链路全部正常。"),
                 (MoveCondition::DraftHold, "起草本次功能升级的简明使用说明与变更记录（先预览待确认）。"),
+            ],
+        },
+        SpeculativeComboPreset {
+            title: "安全审计 + 回归测试加固",
+            subtitle: "逐项排查路径/密钥边界，再补齐防回归单测",
+            steps: &[
+                (MoveCondition::OnSuccess, "审查本次 Diff 的路径穿越、凭据脱敏与空值/并发边界风险。"),
+                (MoveCondition::OnSuccess, "针对新增边界补充端到端单元测试并运行 `cargo test --workspace` 全绿。"),
             ],
         },
     ]
