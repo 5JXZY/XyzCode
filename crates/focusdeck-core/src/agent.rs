@@ -2,7 +2,7 @@
 //! 1. Native Streaming BYOK ReAct Loop (`reqwest` + `rustls`, zero OpenSSL, SSE streaming + tool calls + Token Fuse)
 //! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — Orca/T3Code parity!
 
-use crate::tools::{execute_workspace_tool, workspace_tool_schemas};
+use crate::tools::{execute_workspace_tool, workspace_tool_schemas, ImageAttachment};
 use crate::types::{
     compute_weighted_tau, CliDriverInfo, ProviderConfig, ProviderKind, TokenLedger, ToolCallRecord,
 };
@@ -134,6 +134,7 @@ pub struct ByokRequest {
     pub cwd: std::path::PathBuf,
     pub system_prompt: String,
     pub history: Vec<(String, String)>, // (role, content)
+    pub user_images: Vec<ImageAttachment>,
     pub read_only: bool,
     pub allow_shell: bool,
     pub allow_dispatch: bool,
@@ -200,8 +201,20 @@ where
 
     let tools = workspace_tool_schemas(req.read_only, req.allow_shell, req.allow_dispatch);
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": req.system_prompt })];
-    for (r, c) in &req.history {
-        messages.push(json!({ "role": r, "content": c }));
+    let last_user_idx = req.history.iter().rposition(|(r, _)| r == "user");
+    for (idx, (r, c)) in req.history.iter().enumerate() {
+        if Some(idx) == last_user_idx && !req.user_images.is_empty() {
+            let mut parts = vec![json!({ "type": "text", "text": c })];
+            for img in &req.user_images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": img.data_uri }
+                }));
+            }
+            messages.push(json!({ "role": r, "content": parts }));
+        } else {
+            messages.push(json!({ "role": r, "content": c }));
+        }
     }
 
     let mut tool_records = Vec::new();
@@ -526,6 +539,22 @@ where
                 "tool_call_id": tc.id,
                 "content": out.output_for_model
             }));
+
+            // Multimodal Vision bridge: when inspect_image / desktop_screenshot / browser_inspect captures an image,
+            // inject a clean OpenAI-compatible `image_url` observation turn so Vision LLMs see the actual pixels!
+            if !out.attached_images.is_empty() {
+                let mut parts = vec![json!({
+                    "type": "text",
+                    "text": format!("[视觉工具 {} 返回图像，请直接基于以下画面内容进行分析]", tc.name)
+                })];
+                for img in &out.attached_images {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": img.data_uri }
+                    }));
+                }
+                messages.push(json!({ "role": "user", "content": parts }));
+            }
         }
     }
 

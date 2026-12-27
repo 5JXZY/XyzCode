@@ -9,6 +9,7 @@ use crate::widgets::{
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::professions::get_profession;
+use focusdeck_core::tools::{desktop::run_desktop_screenshot, load_image_attachment};
 use focusdeck_core::types::{
     provider_presets, ComputeProfile, ComputeSpec, InteractionMode, Task, TaskStatus,
     COORDINATOR_SESSION_ID,
@@ -480,6 +481,28 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     ui.add_space(4.0);
                 }
 
+                // Pending Vision Image Attachments strip (above Composer when user attaches image / screenshot)
+                if !self.pending_images.is_empty() {
+                    let mut remove_idx = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (idx, img) in self.pending_images.iter().enumerate() {
+                            pill_badge(
+                                ui,
+                                p,
+                                &format!("🖼 {} ({}x{})", truncate_chars(&img.label, 14), img.width, img.height),
+                                Tone::Purple,
+                            );
+                            if btn_ghost(ui, p, "×").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        }
+                    });
+                    if let Some(i) = remove_idx {
+                        self.pending_images.remove(i);
+                    }
+                    ui.add_space(4.0);
+                }
+
                 // ORCA SIGNATURE COMPOSER BOX (`Ask anything, @ to mention files, / for commands`)
                 let comp_id = ui.make_persistent_id("orca_composer_input");
                 let focused = ctx.memory(|m| m.has_focus(comp_id));
@@ -511,6 +534,37 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             ui.horizontal(|ui| {
                                 if btn_ghost(ui, p, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
                                     self.show_dispatch_modal = true;
+                                }
+                                if btn_ghost(ui, p, "图")
+                                    .on_hover_text("附加本地图片供多模态视觉模型识图（PNG/JPEG/WebP）")
+                                    .clicked()
+                                {
+                                    if let Some(file) = rfd::FileDialog::new()
+                                        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+                                        .pick_file()
+                                    {
+                                        match load_image_attachment(&file, None) {
+                                            Ok(att) => {
+                                                self.set_toast(format!("已附加视觉图像：{} ({}x{})", att.label, att.width, att.height));
+                                                self.pending_images.push(att);
+                                            }
+                                            Err(e) => self.set_toast(e),
+                                        }
+                                    }
+                                }
+                                if btn_ghost(ui, p, "屏")
+                                    .on_hover_text("一键截取当前桌面画面并附加到视觉识图上下文")
+                                    .clicked()
+                                {
+                                    let out = run_desktop_screenshot(&self.orch.workspace_dir(), &serde_json::json!({}));
+                                    if out.ok {
+                                        for att in out.attached_images {
+                                            self.set_toast(format!("已截屏并附加：{}x{}", att.width, att.height));
+                                            self.pending_images.push(att);
+                                        }
+                                    } else {
+                                        self.set_toast(out.output_for_model);
+                                    }
                                 }
 
                                 // Orca `🛡 Full access v` style Mode/Guardrail toggle with crisp vector Shield icon!

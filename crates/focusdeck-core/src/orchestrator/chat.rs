@@ -2,9 +2,13 @@
 
 use super::FocusOrchestrator;
 use crate::agent::{run_byok_agent, run_external_cli, ByokRequest};
+use crate::compaction::{
+    build_segment_handoff_header, emergency_rule_trim, evaluate_waterline, extract_rare_clue_terms,
+    format_ledger_70_30_buckets, WaterlineMetrics, WaterlineZone, DEFAULT_EFFECTIVE_WINDOW_TOKENS,
+};
 use crate::git::create_hidden_checkpoint;
 use crate::professions::get_profession;
-use crate::tools::execute_sandboxed_shell;
+use crate::tools::{execute_sandboxed_shell, ImageAttachment};
 use crate::types::{
     ChatMessage, ComputeProfile, ComputeSpec, DeadEndEntry, InteractionMode, LedgerEntry,
     VerbatimRecallHit, COORDINATOR_SESSION_ID,
@@ -156,10 +160,29 @@ impl FocusOrchestrator {
         self.send_chat(&prompt, None, None).await
     }
 
-    /// Permanent continuous Coordinator / Direct Chat entrypoint.
+    /// Evaluates Bunny-inspired `0.60E / 0.95E` context waterline metrics for the permanent coordinator thread.
+    pub fn context_waterline(&self) -> WaterlineMetrics {
+        let active = self.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
+        let total = self.store.list_messages(COORDINATOR_SESSION_ID, false, 500).len();
+        evaluate_waterline(&active, total, DEFAULT_EFFECTIVE_WINDOW_TOKENS)
+    }
+
+    /// Permanent continuous Coordinator / Direct Chat entrypoint (text-only convenience wrapper).
     pub async fn send_chat(
         self: &Arc<Self>,
         content: &str,
+        external_cli: Option<&str>,
+        command_id: Option<&str>,
+    ) -> Result<ChatMessage> {
+        self.send_chat_with_images(content, vec![], external_cli, command_id)
+            .await
+    }
+
+    /// Permanent continuous Coordinator / Direct Chat entrypoint with Multimodal Vision attachments & Bunny 0.60E Async Compaction.
+    pub async fn send_chat_with_images(
+        self: &Arc<Self>,
+        content: &str,
+        user_images: Vec<ImageAttachment>,
         external_cli: Option<&str>,
         command_id: Option<&str>,
     ) -> Result<ChatMessage> {
@@ -175,12 +198,21 @@ impl FocusOrchestrator {
         let mode = self.mode();
         let cwd = self.workspace_dir();
         let turn = self.store.next_turn(COORDINATOR_SESSION_ID);
+        let img_note = if user_images.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<String> = user_images
+                .iter()
+                .map(|i| format!("{} ({}x{})", i.label, i.width, i.height))
+                .collect();
+            format!("\n[附带视觉图像: {}]", names.join(", "))
+        };
         let user_msg = ChatMessage {
             id: format!("msg_{}", &Uuid::new_v4().to_string()[..8]),
             session_id: COORDINATOR_SESSION_ID.into(),
             turn,
             role: "user".into(),
-            content: content.trim().to_string(),
+            content: format!("{}{}", content.trim(), img_note),
             mode,
             tool_calls: vec![],
             dispatched_task_ids: vec![],
@@ -190,14 +222,25 @@ impl FocusOrchestrator {
         };
         self.store.append_message(&user_msg)?;
 
-        // Automatic SQLite FTS5 verbatim recall before LLM call!
-        let recall_hits = self
-            .store
-            .search_recall(content, Some(COORDINATOR_SESSION_ID), 2)
-            .into_iter()
-            .filter(|h| h.message_id != user_msg.id)
-            .take(3)
-            .collect::<Vec<_>>();
+        // Bunny ARCHIVE #2: Zero-cost deterministic rare-word clue scanner BEFORE LLM call (`0.47 -> 0.65` BEAM 1M lever!)
+        let rare_terms = extract_rare_clue_terms(content);
+        let mut recall_hits = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        for term in rare_terms.iter().take(3) {
+            for hit in self.store.search_recall(term, Some(COORDINATOR_SESSION_ID), 1) {
+                if hit.message_id != user_msg.id && seen_ids.insert(hit.message_id.clone()) {
+                    recall_hits.push(hit);
+                }
+            }
+        }
+        if recall_hits.is_empty() {
+            for hit in self.store.search_recall(content, Some(COORDINATOR_SESSION_ID), 2) {
+                if hit.message_id != user_msg.id && seen_ids.insert(hit.message_id.clone()) {
+                    recall_hits.push(hit);
+                }
+            }
+        }
+        recall_hits.truncate(4);
 
         self.coordinator_busy.store(true, Ordering::SeqCst);
         if let Ok(mut sp) = self.streaming_preview.lock() {
@@ -233,19 +276,35 @@ impl FocusOrchestrator {
                 self.store.bump_ledger_hit(&rule.id);
             }
             let dead_ends = self.store.list_dead_ends();
+            // Bunny 4-Zone In-Window Layout:
+            // Zone 1: Frozen System Prompt + Tools (stays stable mid-segment for prefix cache!)
             let sys_prompt = build_coordinator_system_prompt(mode, &cwd, prof.name, prof.hard_constraints, &ledger, &dead_ends, &recall_hits);
 
-            let mut history: Vec<(String, String)> = self
+            // Zone 2 + Zone 3: Optional pre-computed 0.12E Handoff Header + Recent Full Turns
+            let mut history: Vec<(String, String)> = Vec::new();
+            if let Some(handoff) = self.store.get_meta("latest_segment_handoff") {
+                if !handoff.trim().is_empty() {
+                    history.push(("system".into(), handoff));
+                }
+            }
+            for m in self
                 .store
                 .list_messages(COORDINATOR_SESSION_ID, true, 24)
                 .into_iter()
                 .filter(|m| m.id != "msg_welcome_0")
-                .map(|m| (m.role, m.content))
-                .collect();
+            {
+                history.push((m.role, m.content));
+            }
             if let Some(last) = history.last_mut() {
                 if last.0 == "user" && enriched_prompt.len() > content.len() {
                     last.1 = enriched_prompt.clone();
                 }
+            }
+
+            // Bunny 0.95E Hard Guardrail: deterministic emergency rule trim before hitting model limit
+            let wl = self.context_waterline();
+            if wl.zone == WaterlineZone::HardGuardrail {
+                history = emergency_rule_trim(&history, 8, 96_000);
             }
 
             let model_name = provider.default_model.clone();
@@ -261,6 +320,7 @@ impl FocusOrchestrator {
                 cwd: cwd.clone(),
                 system_prompt: sys_prompt,
                 history,
+                user_images,
                 read_only: false,
                 allow_shell: true,
                 allow_dispatch: mode == InteractionMode::Steward,
@@ -292,10 +352,13 @@ impl FocusOrchestrator {
             for tc in &res.tool_calls {
                 if matches!(
                     tc.name.as_str(),
-                    "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files"
+                    "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files" | "inspect_image"
                 ) {
                     self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
-                } else if tc.name == "run_shell" {
+                } else if matches!(
+                    tc.name.as_str(),
+                    "run_shell" | "browser_fetch" | "browser_inspect" | "desktop_screenshot" | "desktop_windows" | "desktop_clipboard" | "desktop_action"
+                ) {
                     let attach = (tc.duration_ms / 4).clamp(1, 50);
                     let handoff = (tc.duration_ms / 10).clamp(1, 20);
                     self.store.record_telemetry("compute_exec", "L1 Local", attach, handoff);
@@ -326,9 +389,32 @@ impl FocusOrchestrator {
                 }
             }
 
-            // Auto 0.6E soft compaction when active thread grows past 32 messages
-            if self.store.list_messages(COORDINATOR_SESSION_ID, true, 100).len() >= 32 {
-                self.store.soft_compact(COORDINATOR_SESSION_ID, 12);
+            // Bunny 0.60E Async Soft Compaction: fires silently at turn end (0ms foreground stall!)
+            // Builds deterministic 0.12E handoff header (5-section index + 70/30 ledger + dead-ends)
+            // so the next turn swaps cleanly without losing hard constraints or recent full turns!
+            let post_wl = self.context_waterline();
+            if post_wl.zone != WaterlineZone::PrefixCacheReuse || post_wl.active_messages >= 28 {
+                let orch_bg = Arc::clone(self);
+                let ledger_snap = ledger.clone();
+                let dead_snap = dead_ends.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let all_active = orch_bg.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
+                        let keep_recent = 10usize;
+                        if all_active.len() > keep_recent {
+                            let to_archive = &all_active[..all_active.len() - keep_recent];
+                            let header = build_segment_handoff_header(
+                                to_archive,
+                                None,
+                                &ledger_snap,
+                                &dead_snap,
+                                &[],
+                            );
+                            let _ = orch_bg.store.set_meta("latest_segment_handoff", &header);
+                            let _ = orch_bg.store.soft_compact(COORDINATOR_SESSION_ID, keep_recent as u32);
+                        }
+                    });
+                }
             }
 
             ChatMessage {
@@ -398,12 +484,7 @@ fn build_coordinator_system_prompt(
         format!("【职业硬约束】\n{}", hard_constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n")),
     ];
     if !ledger.is_empty() {
-        let lines: Vec<String> = ledger
-            .iter()
-            .take(16)
-            .map(|e| format!("- [{}] {}", if e.kind == "constraint" { "约束70%" } else { "待决30%" }, e.content))
-            .collect();
-        parts.push(format!("【70/30 工作状态账本】\n{}", lines.join("\n")));
+        parts.push(format_ledger_70_30_buckets(ledger, 16));
     }
     if !dead_ends.is_empty() {
         let lines: Vec<String> = dead_ends

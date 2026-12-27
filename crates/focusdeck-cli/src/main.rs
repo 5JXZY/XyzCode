@@ -13,7 +13,13 @@ use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
 use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
 use focusdeck_core::orchestrator::FocusOrchestrator;
+use focusdeck_core::tools::{
+    browser::{find_local_chromium, run_browser_fetch, run_browser_inspect},
+    desktop::{run_desktop_action, run_desktop_clipboard, run_desktop_screenshot, run_desktop_windows},
+    execute_sandboxed_shell_with_timeout, load_image_attachment,
+};
 use focusdeck_core::types::COORDINATOR_SESSION_ID;
+use serde_json::json;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -211,9 +217,103 @@ async fn main() -> Result<()> {
             let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
             println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
         }
+        "selftest" => {
+            println!("=== FocusDeck Studio 五大核心能力生产环境实测 ===");
+            let cwd = orch.workspace_dir();
+
+            // 1. Model + Compaction Waterline
+            let provs = orch.store.list_providers();
+            let wl = orch.context_waterline();
+            println!(
+                "[1/5 模型与上下文] BYOK 提供商: {} 个 | 水位: {:.1}% ({}) | 推理档位: {}",
+                provs.len(),
+                wl.ratio * 100.0,
+                wl.zone.label(),
+                orch.reasoning_effort().label()
+            );
+
+            // 2. Vision Pipeline (generate tiny valid 1x1 PNG in temp and verify parser + base64)
+            let tmp_png = std::env::temp_dir().join("focusdeck_selftest_1x1.png");
+            let tiny_png: &[u8] = &[
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+                0x00, 0x90, 0x77, 0x53, 0xDE,
+            ];
+            let _ = std::fs::write(&tmp_png, tiny_png);
+            match load_image_attachment(&tmp_png, Some("selftest.png")) {
+                Ok(att) => println!(
+                    "[2/5 视觉识别链路] PASS ({} · {}x{} · data_uri={} chars)",
+                    att.mime,
+                    att.width,
+                    att.height,
+                    att.data_uri.len()
+                ),
+                Err(e) => println!("[2/5 视觉识别链路] FAIL ({})", e),
+            }
+            let _ = std::fs::remove_file(&tmp_png);
+
+            // 3. Browser Operations (spin up real local HTML+JS server -> test browser_fetch & browser_inspect)
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let srv = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                for _ in 0..12 {
+                    let Ok((mut s, _)) = listener.accept() else { break };
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf);
+                    let html = "<!doctype html><html><head><title>FocusDeck Live</title></head><body><div id=\"dyn\">init</div><script>document.getElementById('dyn').textContent='JS_OK';</script></body></html>";
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            });
+            let url = format!("http://{}/", addr);
+            let f_out = run_browser_fetch(&json!({ "url": url }));
+            let chrome = find_local_chromium();
+            let d_out = run_browser_inspect(&cwd, &json!({ "url": url, "screenshot": true }));
+            println!(
+                "[3/5 浏览器操作]   browser_fetch={} | 无头浏览器={} | JS渲染={} | 网页截图={}",
+                if f_out.ok && f_out.output_for_model.contains("FocusDeck Live") { "PASS" } else { "FAIL" },
+                chrome.as_ref().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_else(|| "未检测到".into()),
+                if d_out.ok && d_out.output_for_model.contains("JS_OK") { "PASS(JS_OK)" } else { "WARN" },
+                if !d_out.attached_images.is_empty() {
+                    format!("PASS({}x{})", d_out.attached_images[0].width, d_out.attached_images[0].height)
+                } else {
+                    "SKIP".into()
+                }
+            );
+            drop(srv);
+
+            // 4. Shell Command Operations (normal + secret strip + guardrail + timeout kill)
+            let sh_ok = execute_sandboxed_shell_with_timeout(&cwd, "Write-Output 'SHELL_LIVE_OK'", true, 10);
+            let sh_blk = execute_sandboxed_shell_with_timeout(&cwd, "rm -rf /", true, 5);
+            let sh_to = execute_sandboxed_shell_with_timeout(&cwd, "Start-Sleep -Seconds 8", true, 1);
+            println!(
+                "[4/5 命令操作]     沙盒执行={} | 高危红线拦截={} | 超时强杀={}",
+                if sh_ok.ok && sh_ok.raw_output_for_human.contains("SHELL_LIVE_OK") { "PASS" } else { "FAIL" },
+                if sh_blk.blocked_high_stakes.is_some() { "PASS" } else { "FAIL" },
+                if !sh_to.ok && sh_to.summary.contains("超时强杀") { "PASS(1s)" } else { "FAIL" }
+            );
+
+            // 5. Desktop / Computer Operations (windows + clipboard + screenshot + dry_run & hotkey guardrail)
+            let win_out = run_desktop_windows();
+            let clip_out = run_desktop_clipboard(&json!({ "action": "read" }));
+            let scr_out = run_desktop_screenshot(&cwd, &json!({ "filename": "selftest_screen.png" }));
+            let act_dry = run_desktop_action(&json!({ "action": "click", "x": 100, "y": 100, "dry_run": true }), true);
+            let act_blk = run_desktop_action(&json!({ "action": "hotkey", "keys": "Alt+F4" }), true);
+            println!(
+                "[5/5 电脑桌面操作] 窗口枚举={}({}) | 剪贴板={} | 桌面截屏={} | 交互演练={} | 热键红线拦截={}",
+                if win_out.ok { "PASS" } else { "FAIL" },
+                win_out.summary,
+                if clip_out.ok { "PASS" } else { "WARN" },
+                if scr_out.ok { scr_out.summary } else { format!("WARN({})", scr_out.output_for_model.chars().take(42).collect::<String>()) },
+                if act_dry.ok { "PASS" } else { "FAIL" },
+                if act_blk.blocked_high_stakes.is_some() { "PASS" } else { "FAIL" }
+            );
+            let _ = std::fs::remove_dir_all(cwd.join(".focusdeck-captures"));
+        }
         _ => {
             println!("FocusDeck Studio CLI (100% Pure Rust · Orca CLI Parity)");
-            println!("子命令: status | doctor | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep] | export-settings | import-settings");
+            println!("子命令: status | doctor | selftest | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep] | export-settings | import-settings");
         }
     }
     Ok(())

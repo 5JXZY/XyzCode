@@ -1,6 +1,7 @@
 //! FocusDeck Studio Core — 100% Pure Rust Multi-Agent Focus Workbench Engine.
 
 pub mod agent;
+pub mod compaction;
 pub mod git;
 pub mod goldmines;
 pub mod notify;
@@ -820,5 +821,215 @@ mod tests {
 
         let _ = fs::remove_dir_all(&state1);
         let _ = fs::remove_dir_all(&state2);
+    }
+
+    #[test]
+    fn test_bunny_060e_sawtooth_compaction_rare_word_clues_and_70_30_buckets() {
+        use crate::compaction::{
+            build_segment_handoff_header, emergency_rule_trim, evaluate_waterline,
+            extract_rare_clue_terms, format_ledger_70_30_buckets, TopicBrief, WaterlineZone,
+        };
+
+        // 1. Zero-cost rare-word clue scanner prioritizes file paths, snake_case, and error codes
+        let clues = extract_rare_clue_terms("请核查 crates/focusdeck-core/src/tools/shell.rs 里的 ERR_TIMEOUT_124 和 secret_env_re 逻辑");
+        assert!(clues.iter().any(|c| c.contains("shell.rs")));
+        assert!(clues.iter().any(|c| c.contains("ERR_TIMEOUT_124") || c.contains("secret_env_re")));
+
+        // 2. Deterministic 70/30 dual-bucket ledger keeps hard constraints separate from open questions
+        let now = Utc::now().to_rfc3339();
+        let entries = vec![
+            LedgerEntry { id: "c1".into(), kind: "constraint".into(), content: "严禁修改既有测试".into(), status: "active".into(), hit_count: 1, last_hit_at: None, created_model: None, created_at: now.clone() },
+            LedgerEntry { id: "c2".into(), kind: "constraint".into(), content: "100% 纯 Rust 零 JS".into(), status: "active".into(), hit_count: 1, last_hit_at: None, created_model: None, created_at: now.clone() },
+            LedgerEntry { id: "q1".into(), kind: "question".into(), content: "是否开启远端 GPU 档位？".into(), status: "active".into(), hit_count: 0, last_hit_at: None, created_model: None, created_at: now.clone() },
+        ];
+        let buckets = format_ledger_70_30_buckets(&entries, 10);
+        assert!(buckets.contains("不可违背硬约束 (70% 专桶)"));
+        assert!(buckets.contains("严禁修改既有测试"));
+        assert!(buckets.contains("待确认/未决问题 (30% 专桶)"));
+
+        // 3. Waterline 0.60E soft zone & 0.95E hard zone + emergency rule trim
+        let big_msg = ChatMessage {
+            id: "m1".into(),
+            session_id: COORDINATOR_SESSION_ID.into(),
+            turn: 1,
+            role: "user".into(),
+            content: "a".repeat(25_000),
+            mode: InteractionMode::Direct,
+            tool_calls: vec![],
+            dispatched_task_ids: vec![],
+            model_label: None,
+            compacted: false,
+            created_at: now.clone(),
+        };
+        let wl = evaluate_waterline(&[big_msg.clone()], 1, 14_000);
+        assert_eq!(wl.zone, WaterlineZone::SoftAsyncCompact);
+
+        let brief = TopicBrief {
+            topic_id: "focusdeck-rs".into(),
+            goal: "极致轻量化纯 Rust 工作台".into(),
+            decided: vec!["禁用 Electron".into()],
+            explored_not_decided: vec!["云端 Relay 选型".into()],
+            ..Default::default()
+        };
+        let header = build_segment_handoff_header(&[big_msg], Some(&brief), &entries, &[], &[]);
+        assert!(header.contains("[已拍板] 禁用 Electron"));
+        assert!(header.contains("[探讨中] 云端 Relay 选型"));
+
+        let huge_hist: Vec<(String, String)> = (0..12).map(|i| ("user".into(), format!("turn {} {}", i, "x".repeat(2000)))).collect();
+        let trimmed = emergency_rule_trim(&huge_hist, 4, 8_000);
+        assert_eq!(trimmed.len(), 5); // 1 system notice + 4 recent turns
+        assert!(trimmed[0].1.contains("应急规则兜底裁剪"));
+    }
+
+    #[test]
+    fn test_live_vision_multimodal_image_url_e2e_with_real_png() {
+        use crate::tools::load_image_attachment;
+        use crate::types::ProviderKind;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let saw_image_url = Arc::new(AtomicUsize::new(0));
+        let saw_img_srv = Arc::clone(&saw_image_url);
+
+        let srv = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 { break; }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                            if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if raw.len() >= he + content_len { break; }
+                }
+            }
+            let req_str = String::from_utf8_lossy(&raw);
+            if req_str.contains("\"type\":\"image_url\"") && req_str.contains("data:image/png;base64,") {
+                saw_img_srv.fetch_add(1, Ordering::SeqCst);
+            }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"视觉模型已识别该 2x2 PNG 图像！\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", sse.len(), sse);
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let state = std::env::temp_dir().join(format!("focusdeck-vision-st-{}", Uuid::new_v4()));
+        let ws = std::env::temp_dir().join(format!("focusdeck-vision-ws-{}", Uuid::new_v4()));
+        fs::create_dir_all(&ws).unwrap();
+        let png_path = ws.join("sample.png");
+        // Valid PNG signature + IHDR (width=2, height=2)
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0xFD, 0xD4, 0x9A, 0x73,
+        ];
+        fs::write(&png_path, png_bytes).unwrap();
+
+        let att = load_image_attachment(&png_path, None).unwrap();
+        assert_eq!(att.mime, "image/png");
+        assert_eq!((att.width, att.height), (2, 2));
+
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+        orch.set_mode(InteractionMode::Direct).unwrap();
+        orch.save_provider(
+            ProviderKind::OpenAI,
+            "Vision Mock".into(),
+            format!("http://{}/v1", addr),
+            "sk-vision-123".into(),
+            "gpt-4.1".into(),
+            "gpt-4.1-mini".into(),
+            true,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let reply = rt
+            .block_on(orch.send_chat_with_images("请描述这张截图", vec![att], None, None))
+            .unwrap();
+        assert!(reply.content.contains("视觉模型已识别"));
+        assert_eq!(saw_image_url.load(Ordering::SeqCst), 1);
+
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_live_browser_shell_timeout_and_desktop_operations() {
+        use crate::tools::{
+            browser::{run_browser_fetch, run_browser_inspect},
+            desktop::{run_desktop_action, run_desktop_windows},
+            execute_sandboxed_shell_with_timeout,
+        };
+        use serde_json::json;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let ws = std::env::temp_dir().join(format!("focusdeck-5cap-{}", Uuid::new_v4()));
+        fs::create_dir_all(&ws).unwrap();
+
+        // 1. Live Browser fetch + JS DOM inspect against local HTTP server
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..12 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b);
+                let html = "<!doctype html><html><head><title>ProdPage</title></head><body><p id='x'>before</p><script>document.getElementById('x').textContent='RENDERED_42';</script></body></html>";
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let url = format!("http://{}/", addr);
+        let fetch = run_browser_fetch(&json!({ "url": url }));
+        assert!(fetch.ok);
+        assert!(fetch.output_for_model.contains("ProdPage"));
+
+        let dom = run_browser_inspect(&ws, &json!({ "url": url, "screenshot": true }));
+        if crate::tools::browser::find_local_chromium().is_some() {
+            assert!(dom.ok);
+            assert!(dom.output_for_model.contains("RENDERED_42"));
+            assert!(!dom.attached_images.is_empty());
+        }
+        drop(srv);
+
+        // 2. Live Shell timeout kill + secret stripping + guardrail block
+        let ok_sh = execute_sandboxed_shell_with_timeout(&ws, "Write-Output 'CMD_OK_99'", true, 10);
+        assert!(ok_sh.ok && ok_sh.raw_output_for_human.contains("CMD_OK_99"));
+
+        let blk_sh = execute_sandboxed_shell_with_timeout(&ws, "git push --force origin main", true, 5);
+        assert!(blk_sh.blocked_high_stakes.is_some());
+
+        let to_sh = execute_sandboxed_shell_with_timeout(&ws, "Start-Sleep -Seconds 8", true, 1);
+        assert!(!to_sh.ok && to_sh.summary.contains("超时强杀"));
+
+        // 3. Live Desktop windows + dry_run click + dangerous hotkey guardrail
+        let wins = run_desktop_windows();
+        assert!(wins.ok);
+        let dry = run_desktop_action(&json!({ "action": "click", "x": 120, "y": 240, "dry_run": true }), true);
+        assert!(dry.ok);
+        let blk_hk = run_desktop_action(&json!({ "action": "hotkey", "keys": "Alt+F4" }), true);
+        assert!(blk_hk.blocked_high_stakes.is_some());
+
+        let _ = fs::remove_dir_all(&ws);
     }
 }

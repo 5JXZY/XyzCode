@@ -282,6 +282,7 @@ impl FocusOrchestrator {
                     prof.name
                 ),
                 history: vec![("user".into(), full_prompt)],
+                user_images: vec![],
                 read_only: fix_boundary.read_only,
                 allow_shell: fix_boundary.allow_shell,
                 allow_dispatch: false,

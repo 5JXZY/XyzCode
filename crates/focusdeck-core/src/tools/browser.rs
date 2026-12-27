@@ -1,0 +1,347 @@
+//! Pure-Rust Lightweight Browser Operations Engine (Zero Electron / Zero Node / Zero Playwright):
+//! - `browser_fetch`: Fast pure-Rust HTTP GET + HTML-to-text, `<title>` & links extractor
+//! - `browser_inspect`: Native local Chromium/Edge `--headless=new --dump-dom` JS-rendered DOM + optional PNG screenshot -> Vision!
+//! - `browser_open`: Opens URL in user's visible system browser
+
+use super::vision::load_image_attachment;
+use super::{err_outcome, ToolRunOutcome};
+use regex::Regex;
+use serde_json::Value;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub fn validate_http_url(raw: &str) -> Result<String, String> {
+    let u = raw.trim();
+    if !(u.starts_with("http://") || u.starts_with("https://")) {
+        return Err("仅允许 http:// 或 https:// 协议 URL".into());
+    }
+    if u.len() > 2048 || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL 格式非法或包含控制字符".into());
+    }
+    Ok(u.to_string())
+}
+
+/// Locates an already-installed system Chromium/Edge/Chrome binary (0 MB bundled overhead!).
+pub fn find_local_chromium() -> Option<PathBuf> {
+    let candidates: &[&str] = if cfg!(target_os = "windows") {
+        &[
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    } else {
+        &[
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/microsoft-edge",
+        ]
+    };
+    candidates.iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+/// Strips `<script>`, `<style>`, HTML tags and normalizes whitespace into crisp readable text + `<title>`.
+pub fn html_to_clean_text(html: &str) -> (String, String, Vec<String>) {
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    static STRIP_BLK_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static HREF_RE: OnceLock<Regex> = OnceLock::new();
+
+    let title = TITLE_RE
+        .get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap())
+        .captures(html)
+        .and_then(|c| c.get(1))
+        .map(|m| decode_basic_entities(m.as_str()).trim().to_string())
+        .unwrap_or_default();
+
+    let links: Vec<String> = HREF_RE
+        .get_or_init(|| Regex::new(r#"(?i)href=["'](https?://[^"'\s>]+)["']"#).unwrap())
+        .captures_iter(html)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .take(20)
+        .collect();
+
+    let no_scripts = STRIP_BLK_RE
+        .get_or_init(|| Regex::new(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</(script|style|noscript|svg)>").unwrap())
+        .replace_all(html, " ");
+    let no_tags = TAG_RE
+        .get_or_init(|| Regex::new(r"(?is)<[^>]+>").unwrap())
+        .replace_all(&no_scripts, "\n");
+
+    let decoded = decode_basic_entities(&no_tags);
+    let cleaned: String = decoded
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    (title, cleaned, links)
+}
+
+fn decode_basic_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+}
+
+/// Fast pure-Rust HTTP page fetch (`browser_fetch`), returning status, title, clean text & links.
+pub fn run_browser_fetch(args: &Value) -> ToolRunOutcome {
+    let raw_url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let url = match validate_http_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => return err_outcome(e),
+    };
+
+    // Execute reqwest on a dedicated short-lived thread/runtime so this works inside OR outside tokio!
+    let fetch_res: Result<(u16, String, String), String> = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .user_agent("FocusDeck-Studio/1.1 (Pure-Rust)")
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = client.get(&url).send().await.map_err(|e| format!("HTTP 请求失败: {}", e))?;
+            let status = resp.status().as_u16();
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body = resp.text().await.map_err(|e| format!("读取响应体失败: {}", e))?;
+            Ok((status, ct, body))
+        })
+    })
+    .join()
+    .map_err(|_| "HTTP 抓取线程异常".to_string())
+    .and_then(|r| r);
+
+    match fetch_res {
+        Ok((status, ct, body)) => {
+            let raw_len = body.len();
+            let out = if ct.to_lowercase().contains("html") || body.trim_start().starts_with('<') {
+                let (title, text, links) = html_to_clean_text(&body);
+                let mut buf = format!("HTTP {} | 标题: {}\n\n", status, if title.is_empty() { "(无标题)" } else { &title });
+                buf.push_str(&text.chars().take(12_000).collect::<String>());
+                if !links.is_empty() {
+                    buf.push_str("\n\n[页面外链节选]\n");
+                    for l in links.iter().take(10) {
+                        buf.push_str(&format!("- {}\n", l));
+                    }
+                }
+                buf
+            } else {
+                format!("HTTP {} ({})\n\n{}", status, ct, body.chars().take(12_000).collect::<String>())
+            };
+            let comp_len = out.len();
+            ToolRunOutcome {
+                ok: (200..400).contains(&status),
+                blocked_high_stakes: None,
+                output_for_model: out.clone(),
+                raw_output_for_human: out,
+                summary: format!("抓取 HTTP {}", status),
+                raw_chars: raw_len,
+                compressed_chars: comp_len,
+                attached_images: vec![],
+            }
+        }
+        Err(e) => err_outcome(e),
+    }
+}
+
+/// JS-rendered headless Chromium/Edge DOM dump + optional screenshot directly piped into Vision!
+pub fn run_browser_inspect(cwd: &Path, args: &Value) -> ToolRunOutcome {
+    let raw_url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let url = match validate_http_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => return err_outcome(e),
+    };
+    let take_screenshot = args.get("screenshot").and_then(|v| v.as_bool()).unwrap_or(false);
+    let Some(chrome_bin) = find_local_chromium() else {
+        return err_outcome("未检测到本机 Edge/Chrome，可先改用 `browser_fetch` 抓取静态内容".into());
+    };
+
+    let tmp_profile = std::env::temp_dir().join(format!("focusdeck-chrome-{}", &Uuid::new_v4().to_string()[..8]));
+    let _ = std::fs::create_dir_all(&tmp_profile);
+
+    // 1. Dump JS-rendered DOM with 20s hard timeout
+    let dom_html = run_chromium_cmd(
+        &chrome_bin,
+        &[
+            "--headless=new",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--virtual-time-budget=3000",
+            &format!("--user-data-dir={}", tmp_profile.display()),
+            "--dump-dom",
+            &url,
+        ],
+        20,
+    );
+
+    let mut attached = Vec::new();
+    let mut shot_note = String::new();
+    if take_screenshot {
+        let shot_dir = cwd.join(".focusdeck-captures");
+        let _ = std::fs::create_dir_all(&shot_dir);
+        let shot_path = shot_dir.join(format!("web_{}.png", &Uuid::new_v4().to_string()[..8]));
+        let tmp_profile_shot = std::env::temp_dir().join(format!("focusdeck-chrome-shot-{}", &Uuid::new_v4().to_string()[..8]));
+        let _ = std::fs::create_dir_all(&tmp_profile_shot);
+        let _ = run_chromium_cmd(
+            &chrome_bin,
+            &[
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--window-size=1280,800",
+                "--virtual-time-budget=3000",
+                &format!("--user-data-dir={}", tmp_profile_shot.display()),
+                &format!("--screenshot={}", shot_path.display()),
+                &url,
+            ],
+            20,
+        );
+        let _ = std::fs::remove_dir_all(&tmp_profile_shot);
+        if let Ok(att) = load_image_attachment(&shot_path, Some(&format!("browser:{}", url))) {
+            shot_note = format!("\n[已捕获网页视觉截图 {}x{} -> {}]", att.width, att.height, shot_path.display());
+            attached.push(att);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_profile);
+
+    match dom_html {
+        Ok(html) => {
+            let raw_len = html.len();
+            let (title, text, links) = html_to_clean_text(&html);
+            let mut out = format!(
+                "JS 渲染 DOM 抓取成功 | 标题: {}{}\n\n{}",
+                if title.is_empty() { "(无标题)" } else { &title },
+                shot_note,
+                text.chars().take(12_000).collect::<String>()
+            );
+            if !links.is_empty() {
+                out.push_str("\n\n[链接节选]\n");
+                for l in links.iter().take(8) {
+                    out.push_str(&format!("- {}\n", l));
+                }
+            }
+            let comp_len = out.len();
+            ToolRunOutcome {
+                ok: true,
+                blocked_high_stakes: None,
+                output_for_model: out.clone(),
+                raw_output_for_human: out,
+                summary: format!(
+                    "浏览器渲染{}",
+                    if attached.is_empty() { "" } else { " + 截图" }
+                ),
+                raw_chars: raw_len,
+                compressed_chars: comp_len,
+                attached_images: attached,
+            }
+        }
+        Err(e) => err_outcome(e),
+    }
+}
+
+/// Opens a URL in the user's visible default browser.
+pub fn run_browser_open(args: &Value) -> ToolRunOutcome {
+    let raw_url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let url = match validate_http_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => return err_outcome(e),
+    };
+    let res = if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "start", "", &url]).spawn()
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").arg(&url).spawn()
+    } else {
+        Command::new("xdg-open").arg(&url).spawn()
+    };
+    match res {
+        Ok(_) => {
+            let msg = format!("已在系统默认浏览器打开: {}", url);
+            ToolRunOutcome {
+                ok: true,
+                blocked_high_stakes: None,
+                output_for_model: msg.clone(),
+                raw_output_for_human: msg,
+                summary: "打开浏览器".into(),
+                raw_chars: 0,
+                compressed_chars: 0,
+                attached_images: vec![],
+            }
+        }
+        Err(e) => err_outcome(format!("打开系统浏览器失败: {}", e)),
+    }
+}
+
+fn run_chromium_cmd(bin: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动无头浏览器失败: {}", e))?;
+
+    let out_h = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            b
+        })
+    });
+    let err_h = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            b
+        })
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("无头浏览器执行超过 {} 秒已超时终止", timeout_secs));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("等待浏览器进程失败: {}", e)),
+        }
+    }
+
+    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let html = String::from_utf8_lossy(&stdout).to_string();
+    if html.trim().is_empty() && !stderr.is_empty() {
+        let err_s = String::from_utf8_lossy(&stderr).chars().take(240).collect::<String>();
+        return Err(format!("无头浏览器未返回 DOM: {}", err_s));
+    }
+    Ok(html)
+}

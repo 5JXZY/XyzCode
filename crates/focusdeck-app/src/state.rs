@@ -8,6 +8,7 @@ use focusdeck_core::git::{
 };
 use focusdeck_core::notify::all_channel_specs;
 use focusdeck_core::orchestrator::FocusOrchestrator;
+use focusdeck_core::tools::ImageAttachment;
 use focusdeck_core::types::{
     provider_presets, ComputeProfile, InteractionMode, VerbatimRecallHit, COORDINATOR_SESSION_ID,
 };
@@ -72,6 +73,7 @@ pub(crate) struct FocusDeckApp {
     // Chat state
     pub(crate) chat_input: String,
     pub(crate) selected_cli: String,
+    pub(crate) pending_images: Vec<ImageAttachment>,
 
     // Dispatch modal
     pub(crate) show_dispatch_modal: bool,
@@ -225,6 +227,7 @@ impl FocusDeckApp {
             ob_api_key: String::new(),
             chat_input: String::new(),
             selected_cli: String::new(),
+            pending_images: Vec::new(),
             show_dispatch_modal: false,
             d_title: String::new(),
             d_prompt: String::new(),
@@ -369,6 +372,7 @@ impl FocusDeckApp {
 
     pub(crate) fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {
         let orch = Arc::clone(&self.orch);
+        let images = std::mem::take(&mut self.pending_images);
         let cli = if self.selected_cli.is_empty() {
             None
         } else {
@@ -377,7 +381,10 @@ impl FocusDeckApp {
         let toast = Arc::clone(&self.toast);
         let ctx_clone = ctx.clone();
         self.rt.spawn(async move {
-            if let Err(e) = orch.send_chat(&prompt, cli.as_deref(), None).await {
+            if let Err(e) = orch
+                .send_chat_with_images(&prompt, images, cli.as_deref(), None)
+                .await
+            {
                 if let Ok(mut t) = toast.lock() {
                     *t = Some(format!("发送失败: {}", e));
                 }
