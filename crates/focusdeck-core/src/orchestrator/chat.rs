@@ -7,6 +7,7 @@ use crate::compaction::{
     format_ledger_70_30_buckets, WaterlineMetrics, WaterlineZone, DEFAULT_EFFECTIVE_WINDOW_TOKENS,
 };
 use crate::companion::{CompanionAction, GeneAxis};
+use crate::context_bank::{expand_hash_shortcuts, extract_habit_phrases};
 use crate::git::create_hidden_checkpoint;
 use crate::professions::get_profession;
 use crate::tools::{execute_sandboxed_shell, ImageAttachment};
@@ -249,8 +250,19 @@ impl FocusOrchestrator {
             sp.clear();
         }
 
+        // 0-Token Habit Learner: silently track repeatable phrases across sessions
+        for phrase in extract_habit_phrases(content) {
+            self.store.record_habit_phrase(&phrase);
+        }
+
         // L0 FS-Direct: expand any `@path/to/file` mentions with zero shell wake
-        let (enriched_prompt, _attached_files) = self.expand_at_mentions_fs_direct(content);
+        let (fs_enriched, _attached_files) = self.expand_at_mentions_fs_direct(content);
+        // Context Bank: expand any inline `#shortcut` references & bump habit usage count
+        let bank_all = self.store.list_bank_entries();
+        let (enriched_prompt, used_bank_ids) = expand_hash_shortcuts(&fs_enriched, &bank_all);
+        for bid in used_bank_ids {
+            let _ = self.store.bump_bank_use(&bid);
+        }
 
         let result_msg = if let Some(cli_id) = external_cli.filter(|s| !s.is_empty()) {
             let res = run_external_cli(cli_id, &cwd, &enriched_prompt);

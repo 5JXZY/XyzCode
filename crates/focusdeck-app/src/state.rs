@@ -3,6 +3,7 @@
 use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_texture, Palette};
 use eframe::egui;
 use focusdeck_core::companion::EggArchetype;
+use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::git::{
     get_workspace_diff, list_git_worktrees, list_workspace_entries, FileDiff, LiveWorktree,
     WorkspaceEntry,
@@ -25,6 +26,7 @@ pub(crate) enum MainTab {
     Workflows,
     Notify,
     Providers,
+    Bank,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,18 @@ pub(crate) struct FocusDeckApp {
     pub(crate) adopt_egg_archetype: EggArchetype,
     pub(crate) adopt_egg_nickname: String,
 
+    // Context Bank view state
+    pub(crate) bank_editing_id: Option<String>,
+    pub(crate) bank_shortcut: String,
+    pub(crate) bank_title: String,
+    pub(crate) bank_content: String,
+    pub(crate) bank_category: BankCategory,
+    pub(crate) bank_scope_repo: bool,
+    pub(crate) bank_pinned: bool,
+    pub(crate) bank_search: String,
+    pub(crate) bank_filter_cat: Option<BankCategory>,
+    pub(crate) bank_distill_preview: Option<String>,
+
     // Workflow form
     pub(crate) wf_title: String,
     pub(crate) wf_prompt: String,
@@ -185,6 +199,7 @@ impl FocusDeckApp {
             Some("workflows") => MainTab::Workflows,
             Some("notify") => MainTab::Notify,
             Some("providers") => MainTab::Providers,
+            Some("bank") => MainTab::Bank,
             _ => MainTab::Chat,
         };
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
@@ -279,6 +294,16 @@ impl FocusDeckApp {
             show_companion_hall,
             adopt_egg_archetype: comp_st.archetype,
             adopt_egg_nickname: comp_st.nickname,
+            bank_editing_id: None,
+            bank_shortcut: String::new(),
+            bank_title: String::new(),
+            bank_content: String::new(),
+            bank_category: BankCategory::Snippet,
+            bank_scope_repo: false,
+            bank_pinned: false,
+            bank_search: String::new(),
+            bank_filter_cat: None,
+            bank_distill_preview: None,
             wf_title: String::new(),
             wf_prompt: String::new(),
             wf_criteria: String::new(),

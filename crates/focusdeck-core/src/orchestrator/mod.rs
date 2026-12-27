@@ -12,6 +12,10 @@ use crate::agent::{detect_env_provider_keys, discover_cli_drivers};
 use crate::companion::{
     CompanionAction, CompanionRuntime, CompanionState, EggArchetype, GeneAxis,
 };
+use crate::context_bank::{
+    default_seed_entries, distill_context_l0, normalize_shortcut, rank_bank_entries, BankCategory,
+    BankEntry, DistillReport, HabitCandidate,
+};
 use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
@@ -89,6 +93,16 @@ impl FocusOrchestrator {
                 created_at: Utc::now().to_rfc3339(),
             };
             let _ = store.append_message(&welcome);
+        }
+
+        // Seed 6 out-of-the-box Context Bank entries on first initialization (never re-seeds if user intentionally cleared)
+        if store.get_meta("context_bank_seeded").is_none() {
+            if store.list_bank_entries().is_empty() {
+                for seed in default_seed_entries() {
+                    let _ = store.upsert_bank_entry(&seed);
+                }
+            }
+            let _ = store.set_meta("context_bank_seeded", "1");
         }
 
         let drivers = discover_cli_drivers();
@@ -223,6 +237,183 @@ impl FocusOrchestrator {
             );
         }
         Ok(st)
+    }
+
+    // ========================================================================
+    // Context Bank: Cross-Session Reusable Assets, L0 Distiller & Habit Engine
+    // ========================================================================
+
+    pub fn list_bank_entries(&self) -> Vec<BankEntry> {
+        self.store.list_bank_entries()
+    }
+
+    pub fn search_bank_entries(&self, query: &str, limit: usize) -> Vec<BankEntry> {
+        let ws = self.workspace_dir().to_string_lossy().to_string();
+        rank_bank_entries(&self.store.list_bank_entries(), query, Some(&ws), limit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_bank_entry(
+        &self,
+        existing_id: Option<&str>,
+        shortcut: &str,
+        title: &str,
+        category: BankCategory,
+        content: &str,
+        scope_current_repo: bool,
+        tags: Vec<String>,
+        pinned: bool,
+        distilled_from_chars: usize,
+    ) -> Result<BankEntry> {
+        let now = Utc::now().to_rfc3339();
+        let prev = existing_id
+            .and_then(|eid| self.store.list_bank_entries().into_iter().find(|e| e.id == eid));
+        let clean_title = if title.trim().is_empty() {
+            content.trim().chars().take(24).collect::<String>()
+        } else {
+            title.trim().to_string()
+        };
+        let sc = normalize_shortcut(shortcut, &clean_title);
+        let scope_workspace = if scope_current_repo {
+            Some(self.workspace_dir().to_string_lossy().to_string())
+        } else {
+            None
+        };
+        let entry = BankEntry {
+            id: prev
+                .as_ref()
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| format!("bank_{}", &Uuid::new_v4().to_string()[..8])),
+            shortcut: sc,
+            title: clean_title,
+            category,
+            content: content.trim().to_string(),
+            distilled_from_chars: if distilled_from_chars > 0 {
+                distilled_from_chars
+            } else {
+                content.trim().chars().count()
+            },
+            scope_workspace,
+            tags,
+            pinned,
+            use_count: prev.as_ref().map(|p| p.use_count).unwrap_or(0),
+            last_used_at: prev.as_ref().and_then(|p| p.last_used_at.clone()),
+            created_at: prev.as_ref().map(|p| p.created_at.clone()).unwrap_or_else(|| now.clone()),
+            updated_at: now,
+        };
+        self.store.upsert_bank_entry(&entry)?;
+        self.record_companion_merit(
+            CompanionAction::Compacting,
+            6,
+            GeneAxis::Guard,
+            Some(&format!("存入上下文银行 #{}", entry.shortcut)),
+        );
+        Ok(entry)
+    }
+
+    /// One-click L0 "抽丝剥茧" distill & deposit raw session text into Context Bank.
+    pub fn distill_and_save_to_bank(
+        &self,
+        title: &str,
+        raw_text: &str,
+        category: BankCategory,
+        scope_current_repo: bool,
+    ) -> Result<(BankEntry, DistillReport)> {
+        let report = distill_context_l0(raw_text);
+        let entry = self.save_bank_entry(
+            None,
+            "",
+            title,
+            category,
+            &report.distilled_text,
+            scope_current_repo,
+            vec!["抽丝剥茧".into()],
+            false,
+            report.original_chars,
+        )?;
+        Ok((entry, report))
+    }
+
+    pub fn withdraw_bank_entry(&self, id: &str) -> Option<BankEntry> {
+        let entry = self.store.bump_bank_use(id)?;
+        self.record_companion_merit(CompanionAction::Exploring, 3, GeneAxis::Explore, None);
+        Some(entry)
+    }
+
+    pub fn toggle_bank_pin(&self, id: &str) -> Result<bool> {
+        if let Some(mut e) = self.store.list_bank_entries().into_iter().find(|x| x.id == id) {
+            e.pinned = !e.pinned;
+            e.updated_at = Utc::now().to_rfc3339();
+            self.store.upsert_bank_entry(&e)?;
+            return Ok(e.pinned);
+        }
+        Ok(false)
+    }
+
+    pub fn delete_bank_entry(&self, id: &str) -> Result<()> {
+        self.store.delete_bank_entry(id)
+    }
+
+    pub fn list_habit_candidates(&self) -> Vec<HabitCandidate> {
+        let existing_contents: Vec<String> = self
+            .store
+            .list_bank_entries()
+            .into_iter()
+            .map(|e| e.content.to_lowercase())
+            .collect();
+        self.store
+            .list_habit_candidates(3)
+            .into_iter()
+            .filter(|h| !existing_contents.iter().any(|c| c.contains(&h.phrase.to_lowercase())))
+            .collect()
+    }
+
+    pub fn promote_habit_to_bank(&self, phrase: &str, shortcut: &str) -> Result<BankEntry> {
+        let title: String = phrase.chars().take(20).collect();
+        let entry = self.save_bank_entry(
+            None,
+            shortcut,
+            &title,
+            BankCategory::Snippet,
+            phrase,
+            false,
+            vec!["习惯沉淀".into()],
+            false,
+            phrase.chars().count(),
+        )?;
+        let _ = self.store.dismiss_habit_phrase(phrase);
+        Ok(entry)
+    }
+
+    pub fn dismiss_habit(&self, phrase: &str) -> Result<()> {
+        self.store.dismiss_habit_phrase(phrase)
+    }
+
+    /// Exports shareable `context-bank.json` for teammates (zero secrets!).
+    pub fn export_bank_json(&self, custom_path: Option<&Path>) -> Result<PathBuf> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("context-bank.json"));
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let entries = self.store.list_bank_entries();
+        std::fs::write(&path, serde_json::to_string_pretty(&entries)?)?;
+        Ok(path)
+    }
+
+    /// Imports shared `context-bank.json` from teammates (upserts cleanly without duplicates).
+    pub fn import_bank_json(&self, custom_path: Option<&Path>) -> Result<usize> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("context-bank.json"));
+        let raw = std::fs::read_to_string(&path)?;
+        let entries: Vec<BankEntry> = serde_json::from_str(&raw)?;
+        let count = entries.len();
+        for e in entries {
+            self.store.upsert_bank_entry(&e)?;
+        }
+        Ok(count)
     }
 
     pub fn workspace_dir(&self) -> PathBuf {

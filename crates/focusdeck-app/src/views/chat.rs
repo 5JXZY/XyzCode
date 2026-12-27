@@ -8,6 +8,7 @@ use crate::widgets::{
     rich_markdown_block, studio_text_input, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::professions::get_profession;
 use focusdeck_core::tools::{desktop::run_desktop_screenshot, load_image_attachment};
 use focusdeck_core::types::{
@@ -372,6 +373,21 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                             Err(e) => self.set_toast(format!("原子分叉失败: {}", e)),
                                         }
                                     }
+                                    if orca_icon_action(ui, p, NavIcon::Brain, "存银行", None)
+                                        .on_hover_text("L0 抽丝剥茧提纯并存入上下文银行，供其他会话 `#` 秒调")
+                                        .clicked()
+                                    {
+                                        let title = format!("Turn #{} 提纯上下文", m.turn);
+                                        match self.orch.distill_and_save_to_bank(&title, &m.content, BankCategory::SessionPattern, false) {
+                                            Ok((entry, rpt)) => {
+                                                self.set_toast(format!(
+                                                    "已抽丝剥茧存入银行 #{}（压缩 {}%，省约 {} Token）",
+                                                    entry.shortcut, rpt.saved_pct, rpt.estimated_tokens_saved
+                                                ));
+                                            }
+                                            Err(e) => self.set_toast(format!("存入银行失败: {}", e)),
+                                        }
+                                    }
                                     ui.label(
                                         RichText::new(format!(
                                             "{} · Turn #{}",
@@ -481,6 +497,41 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     ui.add_space(4.0);
                 }
 
+                // Context Bank `#shortcut` instant autocomplete popup (sorted by habit use_count & recency!)
+                let hash_query = self.chat_input.rsplit_once('#').and_then(|(prefix, tail)| {
+                    if !tail.contains(' ') && !tail.contains('\n') && (prefix.is_empty() || prefix.ends_with(char::is_whitespace)) {
+                        Some(tail.to_string())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(hq) = hash_query {
+                    let bank_hits = self.orch.search_bank_entries(&hq, 5);
+                    if !bank_hits.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                            ui.label(RichText::new("#上下文银行:").color(p.accent_fg).strong().size(10.8));
+                            for entry in bank_hits {
+                                let label = format!("#{} {}", entry.shortcut, truncate_chars(&entry.title, 10));
+                                if btn_secondary(ui, p, &label)
+                                    .on_hover_text(&entry.content)
+                                    .clicked()
+                                {
+                                    if let Some(pos) = self.chat_input.rfind('#') {
+                                        self.chat_input.truncate(pos);
+                                    }
+                                    if let Some(w) = self.orch.withdraw_bank_entry(&entry.id) {
+                                        self.chat_input.push_str(&w.content);
+                                        self.chat_input.push(' ');
+                                        self.set_toast(format!("已从上下文银行支取 #{}", w.shortcut));
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+
                 // Pending Vision Image Attachments strip (above Composer when user attaches image / screenshot)
                 if !self.pending_images.is_empty() {
                     let mut remove_idx = None;
@@ -518,9 +569,9 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
                             let hint = if self.orch.mode() == InteractionMode::Direct {
-                                "Ask anything (K=1 单线直聊 · 零协调税), Ctrl+Enter 发送..."
+                                "Ask anything (K=1 直聊), @ 引用文件, # 支取上下文银行..."
                             } else {
-                                "Ask anything, @ to mention files, Ctrl+K 拆单并行..."
+                                "Ask anything, @ 引用文件, # 支取上下文银行, Ctrl+K 拆单并行..."
                             };
                             let te = ui.add(
                                 egui::TextEdit::multiline(&mut self.chat_input)

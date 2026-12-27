@@ -6,6 +6,7 @@
 //! - Hidden Git Checkpoints, 5-Minute Execution Traces, L5 Self-Harness Proposals
 //! - Durable `command_id` Idempotency Receipts (eliminates duplicate side effects!)
 
+use crate::context_bank::{normalize_shortcut, BankEntry, HabitCandidate};
 use crate::types::{
     ChatMessage, CustomWorkflow, DeadEndEntry, DecoupledTelemetry, GitCheckpoint,
     GuardrailSettings, L5Proposal, LedgerEntry, NotifyChannelConfig, OutboxItem, OutboxLevel,
@@ -143,6 +144,31 @@ impl FocusStore {
                 attach_ms INTEGER NOT NULL DEFAULT 0,
                 handoff_ms INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS context_bank (
+                id TEXT PRIMARY KEY,
+                shortcut TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                use_count INTEGER NOT NULL DEFAULT 0,
+                json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS context_bank_fts USING fts5(
+                entry_id UNINDEXED,
+                shortcut,
+                title,
+                content,
+                tokenize='unicode61'
+            );
+
+            CREATE TABLE IF NOT EXISTS habit_phrases (
+                phrase_key TEXT PRIMARY KEY,
+                phrase TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 1,
+                dismissed INTEGER NOT NULL DEFAULT 0,
+                last_seen_at TEXT NOT NULL
             );
             ",
         )?;
@@ -846,6 +872,116 @@ impl FocusStore {
     pub fn delete_notify_channel(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // ---- Context Bank (SQLite WAL + FTS5 + 0-Token Habit Phrases) ----
+
+    pub fn upsert_bank_entry(&self, entry: &BankEntry) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let raw = serde_json::to_string(entry)?;
+        conn.execute(
+            "INSERT INTO context_bank(id, shortcut, pinned, use_count, json, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET shortcut=excluded.shortcut, pinned=excluded.pinned, use_count=excluded.use_count, json=excluded.json, updated_at=excluded.updated_at",
+            params![
+                entry.id,
+                entry.shortcut,
+                if entry.pinned { 1 } else { 0 },
+                entry.use_count,
+                raw,
+                entry.updated_at
+            ],
+        )?;
+        conn.execute("DELETE FROM context_bank_fts WHERE entry_id = ?1", params![entry.id])?;
+        conn.execute(
+            "INSERT INTO context_bank_fts(entry_id, shortcut, title, content) VALUES(?1, ?2, ?3, ?4)",
+            params![entry.id, entry.shortcut, entry.title, entry.content],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_bank_entries(&self) -> Vec<BankEntry> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT json FROM context_bank ORDER BY pinned DESC, use_count DESC, updated_at DESC LIMIT 200",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|s| serde_json::from_str(&s).ok())
+            .collect()
+    }
+
+    pub fn delete_bank_entry(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM context_bank WHERE id = ?1", params![id])?;
+        conn.execute("DELETE FROM context_bank_fts WHERE entry_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn bump_bank_use(&self, id: &str) -> Option<BankEntry> {
+        let mut all = self.list_bank_entries();
+        if let Some(entry) = all.iter_mut().find(|e| e.id == id) {
+            entry.use_count += 1;
+            let now = Utc::now().to_rfc3339();
+            entry.last_used_at = Some(now.clone());
+            entry.updated_at = now;
+            let cloned = entry.clone();
+            let _ = self.upsert_bank_entry(&cloned);
+            return Some(cloned);
+        }
+        None
+    }
+
+    pub fn record_habit_phrase(&self, phrase: &str) {
+        let key = phrase.trim().to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO habit_phrases(phrase_key, phrase, count, dismissed, last_seen_at)
+             VALUES(?1, ?2, 1, 0, ?3)
+             ON CONFLICT(phrase_key) DO UPDATE SET count = count + 1, last_seen_at = excluded.last_seen_at",
+            params![key, phrase.trim(), now],
+        );
+    }
+
+    pub fn list_habit_candidates(&self, min_count: u32) -> Vec<HabitCandidate> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT phrase, count, last_seen_at FROM habit_phrases WHERE dismissed = 0 AND count >= ?1 ORDER BY count DESC, last_seen_at DESC LIMIT 8",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![min_count], |r| {
+            let phrase: String = r.get(0)?;
+            let count: u32 = r.get(1)?;
+            let last_seen_at: String = r.get(2)?;
+            Ok(HabitCandidate {
+                suggested_shortcut: normalize_shortcut("", &phrase),
+                phrase,
+                count,
+                last_seen_at,
+            })
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+    }
+
+    pub fn dismiss_habit_phrase(&self, phrase: &str) -> Result<()> {
+        let key = phrase.trim().to_lowercase();
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE habit_phrases SET dismissed = 1 WHERE phrase_key = ?1", params![key])?;
         Ok(())
     }
 }

@@ -78,6 +78,11 @@ impl FocusDeckApp {
                     if app_rail_icon_btn(ui, p, NavIcon::Sliders, "模型 BYOK · CLI · 护栏 (Ctrl+7)", self.tab == MainTab::Providers, prov_dot) {
                         self.tab = MainTab::Providers;
                     }
+                    ui.add_space(4.0);
+                    let habit_dot = if !self.orch.list_habit_candidates().is_empty() { Some(p.orange) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Brain, "上下文银行 · 快捷输入 & 抽丝剥茧 (Ctrl+8)", self.tab == MainTab::Bank, habit_dot) {
+                        self.tab = MainTab::Bank;
+                    }
                 });
 
                 // Bottom Rail: Theme Toggle + Live Mini Digital Egg / Pet Companion Avatar
@@ -249,6 +254,10 @@ impl FocusDeckApp {
                             }
                             if orca_sub_row(ui, p, NavIcon::Shield, "7 大金矿 & 体检", "16诊", self.tab == MainTab::Goldmines) {
                                 self.tab = MainTab::Goldmines;
+                            }
+                            let bank_cnt = self.orch.list_bank_entries().len();
+                            if orca_sub_row(ui, p, NavIcon::Brain, "上下文银行 (#)", &format!("{}", bank_cnt), self.tab == MainTab::Bank) {
+                                self.tab = MainTab::Bank;
                             }
                             for t in tasks.iter().take(3) {
                                 if orca_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {

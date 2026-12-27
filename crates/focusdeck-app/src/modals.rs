@@ -22,6 +22,27 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                 ui.add_space(6.0);
                 ui.label(RichText::new("无损任务说明（自动注入职业红线 + 70/30 账本 + Dead-End 墓碑）").color(p.fg_muted).size(11.8));
                 studio_multiline_input(ui, p, &mut self.d_prompt, "描述清晰目标与约束...", 3);
+                // Quick-inject from Context Bank directly into background Worker dispatch!
+                let top_bank = self.orch.search_bank_entries("", 4);
+                if !top_bank.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("从上下文银行注入:").color(p.fg_subtle).size(10.8));
+                        for b in top_bank {
+                            if btn_ghost(ui, p, &format!("#{}", b.shortcut))
+                                .on_hover_text(&b.content)
+                                .clicked()
+                            {
+                                if let Some(w) = self.orch.withdraw_bank_entry(&b.id) {
+                                    if !self.d_prompt.trim().is_empty() {
+                                        self.d_prompt.push('\n');
+                                    }
+                                    self.d_prompt.push_str(&w.content);
+                                }
+                            }
+                        }
+                    });
+                }
                 ui.add_space(6.0);
                 ui.label(RichText::new("验收标准 / 允许修改文件 / 并行 ALL 校验命令").color(p.fg_muted).size(11.8));
                 studio_text_input(ui, p, &mut self.d_criteria, "验收标准", false, f32::INFINITY);
@@ -199,6 +220,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "Ctrl 2"),
                     ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Ctrl 4"),
                     ("open_providers", "跳转到 BYOK 模型配置 & 本机 CLI 驱动", "Ctrl 7"),
+                    ("open_bank", "打开上下文银行 · 快捷输入 & 抽丝剥茧", "Ctrl 8"),
                     ("open_pet", "打开数码蛋进化殿堂 & 工程基因图鉴", "PET"),
                 ];
 
@@ -284,6 +306,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                             Err(e) => self.set_toast(format!("导出失败: {}", e)),
                         },
                         "open_providers" => self.tab = MainTab::Providers,
+                        "open_bank" => self.tab = MainTab::Bank,
                         "open_pet" => {
                             if self.orch.companion_state().adopted {
                                 self.show_companion_hall = true;

@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod compaction;
 pub mod companion;
+pub mod context_bank;
 pub mod git;
 pub mod goldmines;
 pub mod notify;
@@ -1092,5 +1093,72 @@ mod tests {
         assert!(gen2.hall_of_fame[0].contains("炽小龙"));
 
         let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_context_bank_seed_l0_distill_hash_expansion_habits_and_json_share() {
+        use crate::context_bank::{
+            distill_context_l0, expand_hash_shortcuts, extract_habit_phrases, BankCategory,
+        };
+
+        let state1 = std::env::temp_dir().join(format!("focusdeck-bank1-{}", Uuid::new_v4()));
+        let state2 = std::env::temp_dir().join(format!("focusdeck-bank2-{}", Uuid::new_v4()));
+        let orch = FocusOrchestrator::open(Some(state1.clone()), None).unwrap();
+
+        // 1. Auto-seeded 6 out-of-the-box engineering snippets
+        let seeds = orch.list_bank_entries();
+        assert!(seeds.len() >= 6);
+        assert!(seeds.iter().any(|e| e.shortcut == "min-diff"));
+        assert!(seeds.iter().any(|e| e.shortcut == "root-cause"));
+
+        // 2. L0 "抽丝剥茧" Surgical Distiller strips boilerplate and extracts paths, commands, errors & rules
+        let noisy_log = "\
+你好，麻烦帮我看一下这个问题谢谢\n\
+Compiling focusdeck-core v1.1.0\n\
+Compiling focusdeck-app v1.1.0\n\
+error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs\n\
+严禁修改已有测试文件，必须只做最小修复\n\
+请运行 cargo test --workspace 确认全部通过\n\
+";
+        let rpt = distill_context_l0(noisy_log);
+        assert!(rpt.distilled_text.contains("crates/focusdeck-core/src/orchestrator/chat.rs"));
+        assert!(rpt.distilled_text.contains("cargo test --workspace"));
+        assert!(rpt.distilled_text.contains("严禁修改已有测试文件"));
+        assert!(!rpt.distilled_text.contains("Compiling focusdeck-core"));
+
+        // 3. Inline `#shortcut` expansion & withdraw counter bump
+        let (expanded, ids) = expand_hash_shortcuts("请按 #min-diff 修复这个 bug", &seeds);
+        assert_eq!(ids.len(), 1);
+        assert!(expanded.contains("严禁修改或删除 Git HEAD 中已有的测试用例"));
+        let bumped = orch.withdraw_bank_entry(&ids[0]).unwrap();
+        assert!(bumped.use_count >= 2);
+
+        // 4. 0-Token Habit Engine detects phrases repeated >= 3 times & promotes to bank
+        let repeated = "排查问题前请先列出最小复现步骤和精确行号";
+        for _ in 0..3 {
+            for p in extract_habit_phrases(repeated) {
+                orch.store.record_habit_phrase(&p);
+            }
+        }
+        let habits = orch.list_habit_candidates();
+        assert!(habits.iter().any(|h| h.phrase == repeated && h.count >= 3));
+        let promoted = orch.promote_habit_to_bank(repeated, "my-repro").unwrap();
+        assert_eq!(promoted.shortcut, "my-repro");
+        assert!(orch.list_habit_candidates().is_empty());
+
+        // 5. Team-shareable `context-bank.json` export & cross-instance import
+        let (_, _) = orch
+            .distill_and_save_to_bank("调试复现包", noisy_log, BankCategory::DebugContext, false)
+            .unwrap();
+        let json_path = state1.join("context-bank.json");
+        let exported = orch.export_bank_json(Some(&json_path)).unwrap();
+
+        let orch2 = FocusOrchestrator::open(Some(state2.clone()), None).unwrap();
+        let imported_cnt = orch2.import_bank_json(Some(&exported)).unwrap();
+        assert!(imported_cnt >= 8);
+        assert!(orch2.list_bank_entries().iter().any(|e| e.shortcut == "my-repro"));
+
+        let _ = fs::remove_dir_all(&state1);
+        let _ = fs::remove_dir_all(&state2);
     }
 }

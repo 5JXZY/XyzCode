@@ -11,6 +11,7 @@
 
 use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
+use focusdeck_core::context_bank::{distill_context_l0, BankCategory};
 use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::tools::{
@@ -216,6 +217,68 @@ async fn main() -> Result<()> {
         "import-settings" => {
             let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
             println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
+        }
+        "bank" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let list = orch.list_bank_entries();
+                    println!("=== FocusDeck 上下文银行 ({} 条可复用资产) ===", list.len());
+                    for e in list {
+                        let pin = if e.pinned { "★ " } else { "" };
+                        println!(
+                            "- {}#{:<14} [{}] {} (使用 {} 次)",
+                            pin,
+                            e.shortcut,
+                            e.category.label(),
+                            e.title,
+                            e.use_count
+                        );
+                    }
+                    let habits = orch.list_habit_candidates();
+                    if !habits.is_empty() {
+                        println!("\n[习惯候选 ({} 条重复 ≥3 次)]", habits.len());
+                        for h in habits {
+                            println!("- ({}次) #{} -> {}", h.count, h.suggested_shortcut, h.phrase);
+                        }
+                    }
+                }
+                "search" => {
+                    let q = args[2..].join(" ");
+                    let hits = orch.search_bank_entries(&q, 10);
+                    for e in hits {
+                        println!("#{} [{}] {}\n  {}\n", e.shortcut, e.category.label(), e.title, e.content);
+                    }
+                }
+                "add" => {
+                    if args.len() < 4 {
+                        eprintln!("用法: focusdeck bank add <shortcut> <title> <content>");
+                        std::process::exit(1);
+                    }
+                    let sc = &args[2];
+                    let title = &args[3];
+                    let body = if args.len() > 4 { args[4..].join(" ") } else { title.clone() };
+                    let e = orch.save_bank_entry(None, sc, title, BankCategory::Snippet, &body, false, vec![], false, 0)?;
+                    println!("已存入上下文银行: #{} ({})", e.shortcut, e.title);
+                }
+                "distill" => {
+                    let raw = args[2..].join(" ");
+                    let rpt = distill_context_l0(&raw);
+                    println!(
+                        "抽丝剥茧完成: {} -> {} 字符 (压缩 {}% · 省约 {} Token)\n{}",
+                        rpt.original_chars, rpt.distilled_chars, rpt.saved_pct, rpt.estimated_tokens_saved, rpt.distilled_text
+                    );
+                }
+                "export" => {
+                    let p = orch.export_bank_json(args.get(2).map(std::path::Path::new))?;
+                    println!("已导出团队共享上下文银行: {}", p.display());
+                }
+                "import" => {
+                    let n = orch.import_bank_json(args.get(2).map(std::path::Path::new))?;
+                    println!("已导入 {} 条上下文银行资产", n);
+                }
+                _ => println!("用法: focusdeck bank [list | search <q> | add <shortcut> <title> <text> | distill <text> | export | import]"),
+            }
         }
         "pet" => {
             let st = orch.companion_state();
