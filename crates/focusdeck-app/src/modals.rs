@@ -3,20 +3,35 @@
 use crate::state::{CompanionHallTab, FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider, rich_markdown_block,
-    studio_multiline_input, studio_text_input,
+    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider, pill_badge,
+    rich_markdown_block, studio_multiline_input, studio_text_input, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use focusdeck_core::companion::FloatingPetMode;
 use focusdeck_core::git::create_named_worktree;
+use focusdeck_core::oracle::{format_eta_range, OracleRiskLevel};
 use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode, COORDINATOR_SESSION_ID};
 
-impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui::Context, p: &Palette) {
-        egui::Window::new("+ 派发后台隔离 Worker 任务")
+impl FocusDeckApp {
+    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        egui::Window::new("dispatch_worker_sheet")
+            .title_bar(false)
             .collapsible(false)
             .resizable(true)
-            .default_width(520.0)
+            .default_width(540.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("+ 派发后台隔离 Worker 任务").color(p.fg).strong().size(15.0));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "×").clicked() {
+                            self.show_dispatch_modal = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                hairline_divider(ui, p);
+                ui.add_space(8.0);
                 ui.label(RichText::new("任务标题").color(p.fg_muted).size(11.8));
                 studio_text_input(ui, p, &mut self.d_title, "20 字以内简短目标", false, f32::INFINITY);
                 ui.add_space(6.0);
@@ -71,6 +86,35 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ui.add_space(4.0);
                     studio_text_input(ui, p, &mut self.d_remote_target, "远端 SSH/GPU 目标（如 ubuntu@gpu-box）", false, f32::INFINITY);
                 }
+                // Live 0-Token Embedded Pre-Flight Task Oracle Forecast!
+                if !self.d_prompt.trim().is_empty() {
+                    let f_list: Vec<String> = self.d_files.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                    let c_list: Vec<String> = self.d_checks.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                    let pred = self.orch.predict_draft_oracle(&self.d_prompt, &f_list, &c_list, self.d_compute_profile);
+                    let r_tone = match pred.risk_level {
+                        OracleRiskLevel::Low => Tone::Success,
+                        OracleRiskLevel::Medium => Tone::Warning,
+                        OracleRiskLevel::High => Tone::Danger,
+                    };
+                    ui.add_space(8.0);
+                    Frame::NONE
+                        .fill(p.card_elevated)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(ui, p, "预言机 0-Token", Tone::Brand);
+                                pill_badge(ui, p, &format!("ETA {}", format_eta_range(pred.eta_p50_secs, pred.eta_p90_secs)), Tone::Neutral);
+                                pill_badge(ui, p, &format!("通过率 {}% · {}", pred.predicted_pass_pct, pred.risk_level.label()), r_tone);
+                                pill_badge(ui, p, &format!("~{:.1}k τ", pred.expected_tau as f64 / 1000.0), Tone::Neutral);
+                            });
+                            if let Some(reason) = pred.risk_reasons.first() {
+                                ui.add_space(3.0);
+                                ui.label(RichText::new(reason).color(p.fg_muted).size(10.8));
+                            }
+                        });
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.d_flagship, "强制旗舰模型");
@@ -105,12 +149,24 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
     }
 
     pub(crate) fn render_worktree_modal(&mut self, ctx: &egui::Context, p: &Palette) {
-        egui::Window::new("+ 新建隔离 Git Worktree（Orca 并行分支）")
+        egui::Window::new("new_worktree_sheet")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(440.0)
+            .default_width(450.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("+ 新建隔离 Git Worktree 分支").color(p.fg).strong().size(14.8));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "×").clicked() {
+                            self.show_worktree_modal = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                hairline_divider(ui, p);
+                ui.add_space(8.0);
                 ui.label(RichText::new("新分支名（将在 .focusdeck-worktrees/ 创建独立目录）").color(p.fg_muted).size(11.8));
                 studio_text_input(ui, p, &mut self.wt_branch_name, "例如：feat/auth-refactor", false, f32::INFINITY);
                 ui.add_space(8.0);
@@ -205,6 +261,9 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                 let q = self.cmd_palette_query.trim().to_lowercase();
                 let all_commands: Vec<(&str, &str, &str)> = vec![
                     ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K"),
+                    ("toggle_side", "开关零污染临时旁白抽屉 (/side)", "/side"),
+                    ("new_part", "开启新对话分节（保留 FTS5 原文与 70/30 记忆）", "/new-part"),
+                    ("cycle_float_pet", "切换右下角悬浮电子宠物（桌面悬浮 ↔ 窗内 ↔ 关闭）", "FLOAT"),
                     ("new_worktree", "新建隔离 Git Worktree 分支（支持 Setup 脚本）", "+ 分支"),
                     ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Ctrl J"),
                     ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Ctrl \\"),
@@ -214,14 +273,16 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "/compact"),
                     ("l5_evolve", "运行 L5 护栏自进化分析", "/evolve"),
                     ("digest", "生成零 Token 工作日报", "/digest"),
-                    ("export_settings", "导出无密便携配置 (Orca settings.json)", "JSON"),
+                    ("export_settings", "导出无密便携配置 (settings.json)", "JSON"),
                     ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
-                    ("toggle_theme", "切换明暗主题：胡桃木深色 ↔ 暖棉纸浅色", "/theme"),
+                    ("toggle_theme", "切换明暗主题：晴空瓷白 ↔ 星夜冰川（含双主题徽标）", "/theme"),
                     ("open_cockpit", "打开专注拍板台与任务预言机", "Ctrl 2"),
                     ("open_goldmines", "打开质量与安全体检", "Ctrl 4"),
+                    ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 6"),
                     ("open_providers", "打开模型与驱动配置", "Ctrl 7"),
                     ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
-                    ("open_pet", "打开宠物伙伴与孵化巢", "PET"),
+                    ("open_gateway", "打开安全保险箱 · 能力包 · 本地网关与远端配对", "Ctrl 9"),
+                    ("open_pet", "打开典藏数码蛋孵化殿与宠物伙伴", "PET"),
                     ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
                     ("open_pet_studio", "打开工坊软装、随身配饰与盲盒礼盒", "DECOR"),
                     ("open_pet_pasture", "打开 3 宠牧场、抛球解压、小黄鸭排错与技能", "PASTURE"),
@@ -305,13 +366,33 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     self.show_cmd_palette = false;
                     match cmd {
                         "dispatch" => self.show_dispatch_modal = true,
+                        "toggle_side" => {
+                            self.tab = MainTab::Chat;
+                            self.show_side_drawer = !self.show_side_drawer;
+                        }
+                        "new_part" => match self.orch.start_new_conversation_part(None) {
+                            Ok(_) => self.set_toast("已开启新分节 (/new-part)，长期记忆与 FTS5 完整保留"),
+                            Err(e) => self.set_toast(format!("新分节失败: {}", e)),
+                        },
+                        "cycle_float_pet" => {
+                            let cur = self.orch.companion_state().floating_mode;
+                            let next = match cur {
+                                FloatingPetMode::DesktopCorner => FloatingPetMode::WindowCorner,
+                                FloatingPetMode::WindowCorner => FloatingPetMode::Off,
+                                FloatingPetMode::Off => FloatingPetMode::DesktopCorner,
+                            };
+                            let _ = self.orch.set_floating_pet_mode(next);
+                            self.set_toast(format!("悬浮电子宠物已切换为：{}", next.label_zh()));
+                        }
                         "new_worktree" => self.show_worktree_modal = true,
                         "export_settings" => match self.orch.export_portable_settings(None) {
                             Ok(path) => self.set_toast(format!("已导出无密配置: {}", path.display())),
                             Err(e) => self.set_toast(format!("导出失败: {}", e)),
                         },
+                        "open_notify" => self.tab = MainTab::Notify,
                         "open_providers" => self.tab = MainTab::Providers,
                         "open_bank" => self.tab = MainTab::Bank,
+                        "open_gateway" => self.tab = MainTab::Gateway,
                         "open_pet" => {
                             self.companion_hall_tab = CompanionHallTab::Partner;
                             if self.orch.companion_state().adopted {

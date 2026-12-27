@@ -307,10 +307,18 @@ impl FocusDeckApp {
                                 self.tab = MainTab::Workflows;
                             }
 
-                            let ch_sub = if channels.is_empty() {
-                                "桌面弹窗 · 14 种推送渠道".into()
+                            let unread_ntf = self.orch.unread_notification_count();
+                            let ch_sub = if unread_ntf > 0 {
+                                format!("{} 条未读站内提醒 · {} 渠道", unread_ntf, channels.len())
+                            } else if channels.is_empty() {
+                                "站内箱 · 桌面弹窗 · 14 渠道".into()
                             } else {
                                 format!("已连 {} 个提醒渠道", channels.len())
+                            };
+                            let ntf_badge = if unread_ntf > 0 {
+                                format!("{}未读", unread_ntf)
+                            } else {
+                                channels.len().to_string()
                             };
                             if orca_bot_row(
                                 ui,
@@ -320,8 +328,8 @@ impl FocusDeckApp {
                                 p.success_fg,
                                 "消息提醒",
                                 &ch_sub,
-                                &channels.len().to_string(),
-                                None,
+                                &ntf_badge,
+                                if unread_ntf > 0 { Some(p.orange) } else { None },
                                 self.tab == MainTab::Notify,
                             ) {
                                 self.tab = MainTab::Notify;
@@ -345,6 +353,27 @@ impl FocusDeckApp {
                                 self.tab == MainTab::Providers,
                             ) {
                                 self.tab = MainTab::Providers;
+                            }
+
+                            let gw_on = self.orch.gateway_addr().is_some();
+                            let gw_sub = if gw_on {
+                                "本地网关运行中 · MCP 就绪"
+                            } else {
+                                "保险箱 · 能力包 · 网关与配对"
+                            };
+                            if orca_bot_row(
+                                ui,
+                                p,
+                                "GW",
+                                p.card_elevated,
+                                p.accent_fg,
+                                "安全与网关",
+                                gw_sub,
+                                if gw_on { "ON" } else { "OFF" },
+                                if gw_on { Some(p.success) } else { None },
+                                self.tab == MainTab::Gateway,
+                            ) {
+                                self.tab = MainTab::Gateway;
                             }
 
                             ui.add_space(10.0);

@@ -12,12 +12,14 @@
 use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
 use focusdeck_core::capabilities::PackMode;
+use focusdeck_core::companion::FloatingPetMode;
 use focusdeck_core::context_bank::{distill_context_l0, BankCategory};
 use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
 use focusdeck_core::local_gateway::{
     create_scoped_api_token, generate_remote_pairing_code, list_api_tokens, list_paired_devices,
     revoke_api_token, revoke_paired_device, DEFAULT_GATEWAY_PORT,
 };
+use focusdeck_core::notify::NotifyEventKind;
 use focusdeck_core::oracle::{format_eta_range, MoveCondition, MoveStatus};
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::tools::{
@@ -693,9 +695,84 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        "notify" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("inbox");
+            match sub {
+                "test" => {
+                    let rec = orch.dispatch_notification(
+                        NotifyEventKind::SystemTest,
+                        "XyzCode CLI 提醒自测",
+                        "站内箱、桌面弹窗与外部渠道策略联调完成。",
+                    );
+                    println!("已发送测试提醒 (#{}) -> {}", rec.id, rec.delivery_results.join(" | "));
+                }
+                "policy" => {
+                    let pol = orch.notify_policy();
+                    println!(
+                        "提醒策略: 桌面弹窗={} | 站内箱={} | L2={} | 高危={} | 免打扰={} ({:02}:00-{:02}:00, 高危穿透={})",
+                        pol.desktop_popup_enabled,
+                        pol.in_app_feed_enabled,
+                        pol.on_l2_decision,
+                        pol.on_high_stakes,
+                        pol.quiet_hours_enabled,
+                        pol.quiet_start_hour,
+                        pol.quiet_end_hour,
+                        pol.urgent_bypass_quiet
+                    );
+                }
+                _ => {
+                    let inbox = orch.list_notifications();
+                    println!("=== 站内通知箱 ({} 条，未读 {} 条) ===", inbox.len(), orch.unread_notification_count());
+                    for n in inbox.iter().take(10) {
+                        println!("- [{}|{}] {} — {}", n.kind.label_zh(), if n.read { "已读" } else { "未读" }, n.title, n.body);
+                    }
+                }
+            }
+        }
+        "draft-oracle" => {
+            let prompt = args[1..].join(" ");
+            if prompt.trim().is_empty() {
+                eprintln!("用法: xyzcode draft-oracle <打算执行的任务描述>");
+                std::process::exit(1);
+            }
+            let pred = orch.predict_draft_oracle(&prompt, &[], &[], orch.default_compute_spec().profile);
+            println!("=== 派单前 0-Token 草案预言 ===");
+            println!("预估 ETA: {} | 一次通过率: {}% ({}) | 预计消耗: ~{:.1}k τ", format_eta_range(pred.eta_p50_secs, pred.eta_p90_secs), pred.predicted_pass_pct, pred.risk_level.label(), pred.expected_tau as f64 / 1000.0);
+            println!("结论: {}", pred.expected_outcome);
+            for r in pred.risk_reasons {
+                println!("- 风险/建议: {}", r);
+            }
+        }
+        "bank-stats" => {
+            let st = orch.bank_stats();
+            println!(
+                "上下文银行统计: 资产 {} 条（置顶 {} / 本仓 {}）| 累计复用 {} 次 | 预计节省 ~{} Token",
+                st.total_entries, st.pinned_count, st.repo_scoped_count, st.total_uses, st.estimated_tokens_saved
+            );
+        }
+        "pet-float" => {
+            let mode_s = args.get(1).map(String::as_str).unwrap_or("status");
+            match mode_s {
+                "desktop" => {
+                    let _ = orch.set_floating_pet_mode(FloatingPetMode::DesktopCorner)?;
+                    println!("右下角悬浮电子宠物已切换为：桌面置顶悬浮");
+                }
+                "window" => {
+                    let _ = orch.set_floating_pet_mode(FloatingPetMode::WindowCorner)?;
+                    println!("右下角悬浮电子宠物已切换为：窗内右下角悬浮");
+                }
+                "off" => {
+                    let _ = orch.set_floating_pet_mode(FloatingPetMode::Off)?;
+                    println!("已关闭右下角悬浮电子宠物");
+                }
+                _ => {
+                    println!("当前悬浮电子宠物模式：{}", orch.companion_state().floating_mode.label_zh());
+                }
+            }
+        }
         _ => {
-            println!("XyzCode CLI (100% Pure Rust)");
-            println!("子命令: status | doctor | selftest | side <q> | new-part [title] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
+            println!("XyzCode CLI (100% Pure Rust v1.2.0)");
+            println!("子命令: status | doctor | selftest | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }
     Ok(())

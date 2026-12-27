@@ -1,51 +1,66 @@
-# FocusDeck Studio (100% Pure Rust · Orca Edition)
+# XyzCode (v1.2.0 · 100% Pure Rust Native AI Focus Workbench)
 
-> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面专注工作台（`~9.6 MB`），专为多并发 AI Agent 工程协作打造。
-
-## 核心亮点
-
-### 1. 1:1 对齐 Orca 极简中性炭灰 4 栏架构
-- **44px 极简 App Rail** + **234px `Agents & Projects` 侧栏**（支持实时多项目切换、自动发现全部 Git Worktree 与一键清理）
-- **悬浮圆角双栏可拖拽分屏画布**：
-  - 左窗格支持 **`常驻管家 Chat ↔ >_ 原生终端`** 无缝双切，内置 Orca 招牌底栏输入盒与圆形 `↑` 发送键
-  - 右窗格为 **纯 Rust 词法语法着色 `All Changes` 连续 Diff**，点击任意行原地弹出 `Note line N` 悬浮批注直发 Agent
-- **248px 右侧检查器**：Git 变更文件列表、项目文件树 & Hidden Git Ref 隐式快照、内嵌终端、SQLite FTS5 跨月原文回查与墓碑
-- **全局快捷键**：`Ctrl+K` 派发隔离 Worker · `Ctrl+P` 极速命令面板 · `Ctrl+Enter` 立即发送
-
-### 2. 融合 MiniMax Bunny 注意力引擎 & 7 大逆向工程金矿
-- **永久单一连续主线**（无「新建对话」按钮），`0.6E` 热缓软压 + **SQLite WAL & FTS5** 跨月原文永不丢失
-- **7 大金矿硬护栏**：既有测试防作弊硬锁（`#10`）、契约越界机检（`#01`）、三大诚实出口与连续 2 轮不降自动 `STALL`（`#08/#09`）、人机双轨 ACI 手术刀日志压缩（`#02`）、16 故障三层归因诊断器、规则防腐减法体检与 L5 人工拍板自进化、4 步结构级打破致命三角（Lethal Trifecta）、单次成功成本 `Cost/Pass` 真实 ROI
-- **双引擎热插拔**：内置纯 Rust BYOK（DeepSeek / MiniMax / 智谱 GLM / OpenAI / Gemini / OpenRouter / 硅基流动 / Ollama）+ 统管本机外部 CLI（`dsh` / `codex` / `gemini` / `opencode`）
-- **14 现实职业场景包** + **14 渠道提醒与原生 OS 桌面弹窗**
-
-### 3. 存算分离五件套（Durable FS × On-Demand OS）
-- **F1 · 原子级对话 + 文件分叉 (`Atomic Turn+FS Fork`)**：一键同步分叉历史 Turn 对话、70/30 账本与对应 `W@Turn#N` 隔离 Worktree
-- **F2 · 暂停漂移哨兵 & 双语义继续 (`Drift Guard`)**：暂停期间主干发生外部改动（`W@v1 → W@v2`）时，L2 拍板卡提供「**隔离分支续跑 (`W@v1`)**」与「**重接最新主干 (`W@v2`)**」双诚实入口
-- **F3 · 显式 4 档算力附着 (`ComputeProfile`)**：`L0 FS-Direct（零进程）` / `L1 本机 Shell` / `L2 Worktree 隔离` / `L3 远端 SSH·GPU`，绝不隐式猜路由
-- **F4 · 双北极星遥测**：实时监控 `FS-Direct 省算率`、`Attach 附着延迟 (ms)` 与 `Handoff 交接延迟 (ms)`
-- **F5 · 隐式检查点扁平 GC (`Checkpoint Flat GC`)**：支持里程碑钉选（`★`）与一键清理过期隐式快照并触发 `git gc --auto`
+> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.6 MB` + `xyzcode.exe ~4.6 MB`），集注意力调度、安全保险箱、上下文银行、任务预言机、本地 API/MCP 网关与 240 形态典藏数码电子宠物于一体。
 
 ---
 
-## 快速构建与运行
+## 核心特性总览
+
+### 1. 晴空瓷白 & 星夜冰川双主题 + 新西兰草原自适应徽标
+- **双主题无缝切换**：默认 **「晴空瓷白 · Glacier Porcelain & Seafoam Mint」** 与 **「星夜冰川 · Midnight Slate & Seafoam Mint」**，左上角品牌徽标随深浅主题自动切换 **V07（鼠尾草晴岚）↔ V10（翡翠深谷双芒）**。
+- **4 栏极简工作台**：44px 矢量 App Rail · 234px 项目与 Worktree 边栏 · 可拖拽 `常驻管家 / 原生终端 ↔ 语法着色 All Changes Diff` 分屏 · 248px 右侧检查器（Git 变更 / 文件与隐式快照 / 终端 / FTS5 跨月记忆）。
+- **零打断多流交互**：
+  - **`/side`（`/btw`）零污染旁白抽屉**：主线跑长任务时随时旁问速查，绝不污染主会话与归档。
+  - **运行中 `Steer` 插话纠偏**：不中止当前任务，在下一个工具步边界无缝注入修正指令。
+  - **`/new-part` 清爽换节**：折叠旧窗噪音，完整保留 FTS5 跨月原文、70/30 账本与上下文银行。
+
+### 2. 上下文银行 · 预言机 · 独立消息提醒中心
+- **上下文银行 (`Ctrl+8`)**：跨会话 `#快捷词` 秒调、**`{{变量名}}` 动态模板插槽**、0-Token **`抽丝剥茧提纯`**、**一键从主会话提纯入库**、跨会话 ≥3 次高频习惯自动捕获、ROI 省量统计与团队 `JSON` 导入/导出。
+- **任务预言机与提前出招 (`Ctrl+2`)**：**派单前 0-Token 草案预言**（`ETA P50–P90` / 消耗 `τ` / 一次通过率 / 风险归因，内置于拍板台与 `Ctrl+K` 派单弹窗）、EWMA 自校准、`Step +1/+2` 条件闸门连招（绿灯连招 / 失败兜底 / 暂存草稿）与 **3 套一键多步连招模板**。
+- **独立消息提醒中心 (`Ctrl+6`)**：事件订阅路由（L2 拍板 / 完工 / 高危拦截 / 预算与超时预警）、**跨夜免打扰时段（支持高危红线穿透）**、站内实时收件箱（未读红点与送达回执）、原生 OS 桌面弹窗与 **14 个开放渠道**（飞书 / 企微 / 钉钉 / QQ 官方双向 / QQ OneBot / Telegram / Discord / Slack / Bark / Server酱 / PushPlus / ntfy / 邮件 / 自定义 HMAC Webhook）。
+
+### 3. 10 大手工釉艺典藏数码蛋 · 240 种形态 · 桌面右下角悬浮电子宠物
+- **10 大收藏级手工瓷釉数码蛋**：曜金熔纹瓷、冰川霜青瓷、银蕨苔釉陶、星轨曜石瓷、金缮玄铁瓷、雷丝琉璃瓷、海沫青瓷鳞、磐岩琥珀陶、月影墨玉瓷、晨曦象牙瓷，配新西兰高地晨雾 / 米尔福德暮色草原展台与动态金缮发光裂纹。
+- **桌面右下角可关闭悬浮电子宠物**：支持 **「桌面置顶透明悬浮（切软件常伴）/ 窗内右下角 / 关闭悬浮」** 三档自由切换，支持拖拽、点击轻抚（+2 XP）、一键破壳孵化、右上角 `×` 随时关闭。
+- **13 态物理微动语言 + 3 档动作节奏 (`安静 / 正常 / 活泼`)** + **240 种 8 阶进化图鉴**、12 条秘密奇遇配方、3 宠牧场 & 异色繁育、Git 提交投喂、零 Token 小黄鸭排错、25 分钟免打扰陪读专注钟与离线联展码。
+
+### 4. 安全保险箱 · 能力包三态 · 本地统一 API/MCP 网关与远端配对 (`Ctrl+9`)
+- **能力包三态按需加载 (`常驻 / 清单 / 关`)**：清单模式每包仅占 1 行索引，按需 `use_pack` / `drop_pack` 动态挂载，系统提示词大幅瘦身。
+- **加密秘密保险箱 (`secrets.vault`)**：PBKDF2-HMAC-SHA256 + Encrypt-then-MAC 落盘加密；Shell 仅静态解析并注入命令中显式引用的 `$XYZ_SECRET_*`，输出自动脱敏；存储隐私护栏硬拦截 AI 访问敏感状态文件。
+- **防记忆投毒与 14 天防复活锁**：外部不可信输入标记 `external_untrusted` 严禁直写永久记忆；已删规范进入 14 天防复活墓碑。
+- **桌面接管顶栏与敏感应用硬屏蔽**：硬屏蔽密码管理器、系统安全中心、注册表等窗口，接管时顶部常驻高可见暂停横幅。
+- **本地统一 API & MCP 网关（`127.0.0.1:17830`，默认关闭）**：强制拒绝 `Origin` 跨站头、SHA-256 哈希作用域令牌、`/v1/*` + `/mcp` (JSON-RPC 2.0) + `/compat/openai/v1/*` + **P2 6 位配对码 HMAC-SHA256 远端审批桥**。
+
+### 5. 7 大工程金矿 & 存算分离五件套
+- 既有测试防作弊硬锁（`#10`）、契约越界机检（`#01`）、三大诚实出口与停滞熔断、人机双轨 ACI 压缩、16 故障三层归因、规则防腐体检与 L5 自进化、`Cost/Pass` 真实 ROI；
+- `F1` 原子分叉（Turn + Worktree）、`F2` 暂停漂移双语义继续、`F3` 显式 L0–L3 算力档位、`F4` 存算分离遥测、`F5` 隐式检查点扁平 GC。
+
+---
+
+## 快速构建与常用命令
 
 ```powershell
-# 运行全部 11 项核心集成测试
+# 运行全部 33 项核心单元测试与回环 E2E 测试
 cargo test --workspace
 
-# 编译原生 Release 二进制
+# 编译单文件原生 Release 二进制（0 非 Rust 源码文件）
 cargo build --release --workspace
 
-# 启动 GPU 原生桌面工作台 (~9.6 MB)
-.\target\release\focusdeck-studio.exe
+# 启动 XyzCode 原生 GPU 桌面工作台 (~7.6 MB)
+.\target\release\xyzcode-studio.exe
 
-# 使用纯 Rust CLI (Orca CLI Parity)
-.\target\release\focusdeck.exe status
-.\target\release\focusdeck.exe telemetry
-.\target\release\focusdeck.exe fork 1
-.\target\release\focusdeck.exe gc-checkpoints 12
-.\target\release\focusdeck.exe decay
-.\target\release\focusdeck.exe digest
+# XyzCode 纯 Rust CLI 常用指令
+.\target\release\xyzcode.exe status
+.\target\release\xyzcode.exe doctor
+.\target\release\xyzcode.exe side "解释一下 0.60E 软压策略"
+.\target\release\xyzcode.exe new-part "阶段二重构"
+.\target\release\xyzcode.exe draft-oracle "重构并发调度器并补全单测"
+.\target\release\xyzcode.exe bank-stats
+.\target\release\xyzcode.exe notify policy
+.\target\release\xyzcode.exe pet-float desktop
+.\target\release\xyzcode.exe pack list
+.\target\release\xyzcode.exe gateway token "Cursor MCP"
+.\target\release\xyzcode.exe pair
 ```
 
 ---
@@ -59,4 +74,4 @@ cargo build --release --workspace
 - **`@dotey`** — 独立 AI 工作台产品形态洞见
 - **`@akarixbt`** — *Harness, Loop and Graph* 三层诊断模型与 16 故障体系
 - **Max Xu（`@maxxu33`，Manus Agent Infra）** — 存算分离（Durable FS × On-Demand OS）与双语义继续思想
-- **ZCode (`zai-org/ZCode`)**、**T3 Code (`pingdotgg/t3code`)** 与 **Orca (`stablyai/orca`)**
+- **ZCode (`zai-org/ZCode`)**、**T3 Code (`pingdotgg/t3code`)**、**Orca (`stablyai/orca`)** 与 **DS-Bot (`Fei-Craft/DS-Bot`)**
