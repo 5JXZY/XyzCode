@@ -397,6 +397,28 @@ impl FocusOrchestrator {
         external_cli: Option<&str>,
         command_id: Option<&str>,
     ) -> Result<ChatMessage> {
+        struct CoordinatorBusyGuard(Arc<FocusOrchestrator>);
+        impl Drop for CoordinatorBusyGuard {
+            fn drop(&mut self) {
+                self.0.coordinator_busy.store(false, Ordering::SeqCst);
+                if let Ok(mut sp) = self.0.streaming_preview.lock() {
+                    sp.clear();
+                }
+                if let Ok(mut sr) = self.0.streaming_reasoning.lock() {
+                    sr.clear();
+                }
+                if let Ok(mut lt) = self.0.live_tool_calls.lock() {
+                    lt.clear();
+                }
+                if let Ok(mut ls) = self.0.live_plan_steps.lock() {
+                    ls.clear();
+                }
+                if let Ok(mut hb) = self.0.live_heartbeat.lock() {
+                    hb.clear();
+                }
+            }
+        }
+        let _busy_guard = CoordinatorBusyGuard(Arc::clone(self));
         self.send_chat_inner(content, user_images, external_cli, command_id, 0)
             .await
     }
@@ -584,7 +606,7 @@ impl FocusOrchestrator {
                 history.push((m.role, m.content));
             }
             if let Some(last) = history.last_mut() {
-                if last.0 == "user" && enriched_prompt.len() > content.len() {
+                if last.0 == "user" && enriched_prompt != content {
                     last.1 = enriched_prompt.clone();
                 }
             }
@@ -750,6 +772,8 @@ impl FocusOrchestrator {
                 role: "assistant".into(),
                 content: if res.ok {
                     res.content
+                } else if res.content.trim().is_empty() {
+                    format!("[提示] {}", res.error.unwrap_or_default())
                 } else {
                     format!("{}\n\n[提示] {}", res.content, res.error.unwrap_or_default())
                 },
@@ -800,22 +824,6 @@ impl FocusOrchestrator {
             }
         }
 
-        self.coordinator_busy.store(false, Ordering::SeqCst);
-        if let Ok(mut sp) = self.streaming_preview.lock() {
-            sp.clear();
-        }
-        if let Ok(mut sr) = self.streaming_reasoning.lock() {
-            sr.clear();
-        }
-        if let Ok(mut lt) = self.live_tool_calls.lock() {
-            lt.clear();
-        }
-        if let Ok(mut ls) = self.live_plan_steps.lock() {
-            ls.clear();
-        }
-        if let Ok(mut hb) = self.live_heartbeat.lock() {
-            hb.clear();
-        }
         Ok(result_msg)
     }
 

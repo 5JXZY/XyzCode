@@ -320,6 +320,8 @@ impl FocusOrchestrator {
         let Some(mut task) = self.store.get_task(task_id) else { return };
         let g = self.store.get_guardrails();
         let started = Instant::now();
+        // Capture honest pre-run Oracle prediction BEFORE mutating task status (prevents hindsight leakage!).
+        let pre_run_pred = self.predict_task_oracle(&task);
 
         task.status = if rework_feedback.is_some() {
             TaskStatus::Reworking
@@ -562,7 +564,13 @@ impl FocusOrchestrator {
             task.updated_at = Utc::now().to_rfc3339();
             let _ = self.store.save_task(&task);
             let next_fb = defects.join("\n");
-            Box::pin(self.run_worker_lifecycle(task_id, external_cli, Some(next_fb))).await;
+            Box::pin(self.run_worker_lifecycle_with_provider(
+                task_id,
+                external_cli,
+                Some(next_fb),
+                provider_override_id,
+            ))
+            .await;
             return;
         }
 
@@ -626,14 +634,13 @@ impl FocusOrchestrator {
             blocked_hs.is_some(),
         );
 
-        // Task Oracle: self-calibrate EWMA & evaluate Speculative Next-Move Queue conditional gate!
-        let pred = self.predict_task_oracle(&task);
+        // Task Oracle: self-calibrate EWMA against pre-run prediction & evaluate Speculative Next-Move Queue!
         let actual_secs = started.elapsed().as_secs().max(1);
         self.record_oracle_observation(
-            pred.eta_p50_secs,
+            pre_run_pred.eta_p50_secs,
             actual_secs,
             task.expected_files.len().max(diff_audit.changed_files.len()),
-            pred.predicted_pass_pct,
+            pre_run_pred.predicted_pass_pct,
             passed,
         );
         let circuit_broken = blocked_hs.is_some()
@@ -646,7 +653,13 @@ impl FocusOrchestrator {
                 next_mv.condition.label(),
                 next_mv.prompt
             );
-            Box::pin(self.run_worker_lifecycle(task_id, external_cli, Some(next_prompt))).await;
+            Box::pin(self.run_worker_lifecycle_with_provider(
+                task_id,
+                external_cli,
+                Some(next_prompt),
+                provider_override_id,
+            ))
+            .await;
         }
     }
 

@@ -67,6 +67,11 @@ impl FocusOrchestrator {
                 revisions = snap.revisions;
             }
         }
+        let final_tags = if tags.is_empty() {
+            prev.as_ref().map(|p| p.tags.clone()).unwrap_or_default()
+        } else {
+            tags
+        };
         let entry = BankEntry {
             id: prev
                 .as_ref()
@@ -82,7 +87,7 @@ impl FocusOrchestrator {
                 content.trim().chars().count()
             },
             scope_workspace,
-            tags,
+            tags: final_tags,
             pinned,
             use_count: prev.as_ref().map(|p| p.use_count).unwrap_or(0),
             last_used_at: prev.as_ref().and_then(|p| p.last_used_at.clone()),
@@ -461,6 +466,9 @@ impl FocusOrchestrator {
 
     /// Merges two duplicate bank entries: preserves primary, merges use_count, archives secondary content as revision, deletes duplicate.
     pub fn merge_duplicate_bank_entries(&self, keep_id: &str, drop_id: &str) -> Result<String, String> {
+        if keep_id == drop_id {
+            return Err("不能将同一上下文资产与自身合并".into());
+        }
         let all = self.store.list_bank_entries();
         let mut keep = all
             .iter()
@@ -533,9 +541,25 @@ impl FocusOrchestrator {
         } else {
             title.trim().to_string()
         };
+        let existing_sc: std::collections::HashSet<String> = self
+            .store
+            .list_bank_entries()
+            .into_iter()
+            .map(|e| e.shortcut.to_lowercase())
+            .collect();
+        let mut sc = "oracle-combo".to_string();
+        if existing_sc.contains(&sc) {
+            for n in 2..=99 {
+                let cand = format!("oracle-combo-{}", n);
+                if !existing_sc.contains(&cand) {
+                    sc = cand;
+                    break;
+                }
+            }
+        }
         self.save_bank_entry(
             None,
-            "oracle-combo",
+            &sc,
             &clean_title,
             BankCategory::SessionPattern,
             &body,

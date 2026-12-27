@@ -401,14 +401,22 @@ impl FocusDeckApp {
                     }
                 });
                 ui.add_space(6.0);
+                let target_pending_cnt = all_moves
+                    .iter()
+                    .filter(|m| {
+                        m.target_id == self.oracle_target_id
+                            && matches!(m.status, MoveStatus::Pending | MoveStatus::Frozen)
+                    })
+                    .count();
                 ui.horizontal(|ui| {
+                    let reserve_w = if target_pending_cnt > 0 { 196.0 } else { 128.0 };
                     studio_text_input(
                         ui,
                         p,
                         &mut self.oracle_move_prompt,
                         "不等本轮结束，提前输入第 N+1 / N+2 轮指令（本轮绿灯自动连招或失败切 B 方案）...",
                         false,
-                        (ui.available_width() - 128.0).max(180.0),
+                        (ui.available_width() - reserve_w).max(160.0),
                     );
                     let ready = !self.oracle_move_prompt.trim().is_empty();
                     if btn_primary(ui, p, "+ 提前出招").clicked() && ready {
@@ -418,9 +426,9 @@ impl FocusDeckApp {
                             Err(e) => self.set_toast(format!("预排失败: {}", e)),
                         }
                     }
-                    if pending_cnt > 0
+                    if target_pending_cnt > 0
                         && btn_ghost(ui, p, "存银行")
-                            .on_hover_text("将当前预排队列一键打包为上下文银行连招资产")
+                            .on_hover_text("将当前目标会话的预排队列一键打包为上下文银行连招资产")
                             .clicked()
                     {
                         match self.orch.save_speculative_queue_to_bank(&self.oracle_target_id, "") {

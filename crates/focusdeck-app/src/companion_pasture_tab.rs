@@ -220,10 +220,8 @@ impl FocusDeckApp {
                         }
                     }
                 }
-                if st.unlocked_species.len() >= 2 {
-                    let pa = st.unlocked_species[0];
-                    let pb = st.unlocked_species[st.unlocked_species.len() - 1];
-                    if btn_secondary(ui, p, "双宠混血培育虹彩蛋 (60星尘)")
+                if let (Some(&pa), Some(&pb)) = (st.unlocked_species.first(), st.unlocked_species.last()) {
+                    if st.unlocked_species.len() >= 2 && btn_secondary(ui, p, "双宠混血培育虹彩蛋 (60星尘)")
                         .on_hover_text("继承 10% 四维基因 + 双色虹彩变异 + XP 成长 +15%")
                         .clicked()
                     {

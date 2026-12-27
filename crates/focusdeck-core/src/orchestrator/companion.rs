@@ -146,6 +146,7 @@ impl FocusOrchestrator {
             return;
         }
         let (evolved, line) = st.award_merit(action, delta_xp, gene, detail);
+        let _ = evaluate_pet_achievements(&mut st);
         let _ = self.save_companion_state(&st);
         if let Ok(mut rt) = self.companion_rt.lock() {
             let bubble = if st.muted && !evolved { None } else { Some(line) };
@@ -376,6 +377,8 @@ impl FocusOrchestrator {
         }
         let rpt = feed_pet_from_git_commit(&mut st, &self.workspace_dir())?;
         if let Some(ref r) = rpt {
+            let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+            let _ = evaluate_pet_achievements(&mut st);
             self.save_companion_state(&st).map_err(|e| e.to_string())?;
             if let Ok(mut rt) = self.companion_rt.lock() {
                 rt.trigger_action(

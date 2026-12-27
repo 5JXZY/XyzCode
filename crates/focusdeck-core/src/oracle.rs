@@ -427,13 +427,14 @@ pub fn evaluate_next_speculative_move(
     turn_passed: bool,
     circuit_broken: bool,
 ) -> NextMoveDecision {
-    let pending: Vec<&SpeculativeMove> = moves
+    let mut pending: Vec<&SpeculativeMove> = moves
         .iter()
         .filter(|m| m.status == MoveStatus::Pending)
         .collect();
     if pending.is_empty() {
         return NextMoveDecision::None;
     }
+    pending.sort_by_key(|m| m.step_order);
 
     if circuit_broken {
         return NextMoveDecision::FreezeAll(pending.into_iter().map(|m| m.id.clone()).collect());

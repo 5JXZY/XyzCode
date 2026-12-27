@@ -761,29 +761,31 @@ pub fn answer_pet_riddle(st: &mut CompanionState, riddle_id: usize, choice_idx: 
     if choice_idx == r.correct_idx {
         let xp = (25.0 * bonus_mult).round() as u64;
         let dust = (20.0 * bonus_mult).round() as u32;
-        st.xp = st.xp.saturating_add(xp);
         st.stardust = st.stardust.saturating_add(dust);
         st.quiz_solved = st.quiz_solved.saturating_add(1);
-        st.interactions = st.interactions.saturating_add(1);
         st.boost_mood(10);
+        let (evolved, _) = st.award_merit(
+            CompanionAction::Celebrating,
+            xp,
+            GeneAxis::Explore,
+            Some(&format!("暗号解谜成功（累计 {} 题）", st.quiz_solved)),
+        );
         let new_achs = evaluate_pet_achievements(st);
+        let evo_note = if evolved { " · 触发阶段进化！" } else { "" };
         let ach_note = if new_achs.is_empty() {
             String::new()
         } else {
             format!(" · 解锁勋章：{}", new_achs.join(" / "))
         };
         let msg = format!(
-            "答对啦！+{} XP · +{} 星尘 · 心情 +10{} | {}",
-            xp, dust, ach_note, r.explanation
+            "答对啦！+{} XP · +{} 星尘 · 心情 +10{}{} | {}",
+            xp, dust, evo_note, ach_note, r.explanation
         );
-        st.push_diary(format!("暗号解谜成功（累计 {} 题）", st.quiz_solved));
-        st.updated_at = Utc::now().to_rfc3339();
         (true, msg)
     } else {
-        st.xp = st.xp.saturating_add(5);
-        st.interactions = st.interactions.saturating_add(1);
         st.boost_mood(3);
-        st.updated_at = Utc::now().to_rfc3339();
+        let _ = st.award_merit(CompanionAction::Comforting, 5, GeneAxis::Explore, None);
+        let _ = evaluate_pet_achievements(st);
         (
             false,
             format!(

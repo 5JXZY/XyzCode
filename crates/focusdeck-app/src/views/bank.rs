@@ -427,6 +427,17 @@ impl FocusDeckApp {
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "删除").clicked() {
                                     let _ = self.orch.delete_bank_entry(&entry.id);
+                                    if self.bank_editing_id.as_deref() == Some(entry.id.as_str()) {
+                                        self.bank_editing_id = None;
+                                        self.bank_shortcut.clear();
+                                        self.bank_title.clear();
+                                        self.bank_content.clear();
+                                        self.bank_distill_preview = None;
+                                    }
+                                    if self.bank_rev_open_id.as_deref() == Some(entry.id.as_str()) {
+                                        self.bank_rev_open_id = None;
+                                    }
+                                    self.bank_selected_bundle.retain(|x| x != &entry.id);
                                     self.set_toast(format!("已删除 #{}", entry.shortcut));
                                 }
                                 if btn_ghost(ui, p, if entry.pinned { "★" } else { "☆" })

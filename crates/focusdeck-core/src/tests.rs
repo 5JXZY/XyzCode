@@ -3015,3 +3015,210 @@ fn test_v23_context_bank_2_oracle_2_and_pet_2_comprehensive() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v23_logic_audit_hardening() {
+    use crate::agent::{run_byok_agent, ByokRequest};
+    use crate::companion::{CompanionAction, EvolutionStage, GeneAxis};
+    use crate::context_bank::BankCategory;
+    use crate::oracle::{evaluate_next_speculative_move, MoveCondition, MoveStatus, NextMoveDecision, SpeculativeMove};
+    use crate::pet_dex::PetFamily;
+    use crate::types::{ProviderConfig, ProviderKind};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let state = make_temp_dir("xyz_v23_logic_audit_state");
+    let ws = make_temp_dir("xyz_v23_logic_audit_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. evaluate_next_speculative_move MUST obey step_order even when input slice is unsorted
+    let mk_mv = |id: &str, step: u32| SpeculativeMove {
+        id: id.into(),
+        target_id: "coordinator".into(),
+        step_order: step,
+        condition: MoveCondition::OnSuccess,
+        status: MoveStatus::Pending,
+        prompt: format!("step {}", step),
+        trigger_note: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    let unsorted = vec![mk_mv("mv_3", 3), mk_mv("mv_1", 1), mk_mv("mv_2", 2)];
+    assert_eq!(
+        evaluate_next_speculative_move(&unsorted, true, false),
+        NextMoveDecision::AutoDispatch("mv_1".into())
+    );
+
+    // 2. Context Bank: self-merge MUST fail safely without deleting entry; edit preserves tags; queue->bank gets unique shortcuts
+    let e = orch
+        .save_bank_entry(
+            None,
+            "keep-tags",
+            "保留标签测试",
+            BankCategory::PinnedRule,
+            "旧规则内容",
+            false,
+            vec!["rust_backend".into(), "sec".into()],
+            false,
+            0,
+        )
+        .unwrap();
+    assert!(orch.merge_duplicate_bank_entries(&e.id, &e.id).is_err());
+    assert!(orch.list_bank_entries().iter().any(|x| x.id == e.id));
+    let edited = orch
+        .save_bank_entry(
+            Some(&e.id),
+            "keep-tags",
+            "保留标签测试 v2",
+            BankCategory::PinnedRule,
+            "新规则内容",
+            false,
+            vec![],
+            false,
+            0,
+        )
+        .unwrap();
+    assert_eq!(edited.tags, vec!["rust_backend".to_string(), "sec".to_string()]);
+
+    let _ = orch.enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, "第一批连招").unwrap();
+    let p1 = orch.save_speculative_queue_to_bank("coordinator", "连招 A").unwrap();
+    let p2 = orch.save_speculative_queue_to_bank("coordinator", "连招 B").unwrap();
+    assert_eq!(p1.shortcut, "oracle-combo");
+    assert_eq!(p2.shortcut, "oracle-combo-2");
+
+    // 3. Pet riddle XP crossing evolution threshold MUST evolve species_id & unlock species, and merit unlocks achievements
+    let _ = orch.adopt_egg_family(PetFamily::Ember, "小火龙".into()).unwrap();
+    let sp1 = orch.hatch_companion_egg(true).unwrap();
+    let mut st = orch.companion_state();
+    st.xp = 390; // 10 XP away from Rookie (400)
+    st.interactions = 19;
+    orch.save_companion_state(&st).unwrap();
+    let r = orch.current_companion_riddle();
+    let (ok, msg) = orch.answer_companion_riddle(r.id, r.correct_idx);
+    assert!(ok && msg.contains("触发阶段进化"), "msg={}", msg);
+    let st_evo = orch.companion_state();
+    assert_eq!(st_evo.stage(), EvolutionStage::Rookie);
+    assert_ne!(st_evo.species_id, sp1.id);
+    assert!(st_evo.unlocked_species.contains(&st_evo.species_id));
+    assert!(st_evo.achievements.contains(&"ach_bond5".to_string()));
+
+    // Verify record_companion_merit triggers instant achievement check
+    let mut st2 = orch.companion_state();
+    st2.achievements.retain(|a| a != "ach_bond5");
+    orch.save_companion_state(&st2).unwrap();
+    orch.record_companion_merit(CompanionAction::Coding, 5, GeneAxis::Coding, None);
+    assert!(orch.companion_state().achievements.contains(&"ach_bond5".to_string()));
+
+    // 4. SSE stream `delta.reasoning` (OpenRouter/MiniMax) + HTTP 400 downgrade never loses retry slot
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        let drain_http = |sock: &mut std::net::TcpStream| {
+            let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let mut buf = [0u8; 4096];
+            let mut acc = Vec::new();
+            while let Ok(n) = sock.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                acc.extend_from_slice(&buf[..n]);
+                let s = String::from_utf8_lossy(&acc);
+                if let Some(idx) = s.find("\r\n\r\n") {
+                    let cl = s[..idx]
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if acc.len() >= idx + 4 + cl {
+                        break;
+                    }
+                }
+            }
+        };
+        // Req 1: HTTP 400 rejecting stream_options
+        if let Ok((mut sock, _)) = listener.accept() {
+            drain_http(&mut sock);
+            let body = r#"{"error":{"message":"unknown field stream_options"}}"#;
+            let _ = write!(
+                sock,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
+        // Req 2: 200 OK SSE using `delta.reasoning` (not `reasoning_content`)
+        if let Ok((mut sock, _)) = listener.accept() {
+            drain_http(&mut sock);
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning\":\"SSE_REASONING_OK\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"SSE_CONTENT_OK\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let _ = write!(
+                sock,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
+    });
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let res = rt.block_on(run_byok_agent(
+        ByokRequest {
+            provider: ProviderConfig {
+                id: "p_sse_audit".into(),
+                name: "MockSSE".into(),
+                kind: ProviderKind::Custom,
+                base_url: format!("http://{}/v1", addr),
+                api_key: "sk-test".into(),
+                default_model: "mock-r1".into(),
+                fast_model: "mock-r1".into(),
+                enabled: true,
+                is_default: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            model: "mock-r1".into(),
+            reasoning_effort: Some("high".into()),
+            cwd: ws.clone(),
+            system_prompt: "sys".into(),
+            history: vec![("user".into(), "hi".into())],
+            user_images: vec![],
+            read_only: true,
+            allow_shell: false,
+            allow_dispatch: false,
+            enforce_guardrails: true,
+            protect_existing_tests: true,
+            max_steps: 2,
+            token_cap_tau: 50_000,
+            steer_queue: None,
+            vault: None,
+            mounted_packs: None,
+            desktop_active: None,
+            desktop_paused: None,
+            write_globs: vec![],
+            mcp_store: None,
+            cancel_flag: None,
+            reasoning_sink: None,
+            live_tool_calls: None,
+            live_steps: None,
+        },
+        |_| {},
+        |_| {},
+    ));
+    assert!(res.ok, "err={:?}", res.error);
+    assert_eq!(res.content, "SSE_CONTENT_OK");
+    assert_eq!(res.reasoning_summary.as_deref(), Some("SSE_REASONING_OK"));
+
+    let _ = srv.join();
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

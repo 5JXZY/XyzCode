@@ -406,7 +406,8 @@ where
         let mut resp_opt = None;
         let mut last_err = String::new();
         let mut stripped_compat = false;
-        for attempt in 0..=backoff_ms.len() {
+        let mut attempt = 0usize;
+        loop {
             if is_cancelled() {
                 break;
             }
@@ -422,6 +423,11 @@ where
                         break;
                     }
                     let err_txt = r.text().await.unwrap_or_default();
+                    last_err = format!(
+                        "模型接口 HTTP {}: {}",
+                        st,
+                        err_txt.chars().take(260).collect::<String>()
+                    );
                     if st == 400 && !stripped_compat {
                         if let Some(obj) = body.as_object_mut() {
                             let had_opt = obj.remove("stream_options").is_some()
@@ -434,11 +440,6 @@ where
                         }
                     }
                     let retryable = matches!(st, 429 | 500 | 502 | 503 | 504);
-                    last_err = format!(
-                        "模型接口 HTTP {}: {}",
-                        st,
-                        err_txt.chars().take(260).collect::<String>()
-                    );
                     if retryable && attempt < backoff_ms.len() {
                         on_heartbeat(&format!(
                             "上游 HTTP {} 抖动，{}ms 后第 {} 次重试...",
@@ -447,6 +448,7 @@ where
                             attempt + 1
                         ));
                         tokio::time::sleep(Duration::from_millis(backoff_ms[attempt])).await;
+                        attempt += 1;
                         continue;
                     }
                     break;
@@ -460,6 +462,7 @@ where
                             attempt + 1
                         ));
                         tokio::time::sleep(Duration::from_millis(backoff_ms[attempt])).await;
+                        attempt += 1;
                         continue;
                     }
                     break;
@@ -580,6 +583,70 @@ where
         } else {
             let mut stream = resp.bytes_stream();
             let mut buf = String::new();
+            let mut process_sse_line = |line: &str| {
+                let line = line.trim();
+                if !line.starts_with("data:") {
+                    return;
+                }
+                let data = line[5..].trim();
+                if data == "[DONE]" {
+                    return;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(data) else { return };
+                if let Some(u) = v.get("usage").filter(|x| !x.is_null()) {
+                    prompt_tokens = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(prompt_tokens);
+                    cached_tokens = u
+                        .pointer("/prompt_tokens_details/cached_tokens")
+                        .or_else(|| u.get("prompt_cache_hit_tokens"))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(cached_tokens);
+                    completion_tokens = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(completion_tokens);
+                }
+                if let Some(reason_txt) = v
+                    .pointer("/choices/0/delta/reasoning_content")
+                    .or_else(|| v.pointer("/choices/0/delta/reasoning"))
+                    .and_then(|x| x.as_str())
+                {
+                    if !reason_txt.is_empty() {
+                        if final_reasoning.len() < 12_000 {
+                            final_reasoning.push_str(reason_txt);
+                        }
+                        if let Some(ref sink) = req.reasoning_sink {
+                            if let Ok(mut s) = sink.lock() {
+                                if s.len() < 12_000 {
+                                    s.push_str(reason_txt);
+                                }
+                            }
+                        }
+                        on_heartbeat(&format!("深度思考中 ({} · Step {})", req.model, step + 1));
+                    }
+                }
+                if let Some(delta_txt) = v.pointer("/choices/0/delta/content").and_then(|x| x.as_str()) {
+                    turn_text.push_str(delta_txt);
+                    on_delta(delta_txt);
+                }
+                if let Some(tcs) = v.pointer("/choices/0/delta/tool_calls").and_then(|x| x.as_array()) {
+                    for tc in tcs {
+                        let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        let entry = tool_acc.entry(idx).or_insert_with(|| RawToolAcc {
+                            id: format!("call_{}_{}", idx, &Uuid::new_v4().to_string()[..6]),
+                            name: String::new(),
+                            arguments: String::new(),
+                        });
+                        if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
+                            if !id.is_empty() {
+                                entry.id = id.to_string();
+                            }
+                        }
+                        if let Some(n) = tc.pointer("/function/name").and_then(|x| x.as_str()) {
+                            entry.name.push_str(n);
+                        }
+                        if let Some(a) = tc.pointer("/function/arguments").and_then(|x| x.as_str()) {
+                            entry.arguments.push_str(a);
+                        }
+                    }
+                }
+            };
             while let Some(chunk_res) = stream.next().await {
                 if is_cancelled() {
                     break;
@@ -587,66 +654,13 @@ where
                 let Ok(bytes) = chunk_res else { break };
                 buf.push_str(&String::from_utf8_lossy(&bytes));
                 while let Some(nl) = buf.find('\n') {
-                    let line = buf[..nl].trim().to_string();
+                    let line = buf[..nl].to_string();
                     buf.drain(..=nl);
-                    if !line.starts_with("data:") {
-                        continue;
-                    }
-                    let data = line[5..].trim();
-                    if data == "[DONE]" {
-                        continue;
-                    }
-                    let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
-                    if let Some(u) = v.get("usage").filter(|x| !x.is_null()) {
-                        prompt_tokens = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(prompt_tokens);
-                        cached_tokens = u
-                            .pointer("/prompt_tokens_details/cached_tokens")
-                            .or_else(|| u.get("prompt_cache_hit_tokens"))
-                            .and_then(|x| x.as_u64())
-                            .unwrap_or(cached_tokens);
-                        completion_tokens = u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(completion_tokens);
-                    }
-                    if let Some(reason_txt) = v.pointer("/choices/0/delta/reasoning_content").and_then(|x| x.as_str()) {
-                        if !reason_txt.is_empty() {
-                            if final_reasoning.len() < 12_000 {
-                                final_reasoning.push_str(reason_txt);
-                            }
-                            if let Some(ref sink) = req.reasoning_sink {
-                                if let Ok(mut s) = sink.lock() {
-                                    if s.len() < 12_000 {
-                                        s.push_str(reason_txt);
-                                    }
-                                }
-                            }
-                            on_heartbeat(&format!("深度思考中 ({} · Step {})", req.model, step + 1));
-                        }
-                    }
-                    if let Some(delta_txt) = v.pointer("/choices/0/delta/content").and_then(|x| x.as_str()) {
-                        turn_text.push_str(delta_txt);
-                        on_delta(delta_txt);
-                    }
-                    if let Some(tcs) = v.pointer("/choices/0/delta/tool_calls").and_then(|x| x.as_array()) {
-                        for tc in tcs {
-                            let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
-                            let entry = tool_acc.entry(idx).or_insert_with(|| RawToolAcc {
-                                id: format!("call_{}_{}", idx, &Uuid::new_v4().to_string()[..6]),
-                                name: String::new(),
-                                arguments: String::new(),
-                            });
-                            if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
-                                if !id.is_empty() {
-                                    entry.id = id.to_string();
-                                }
-                            }
-                            if let Some(n) = tc.pointer("/function/name").and_then(|x| x.as_str()) {
-                                entry.name.push_str(n);
-                            }
-                            if let Some(a) = tc.pointer("/function/arguments").and_then(|x| x.as_str()) {
-                                entry.arguments.push_str(a);
-                            }
-                        }
-                    }
+                    process_sse_line(&line);
                 }
+            }
+            if !buf.trim().is_empty() {
+                process_sse_line(&buf);
             }
         }
 
