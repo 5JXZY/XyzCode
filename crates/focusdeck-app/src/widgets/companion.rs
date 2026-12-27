@@ -5,7 +5,7 @@
 use super::{btn_ghost, truncate_chars};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::companion::{CompanionAction, CompanionState, EvolutionStage};
+use focusdeck_core::companion::{CompanionAction, CompanionState, EvolutionStage, PetMotionTier};
 use focusdeck_core::pet_dex::{get_species_by_id, Appendage, BodyShape, HeadFeature, PetSpecies};
 use focusdeck_core::pet_retention::{HabitatDecor, PetAccessory};
 use std::f32::consts::TAU;
@@ -17,7 +17,8 @@ pub fn species_colors(sp: &PetSpecies) -> (Color32, Color32) {
     )
 }
 
-/// Draws ANY of the 240 distinct pet species procedurally at 60fps using its exact `PetSpecies` DNA.
+/// Draws ANY of the 240 distinct pet species procedurally at 60fps using its exact `PetSpecies` DNA
+/// (defaults to `PetMotionTier::Normal`).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_species_creature(
     painter: &egui::Painter,
@@ -32,23 +33,125 @@ pub fn paint_species_creature(
     show_heart: bool,
     evolve_flash: bool,
 ) {
-    let t = time_secs as f32;
+    paint_species_creature_tiered(
+        painter,
+        center,
+        radius,
+        sp,
+        stage_progress,
+        action,
+        PetMotionTier::Normal,
+        time_secs,
+        active_workers,
+        hovered,
+        show_heart,
+        evolve_flash,
+    );
+}
+
+/// 13-State Physical Living Pet Motion Language with 3-Tier Motion Preference (`Quiet / Normal / Lively`).
+/// Every state has a distinct physical rhythm & direction recognizable even at 18px without text labels!
+#[allow(clippy::too_many_arguments)]
+pub fn paint_species_creature_tiered(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    sp: &PetSpecies,
+    stage_progress: f32,
+    action: CompanionAction,
+    motion_tier: PetMotionTier,
+    time_secs: f64,
+    active_workers: usize,
+    hovered: bool,
+    show_heart: bool,
+    evolve_flash: bool,
+) {
+    let t = (time_secs as f32) * motion_tier.speed_scale();
+    let amp = motion_tier.amplitude();
     let (primary, accent) = species_colors(sp);
     let stage_idx = sp.stage.index();
 
-    let bounce_speed = match action {
-        CompanionAction::Celebrating => 10.0,
-        CompanionAction::Coding | CompanionAction::RunningShell => 8.0,
-        CompanionAction::Idle => 2.2,
-        _ => 4.0,
+    let (mut dx, mut dy) = match action {
+        CompanionAction::Idle => (0.0, (t * 2.1).sin() * radius * 0.035),
+        CompanionAction::Thinking => (
+            (t * 2.0).sin() * radius * 0.10,
+            (t * 2.0).cos().abs() * radius * 0.03,
+        ),
+        CompanionAction::Searching => (
+            (t * 9.5).sin() * radius * 0.19,
+            -(t * 9.5).cos().abs() * radius * 0.03,
+        ),
+        CompanionAction::Coding | CompanionAction::RunningShell => (
+            (t * 5.0).sin() * radius * 0.04,
+            (t * 11.5).sin().abs() * radius * 0.11,
+        ),
+        CompanionAction::Delegating => {
+            let lunge = (t * 4.2).sin().max(0.0).powi(3);
+            (lunge * radius * 0.25, -lunge * radius * 0.06)
+        }
+        CompanionAction::WaitingSubtask => {
+            let ph = t % 2.4;
+            let tap = if ph < 0.9 { ((ph * 10.5).sin().abs()) * radius * 0.08 } else { 0.0 };
+            (0.0, tap)
+        }
+        CompanionAction::NeedsApproval => {
+            let ph = t % 3.0;
+            let hop = if ph < 0.8 { -((ph / 0.4 * std::f32::consts::PI).sin().abs()) * radius * 0.24 } else { 0.0 };
+            (0.0, hop)
+        }
+        CompanionAction::Exploring => (
+            (t * 3.8).sin() * radius * 0.12,
+            (t * 5.2).cos() * radius * 0.05,
+        ),
+        CompanionAction::Guarding => (0.0, -(t * 3.5).sin().abs() * radius * 0.04),
+        CompanionAction::Compacting => (
+            (t * 3.0).cos() * radius * 0.05,
+            (t * 3.0).sin() * radius * 0.05,
+        ),
+        CompanionAction::Celebrating => (
+            (t * 7.0).sin() * radius * 0.08,
+            -(t * 10.0).sin().abs() * radius * 0.18,
+        ),
+        CompanionAction::Comforting => (
+            (t * 6.5).sin() * radius * 0.12,
+            radius * 0.08,
+        ),
+        CompanionAction::Sleeping => (
+            0.0,
+            radius * 0.06 + (t * 1.1).sin() * radius * 0.025,
+        ),
     };
-    let bounce_amp = match action {
-        CompanionAction::Celebrating => radius * 0.14,
-        _ if hovered => radius * 0.08,
-        _ => radius * 0.04,
-    };
-    let bob_y = (t * bounce_speed).sin() * bounce_amp;
-    let c = Pos2::new(center.x, center.y + bob_y);
+    dx *= amp;
+    dy *= amp;
+    if hovered {
+        dy -= radius * 0.05 * amp;
+    }
+    let c = Pos2::new(center.x + dx, center.y + dy);
+
+    if action == CompanionAction::NeedsApproval {
+        let pulse = 0.6 + 0.4 * (t * 6.0).sin();
+        painter.circle_filled(
+            Pos2::new(c.x + radius * 0.68, c.y - radius * 0.68),
+            (radius * 0.18).max(2.2) * pulse,
+            Color32::from_rgb(249, 115, 22),
+        );
+    } else if action == CompanionAction::Guarding {
+        let pulse = 1.0 + 0.08 * (t * 4.5).sin();
+        painter.circle_stroke(
+            c,
+            radius * 1.06 * pulse,
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(13, 148, 136, 150)),
+        );
+    } else if action == CompanionAction::Sleeping {
+        let z_y = c.y - radius * 0.72 - ((t * 0.9) % 1.0) * radius * 0.35;
+        painter.text(
+            Pos2::new(c.x + radius * 0.56, z_y),
+            egui::Align2::CENTER_CENTER,
+            "z",
+            egui::FontId::proportional((radius * 0.42).clamp(8.0, 12.0)),
+            Color32::from_rgba_unmultiplied(100, 116, 139, 175),
+        );
+    }
 
     // Soft matte contact shadow
     painter.circle_filled(
@@ -840,13 +943,14 @@ pub fn companion_sidebar_habitat(
                 ui.horizontal(|ui| {
                     let (rect, pet_resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
                     paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
-                    paint_species_creature(
+                    paint_species_creature_tiered(
                         ui.painter(),
                         rect.center(),
                         16.0,
                         &sp,
                         prog,
                         action,
+                        st.motion_tier,
                         time_secs,
                         active_workers,
                         pet_resp.hovered(),

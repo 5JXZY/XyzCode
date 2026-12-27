@@ -169,31 +169,84 @@ impl EvolutionStage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum PetMotionTier {
+    /// 安静：低频慢呼吸，零大幅跳跃（极简防打扰）
+    Quiet,
+    /// 正常：默认清晰物理动作语义（18px 也一眼能认状态）
+    #[default]
+    Normal,
+    /// 活泼：更明快的节奏、弹跳与特效幅度
+    Lively,
+}
+
+impl PetMotionTier {
+    pub fn all() -> [PetMotionTier; 3] {
+        [PetMotionTier::Quiet, PetMotionTier::Normal, PetMotionTier::Lively]
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            PetMotionTier::Quiet => "安静",
+            PetMotionTier::Normal => "正常",
+            PetMotionTier::Lively => "活泼",
+        }
+    }
+
+    pub fn amplitude(self) -> f32 {
+        match self {
+            PetMotionTier::Quiet => 0.35,
+            PetMotionTier::Normal => 1.0,
+            PetMotionTier::Lively => 1.45,
+        }
+    }
+
+    pub fn speed_scale(self) -> f32 {
+        match self {
+            PetMotionTier::Quiet => 0.55,
+            PetMotionTier::Normal => 1.0,
+            PetMotionTier::Lively => 1.30,
+        }
+    }
+}
+
+/// 13-State Physical Living Pet Motion Language (distinct rhythm & direction even at 18px without text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum CompanionAction {
     #[default]
     Idle,
     Thinking,
+    Searching,
     Coding,
     RunningShell,
+    Delegating,
+    WaitingSubtask,
+    NeedsApproval,
     Exploring,
     Guarding,
     Compacting,
     Celebrating,
     Comforting,
+    Sleeping,
 }
 
 impl CompanionAction {
     pub fn status_text(self) -> &'static str {
         match self {
-            CompanionAction::Idle => "0-Token 休眠陪伴中",
-            CompanionAction::Thinking => "正在深度思索推理...",
-            CompanionAction::Coding => "正在飞速敲代码改文件...",
-            CompanionAction::RunningShell => "正在沙盒施法跑命令...",
-            CompanionAction::Exploring => "正在举镜识图与网页调研...",
-            CompanionAction::Guarding => "已展开护盾格挡高危操作！",
-            CompanionAction::Compacting => "正在后台无感整理记忆...",
-            CompanionAction::Celebrating => "验真通过！原地撒花庆祝！",
-            CompanionAction::Comforting => "遇到难题别急，陪你换路破局",
+            CompanionAction::Idle => "0-Token 轻呼吸陪伴中",
+            CompanionAction::Thinking => "慢歪头深度思索中...",
+            CompanionAction::Searching => "快速左右扫视检索线索...",
+            CompanionAction::Coding => "高频点头敲代码改文件中...",
+            CompanionAction::RunningShell => "沙盒执行命令推进中...",
+            CompanionAction::Delegating => "正在向后台小队派发任务...",
+            CompanionAction::WaitingSubtask => "轻点小脚等待后台子任务回传...",
+            CompanionAction::NeedsApproval => "连跳两下提醒：有 L2 卡片等你拍板！",
+            CompanionAction::Exploring => "举镜识图与网页巡检中...",
+            CompanionAction::Guarding => "展开护盾格挡高危操作！",
+            CompanionAction::Compacting => "后台无感整理与换段记忆中...",
+            CompanionAction::Celebrating => "验真通过！旋转撒花庆祝！",
+            CompanionAction::Comforting => "遇到卡点别急，陪你摇头换路破局",
+            CompanionAction::Sleeping => "深睡慢呼吸中（偶尔偷偷睁一只眼）",
         }
     }
 }
@@ -338,6 +391,8 @@ pub struct CompanionState {
     pub milestones_claimed: Vec<String>,
     #[serde(default)]
     pub ball_best_bounces: u32,
+    #[serde(default)]
+    pub motion_tier: PetMotionTier,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -409,6 +464,7 @@ impl Default for CompanionState {
             daily_reward_claimed: false,
             milestones_claimed: vec![],
             ball_best_bounces: 0,
+            motion_tier: PetMotionTier::Normal,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -597,13 +653,18 @@ impl CompanionState {
             (PetFamily::Shade, CompanionAction::Exploring) => format!("暗处边界问题已查明{}", xp_tag),
             (PetFamily::Dawn, CompanionAction::Celebrating) => format!("状态很棒，又推进了一大步！{}", xp_tag),
             (_, CompanionAction::Thinking) => "正在陪你一起梳理方案...".into(),
+            (_, CompanionAction::Searching) => "正在左右快扫检索关键线索...".into(),
             (_, CompanionAction::Coding) => format!("文件已更新落盘{}", xp_tag),
             (_, CompanionAction::RunningShell) => format!("命令安全执行完成{}", xp_tag),
+            (_, CompanionAction::Delegating) => "已把子任务飞递给后台隔离小队！".into(),
+            (_, CompanionAction::WaitingSubtask) => "轻点小脚，正等你后台子任务回传～".into(),
+            (_, CompanionAction::NeedsApproval) => "有新的 L2 交付卡验真就绪，等你拍板！".into(),
             (_, CompanionAction::Exploring) => format!("检索与视觉信息已带回{}", xp_tag),
             (_, CompanionAction::Compacting) => format!("上下文已完成整理，轻装继续{}", xp_tag),
             (_, CompanionAction::Guarding) => format!("已为你拦截高风险操作{}", xp_tag),
             (_, CompanionAction::Celebrating) => format!("验收通过，这一步很漂亮！{}", xp_tag),
             (_, CompanionAction::Comforting) => "遇到卡点也没关系，换个思路再试一次".into(),
+            (_, CompanionAction::Sleeping) => "呼呼小憩中，有事随时叫我醒来～".into(),
             (_, CompanionAction::Idle) => self.pet_greeting(),
         }
     }

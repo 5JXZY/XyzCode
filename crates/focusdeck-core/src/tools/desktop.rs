@@ -171,6 +171,48 @@ pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
     }
 }
 
+/// Hard sensitive-app blacklist (password managers, OS security/settings, credential dialogs).
+pub fn is_sensitive_desktop_window(process_or_title: &str) -> Option<&'static str> {
+    let low = process_or_title.to_ascii_lowercase();
+    let blocked = [
+        ("1password", "1Password 密码管理器"),
+        ("keepass", "KeePass 密码库"),
+        ("bitwarden", "Bitwarden 密码库"),
+        ("lastpass", "LastPass 密码库"),
+        ("dashlane", "Dashlane 密码库"),
+        ("enpass", "Enpass 密码库"),
+        ("credentialuibroker", "Windows 凭据认证窗口"),
+        ("secHealthUI", "Windows 安全中心"),
+        ("sechealthui", "Windows 安全中心"),
+        ("windows 安全中心", "Windows 安全中心"),
+        ("windows security", "Windows 安全中心"),
+        ("systemsettings", "Windows 系统设置"),
+        ("regedit", "注册表编辑器"),
+        ("taskmgr", "任务管理器"),
+        ("consent", "UAC 提权确认框"),
+    ];
+    for (needle, label) in blocked {
+        if low.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Checks the current foreground window on Windows against the hard sensitive-app blacklist.
+pub fn check_foreground_sensitive_app() -> Option<String> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let script = r#"Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);' -Name XyzFg -Namespace Win32; $h=[Win32.XyzFg]::GetForegroundWindow(); $p=0; [Win32.XyzFg]::GetWindowThreadProcessId($h, [ref]$p) | Out-Null; $proc = Get-Process -Id $p -ErrorAction SilentlyContinue; if ($proc) { "$($proc.ProcessName) | $($proc.MainWindowTitle)" }"#;
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    is_sensitive_desktop_window(&line).map(|label| format!("敏感应用硬屏蔽：当前前台为「{}」（{}），禁止自动桌面交互", label, line))
+}
+
 /// Guarded computer input action (`click` / `type` / `hotkey` + `dry_run` verification mode).
 pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutcome {
     if !cfg!(target_os = "windows") {
@@ -178,6 +220,21 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
     }
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    if enforce_guardrails && !dry_run {
+        if let Some(reason) = check_foreground_sensitive_app() {
+            return ToolRunOutcome {
+                ok: false,
+                blocked_high_stakes: Some(reason.clone()),
+                output_for_model: format!("BLOCKED: {}", reason),
+                raw_output_for_human: reason,
+                summary: "敏感应用硬屏蔽".into(),
+                raw_chars: 0,
+                compressed_chars: 0,
+                attached_images: vec![],
+            };
+        }
+    }
 
     match action {
         "click" => {

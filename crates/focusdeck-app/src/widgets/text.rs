@@ -240,3 +240,16 @@ pub fn syntax_highlight_code_job(
 
     job
 }
+
+/// Smart UTF-8 middle truncation preserving both head and tail (`src/core/…/vault.rs`).
+pub fn middle_ellipsis(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars || max_chars < 5 {
+        return s.to_string();
+    }
+    let keep_head = (max_chars - 1) / 2;
+    let keep_tail = max_chars - 1 - keep_head;
+    let head: String = chars[..keep_head].iter().collect();
+    let tail: String = chars[chars.len() - keep_tail..].iter().collect();
+    format!("{}…{}", head, tail)
+}

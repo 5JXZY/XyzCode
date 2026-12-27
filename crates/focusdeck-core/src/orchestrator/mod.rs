@@ -9,9 +9,18 @@ mod review;
 mod workers;
 
 use crate::agent::{detect_env_provider_keys, discover_cli_drivers};
-use crate::companion::{
-    CompanionAction, CompanionRuntime, CompanionState, EggArchetype, GeneAxis,
+use crate::capabilities::{
+    build_capability_prompt_section, guard_permanent_memory_write, list_active_memory_tombstones,
+    list_pack_states, record_memory_tombstone_14d, save_pack_mode, CapabilityPackState,
+    InputTrustSource, MemoryTombstone, PackMode,
 };
+use crate::companion::{
+    CompanionAction, CompanionRuntime, CompanionState, EggArchetype, GeneAxis, PetMotionTier,
+};
+use crate::local_gateway::{
+    start_local_gateway, ExternalEventItem, GatewayHandle, DEFAULT_GATEWAY_PORT,
+};
+use crate::secrets_vault::{SecretMetadata, SecretsVault};
 use crate::context_bank::{
     default_seed_entries, distill_context_l0, normalize_shortcut, rank_bank_entries, BankCategory,
     BankEntry, DistillReport, HabitCandidate,
@@ -41,7 +50,7 @@ use crate::types::{
 };
 use anyhow::Result;
 use chrono::{Timelike, Utc};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64},
@@ -65,6 +74,19 @@ pub struct FocusOrchestrator {
     pub terminal_history: Mutex<Vec<(String, String, i32)>>, // (command, full raw output, exit_code)
     pub cli_drivers: Mutex<Vec<CliDriverInfo>>,
     pub companion_rt: Mutex<CompanionRuntime>,
+    /// Encrypted local secrets vault (locked by default until passphrase unlock).
+    pub secrets_vault: Arc<Mutex<SecretsVault>>,
+    /// Mid-flight Enter-Steer queue drained cleanly between agent tool steps.
+    pub steer_queue: Arc<Mutex<Vec<String>>>,
+    /// Per-session dynamically mounted `Manifest` capability packs (`use_pack` / `drop_pack`).
+    pub mounted_packs: Arc<Mutex<BTreeSet<String>>>,
+    /// Transient external untrusted event inbox (NEVER auto-writes permanent memory!).
+    pub external_events: Mutex<Vec<ExternalEventItem>>,
+    /// Live Desktop-Control takeover banner active flag + 1-click pause switch.
+    pub desktop_control_active: Arc<AtomicBool>,
+    pub desktop_control_paused: Arc<AtomicBool>,
+    /// Optional Local Unified API & MCP Gateway handle (OFF by default).
+    pub gateway_handle: Mutex<Option<GatewayHandle>>,
 }
 
 impl FocusOrchestrator {
@@ -122,6 +144,7 @@ impl FocusOrchestrator {
         }
 
         let drivers = discover_cli_drivers();
+        let vault = Arc::new(Mutex::new(SecretsVault::open_locked(&dir)));
         let orch = Arc::new(Self {
             state_dir: dir,
             store,
@@ -132,6 +155,13 @@ impl FocusOrchestrator {
             terminal_history: Mutex::new(Vec::new()),
             cli_drivers: Mutex::new(drivers),
             companion_rt: Mutex::new(CompanionRuntime::default()),
+            secrets_vault: vault,
+            steer_queue: Arc::new(Mutex::new(Vec::new())),
+            mounted_packs: Arc::new(Mutex::new(BTreeSet::new())),
+            external_events: Mutex::new(Vec::new()),
+            desktop_control_active: Arc::new(AtomicBool::new(false)),
+            desktop_control_paused: Arc::new(AtomicBool::new(false)),
+            gateway_handle: Mutex::new(None),
         });
         // Non-punitive 48h warm return + real-world holiday/anniversary check
         let mut comp_st = orch.companion_state();
@@ -734,6 +764,12 @@ impl FocusOrchestrator {
         self.store.delete_bank_entry(id)
     }
 
+    pub fn query_bank_ranked(&self, query: &str, limit: usize) -> Vec<BankEntry> {
+        let all = self.store.list_bank_entries();
+        let ws = self.workspace_dir().to_string_lossy().to_string();
+        rank_bank_entries(&all, query, Some(&ws), limit)
+    }
+
     pub fn list_habit_candidates(&self) -> Vec<HabitCandidate> {
         let existing_contents: Vec<String> = self
             .store
@@ -1220,6 +1256,19 @@ impl FocusOrchestrator {
     }
 
     pub fn add_ledger_rule(&self, kind: &str, content: &str) -> Result<LedgerEntry> {
+        self.add_ledger_rule_guarded(kind, content, &InputTrustSource::OwnerInteractive, true)
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// Trust-boundary & 14-day anti-resurrection guarded permanent memory write.
+    pub fn add_ledger_rule_guarded(
+        &self,
+        kind: &str,
+        content: &str,
+        source: &InputTrustSource,
+        force_owner_override: bool,
+    ) -> Result<LedgerEntry, String> {
+        guard_permanent_memory_write(&self.store, source, content, force_owner_override)?;
         let model_label = self
             .store
             .get_default_provider()
@@ -1234,7 +1283,9 @@ impl FocusOrchestrator {
             created_model: model_label,
             created_at: Utc::now().to_rfc3339(),
         };
-        self.store.save_ledger(&entry)?;
+        self.store
+            .save_ledger(&entry)
+            .map_err(|e| e.to_string())?;
         Ok(entry)
     }
 
@@ -1243,10 +1294,216 @@ impl FocusOrchestrator {
             if e.id == id {
                 e.status = "resolved".into();
                 self.store.save_ledger(&e)?;
+                // Record 14-day anti-resurrection tombstone so automated reviews never re-add it!
+                let _ = record_memory_tombstone_14d(&self.store, &e.content);
                 break;
             }
         }
         Ok(())
+    }
+
+    pub fn list_memory_tombstones_14d(&self) -> Vec<MemoryTombstone> {
+        list_active_memory_tombstones(&self.store)
+    }
+
+    // ========================================================================
+    // Mid-Flight Enter-Steer, 3-State Capability Packs, Secrets Vault,
+    // Desktop-Control Banner, Motion Tier & Local API/MCP Gateway
+    // ========================================================================
+
+    pub fn push_steer(&self, message: &str) -> usize {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return self.pending_steer_count();
+        }
+        if let Ok(mut q) = self.steer_queue.lock() {
+            q.push(trimmed.to_string());
+            let len = q.len();
+            if let Ok(mut hb) = self.live_heartbeat.lock() {
+                *hb = format!("已排入中途纠偏 (Steer #{}): {}", len, trimmed.chars().take(28).collect::<String>());
+            }
+            return len;
+        }
+        0
+    }
+
+    pub fn drain_steers(&self) -> Vec<String> {
+        self.steer_queue
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+
+    pub fn pending_steer_count(&self) -> usize {
+        self.steer_queue.lock().map(|q| q.len()).unwrap_or(0)
+    }
+
+    pub fn list_capability_packs(&self) -> Vec<CapabilityPackState> {
+        let mounted = self
+            .mounted_packs
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        list_pack_states(&self.store, &mounted)
+    }
+
+    pub fn set_capability_pack_mode(&self, pack_id: &str, mode: PackMode) -> Result<()> {
+        save_pack_mode(&self.store, pack_id, mode)
+    }
+
+    pub fn use_capability_pack(&self, pack_id: &str) -> bool {
+        if let Ok(mut set) = self.mounted_packs.lock() {
+            return set.insert(pack_id.to_string());
+        }
+        false
+    }
+
+    pub fn drop_capability_pack(&self, pack_id: &str) -> bool {
+        if let Ok(mut set) = self.mounted_packs.lock() {
+            return set.remove(pack_id);
+        }
+        false
+    }
+
+    pub fn capability_prompt_section(&self) -> String {
+        let mounted = self
+            .mounted_packs
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        build_capability_prompt_section(&self.store, &mounted)
+    }
+
+    pub fn vault_exists(&self) -> bool {
+        self.secrets_vault
+            .lock()
+            .map(|v| v.exists_on_disk())
+            .unwrap_or(false)
+    }
+
+    pub fn vault_is_unlocked(&self) -> bool {
+        self.secrets_vault
+            .lock()
+            .map(|v| v.is_unlocked())
+            .unwrap_or(false)
+    }
+
+    pub fn vault_unlock(&self, passphrase: &str) -> Result<usize> {
+        let mut v = self
+            .secrets_vault
+            .lock()
+            .map_err(|_| anyhow::anyhow!("保险箱锁异常"))?;
+        v.init_or_unlock(passphrase)
+    }
+
+    pub fn vault_lock(&self) {
+        if let Ok(mut v) = self.secrets_vault.lock() {
+            v.lock();
+        }
+    }
+
+    pub fn vault_set_secret(&self, name: &str, value: &str, note: &str) -> Result<SecretMetadata> {
+        let mut v = self
+            .secrets_vault
+            .lock()
+            .map_err(|_| anyhow::anyhow!("保险箱锁异常"))?;
+        v.set_secret(name, value, note)
+    }
+
+    pub fn vault_delete_secret(&self, name: &str) -> Result<bool> {
+        let mut v = self
+            .secrets_vault
+            .lock()
+            .map_err(|_| anyhow::anyhow!("保险箱锁异常"))?;
+        v.delete_secret(name)
+    }
+
+    pub fn vault_list_meta(&self) -> Vec<SecretMetadata> {
+        self.secrets_vault
+            .lock()
+            .map(|v| v.list_meta())
+            .unwrap_or_default()
+    }
+
+    pub fn ingest_external_event(
+        &self,
+        source: &str,
+        summary: &str,
+        trust: InputTrustSource,
+    ) -> ExternalEventItem {
+        let item = ExternalEventItem {
+            id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..8]),
+            source: source.to_string(),
+            trust_tag: trust.tag(),
+            summary: summary.chars().take(240).collect(),
+            received_at: Utc::now().to_rfc3339(),
+        };
+        if let Ok(mut list) = self.external_events.lock() {
+            list.insert(0, item.clone());
+            list.truncate(40);
+        }
+        item
+    }
+
+    pub fn list_external_events(&self) -> Vec<ExternalEventItem> {
+        self.external_events
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_companion_motion_tier(&self, tier: PetMotionTier) -> Result<CompanionState> {
+        let mut st = self.companion_state();
+        st.motion_tier = tier;
+        self.save_companion_state(&st)?;
+        Ok(st)
+    }
+
+    pub fn is_desktop_takeover_active(&self) -> bool {
+        self.desktop_control_active.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn is_desktop_takeover_paused(&self) -> bool {
+        self.desktop_control_paused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_desktop_takeover_paused(&self, paused: bool) {
+        self.desktop_control_paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
+        if paused {
+            self.desktop_control_active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    pub async fn start_gateway(self: &Arc<Self>, bind_addr: Option<&str>) -> Result<String> {
+        if let Some(addr) = self.gateway_addr() {
+            return Ok(addr);
+        }
+        let target = bind_addr
+            .map(String::from)
+            .unwrap_or_else(|| format!("127.0.0.1:{}", DEFAULT_GATEWAY_PORT));
+        let handle = start_local_gateway(Arc::clone(self), &target).await?;
+        let addr_str = handle.addr.to_string();
+        if let Ok(mut guard) = self.gateway_handle.lock() {
+            *guard = Some(handle);
+        }
+        Ok(addr_str)
+    }
+
+    pub fn stop_gateway(&self) {
+        if let Ok(mut guard) = self.gateway_handle.lock() {
+            if let Some(mut h) = guard.take() {
+                h.stop();
+            }
+        }
+    }
+
+    pub fn gateway_addr(&self) -> Option<String> {
+        self.gateway_handle
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|h| h.addr.to_string()))
     }
 
     pub fn add_dead_end(&self, problem: &str, approach: &str, reason: &str) -> Result<DeadEndEntry> {

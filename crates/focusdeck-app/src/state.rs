@@ -29,6 +29,7 @@ pub(crate) enum MainTab {
     Notify,
     Providers,
     Bank,
+    Gateway,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,18 @@ pub(crate) struct FocusDeckApp {
     pub(crate) chat_input: String,
     pub(crate) selected_cli: String,
     pub(crate) pending_images: Vec<ImageAttachment>,
+    // Ephemeral `/side` (`/btw`) Side-Chat drawer (zero main-thread pollution)
+    pub(crate) show_side_drawer: bool,
+    pub(crate) side_input: String,
+    pub(crate) side_busy: Arc<AtomicBool>,
+    pub(crate) side_qa: Arc<Mutex<Vec<(String, String)>>>,
+    // Security Vault, Local API/MCP Gateway & Remote Pairing inputs
+    pub(crate) vault_passphrase: String,
+    pub(crate) vault_new_name: String,
+    pub(crate) vault_new_value: String,
+    pub(crate) vault_new_note: String,
+    pub(crate) gw_token_label: String,
+    pub(crate) gw_last_created_token: Option<String>,
 
     // Dispatch modal
     pub(crate) show_dispatch_modal: bool,
@@ -225,8 +238,13 @@ impl FocusDeckApp {
             Some("notify") => MainTab::Notify,
             Some("providers") => MainTab::Providers,
             Some("bank") => MainTab::Bank,
+            Some("gateway") => MainTab::Gateway,
             _ => MainTab::Chat,
         };
+        let show_side_drawer = std::env::var("FOCUSDECK_SNAPSHOT_SIDE").ok().as_deref() == Some("1");
+        if std::env::var("FOCUSDECK_SNAPSHOT_BANNER").ok().as_deref() == Some("1") {
+            orch.desktop_control_active.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
 
         let cwd = orch.workspace_dir();
@@ -296,6 +314,23 @@ impl FocusDeckApp {
             chat_input: String::new(),
             selected_cli: String::new(),
             pending_images: Vec::new(),
+            show_side_drawer,
+            side_input: String::new(),
+            side_busy: Arc::new(AtomicBool::new(false)),
+            side_qa: Arc::new(Mutex::new(if show_side_drawer {
+                vec![(
+                    "主线程正在跑构建时，/side 提问会污染上下文吗？".into(),
+                    "完全不会！/side 仅读取当前只读上下文快照作答，绝不写入主会话历史与 FTS5 归档，问完即走。".into(),
+                )]
+            } else {
+                Vec::new()
+            })),
+            vault_passphrase: String::new(),
+            vault_new_name: String::new(),
+            vault_new_value: String::new(),
+            vault_new_note: String::new(),
+            gw_token_label: String::new(),
+            gw_last_created_token: None,
             show_dispatch_modal: false,
             d_title: String::new(),
             d_prompt: String::new(),
@@ -460,8 +495,52 @@ impl FocusDeckApp {
                 self.toggle_theme(ctx);
                 true
             }
+            "/side" | "/btw" => {
+                let q = parts.collect::<Vec<_>>().join(" ");
+                self.show_side_drawer = true;
+                if !q.trim().is_empty() {
+                    self.ask_side_async(q, ctx);
+                }
+                true
+            }
+            "/new-part" => {
+                let title = parts.collect::<Vec<_>>().join(" ");
+                let opt = if title.trim().is_empty() { None } else { Some(title.as_str()) };
+                match self.orch.start_new_conversation_part(opt) {
+                    Ok(_) => self.set_toast("已开启新分节 (/new-part)：前序对话已平滑折叠，长期记忆与 FTS5 完整保留"),
+                    Err(e) => self.set_toast(format!("开启新分节失败: {}", e)),
+                }
+                true
+            }
+            "/gateway" => {
+                self.tab = MainTab::Gateway;
+                true
+            }
             _ => false,
         }
+    }
+
+    pub(crate) fn ask_side_async(&mut self, question: String, ctx: &egui::Context) {
+        let q = question.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        self.side_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        let orch = Arc::clone(&self.orch);
+        let qa = Arc::clone(&self.side_qa);
+        let busy = Arc::clone(&self.side_busy);
+        let ctx_c = ctx.clone();
+        self.rt.spawn(async move {
+            let ans = orch.ask_side_question_sync_fallback(&q).await;
+            if let Ok(mut list) = qa.lock() {
+                list.push((q, ans));
+                if list.len() > 20 {
+                    list.remove(0);
+                }
+            }
+            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+            ctx_c.request_repaint();
+        });
     }
 
     pub(crate) fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {

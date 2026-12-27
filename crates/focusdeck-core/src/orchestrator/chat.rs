@@ -10,7 +10,9 @@ use crate::companion::{CompanionAction, GeneAxis};
 use crate::context_bank::{expand_hash_shortcuts, extract_habit_phrases};
 use crate::git::create_hidden_checkpoint;
 use crate::professions::get_profession;
-use crate::tools::{execute_sandboxed_shell, ImageAttachment};
+use crate::tools::{
+    execute_sandboxed_shell_with_secrets, shell::DEFAULT_SHELL_TIMEOUT_SECS, ImageAttachment,
+};
 use crate::types::{
     ChatMessage, ComputeProfile, ComputeSpec, DeadEndEntry, InteractionMode, LedgerEntry,
     VerbatimRecallHit, COORDINATOR_SESSION_ID,
@@ -129,7 +131,18 @@ impl FocusOrchestrator {
             command.to_string()
         };
         let attach_ms = t0.elapsed().as_millis() as u64;
-        let out = execute_sandboxed_shell(&self.workspace_dir(), &effective_cmd, g.enforce_high_stakes);
+        let injected = self
+            .secrets_vault
+            .lock()
+            .map(|v| v.resolve_referenced_for_shell(&effective_cmd))
+            .unwrap_or_default();
+        let out = execute_sandboxed_shell_with_secrets(
+            &self.workspace_dir(),
+            &effective_cmd,
+            g.enforce_high_stakes,
+            DEFAULT_SHELL_TIMEOUT_SECS,
+            &injected,
+        );
         let t_handoff = Instant::now();
         let code = if out.ok { 0 } else { 1 };
         if let Ok(mut hist) = self.terminal_history.lock() {
@@ -160,6 +173,136 @@ impl FocusOrchestrator {
             note.trim()
         );
         self.send_chat(&prompt, None, None).await
+    }
+
+    /// `/side` (`/btw`) Ephemeral Side-Chat: answers a quick question using current context snapshot
+    /// WITHOUT writing to `COORDINATOR_SESSION_ID` or polluting main conversation history!
+    pub async fn ask_side_question(self: &Arc<Self>, question: &str) -> Result<String> {
+        let q = question.trim();
+        if q.is_empty() {
+            return Ok("请输入想临时旁问的问题。".into());
+        }
+        let Some(provider) = self.store.get_default_provider() else {
+            return Ok(self.ask_side_question_offline_snapshot(q));
+        };
+        let cwd = self.workspace_dir();
+        let prof = get_profession(&self.profession_id());
+        let recent = self
+            .store
+            .list_messages(COORDINATOR_SESSION_ID, true, 6)
+            .into_iter()
+            .filter(|m| m.id != "msg_welcome_0")
+            .map(|m| (m.role, m.content.chars().take(600).collect::<String>()))
+            .collect::<Vec<_>>();
+        let mut history = recent;
+        history.push((
+            "user".into(),
+            format!("[/side 旁白速问 · 仅作答不写入主会话历史]\n{}", q),
+        ));
+        let model = if !provider.fast_model.is_empty() {
+            provider.fast_model.clone()
+        } else {
+            provider.default_model.clone()
+        };
+        let req = ByokRequest {
+            provider,
+            model,
+            reasoning_effort: None,
+            cwd,
+            system_prompt: format!(
+                "你是 XyzCode 旁白速答助手（/side 模式，职业：{}）。直接用简洁准确的回答解决用户临时疑问，不修改任何文件。",
+                prof.name
+            ),
+            history,
+            user_images: vec![],
+            read_only: true,
+            allow_shell: false,
+            allow_dispatch: false,
+            enforce_guardrails: true,
+            protect_existing_tests: true,
+            max_steps: 2,
+            token_cap_tau: 60_000,
+            steer_queue: None,
+            vault: None,
+            mounted_packs: None,
+            desktop_active: None,
+            desktop_paused: None,
+        };
+        let res = run_byok_agent(req, |_| {}, |_| {}).await;
+        if res.ok && !res.content.trim().is_empty() {
+            Ok(res.content)
+        } else {
+            Ok(res.error.unwrap_or_else(|| self.ask_side_question_offline_snapshot(q)))
+        }
+    }
+
+    pub async fn ask_side_question_sync_fallback(self: &Arc<Self>, question: &str) -> String {
+        self.ask_side_question(question)
+            .await
+            .unwrap_or_else(|e| format!("旁白速答失败: {}", e))
+    }
+
+    fn ask_side_question_offline_snapshot(&self, q: &str) -> String {
+        let recall = self.store.search_recall(q, Some(COORDINATOR_SESSION_ID), 2);
+        let bank = self.query_bank_ranked(q, 2);
+        let mut lines = vec![format!("[/side 本地零污染快照] 尚未配置在线模型，已从本地知识库速查「{}」：", q)];
+        for b in bank {
+            lines.push(format!("- 上下文银行 #{} · {}：{}", b.shortcut, b.title, b.content.chars().take(90).collect::<String>()));
+        }
+        for r in recall {
+            lines.push(format!("- 历史原文 Turn #{}：{}", r.turn, r.snippet));
+        }
+        if lines.len() == 1 {
+            lines.push("- 未命中本地词条；在「模型 & CLI」配置 API Key 后可实时旁白推理。".into());
+        }
+        lines.join("\n")
+    }
+
+    /// `/new-part` Clean Part Rollover: folds active main thread into a 0.12E handoff header,
+    /// clears current window clutter, and preserves FTS5 verbatim history, 70/30 ledger & Context Bank!
+    pub fn start_new_conversation_part(&self, part_title: Option<&str>) -> Result<String> {
+        let all_active = self.store.list_messages(COORDINATOR_SESSION_ID, true, 200);
+        let non_welcome: Vec<ChatMessage> = all_active
+            .into_iter()
+            .filter(|m| m.id != "msg_welcome_0")
+            .collect();
+        let archived_count = non_welcome.len();
+        let ledger = self.store.list_ledger(true);
+        let dead_ends = self.store.list_dead_ends();
+        if !non_welcome.is_empty() {
+            let header = build_segment_handoff_header(&non_welcome, None, &ledger, &dead_ends, &[]);
+            let _ = self.store.set_meta("latest_segment_handoff", &header);
+            let _ = self.store.soft_compact(COORDINATOR_SESSION_ID, 0);
+        }
+        let label = part_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("新对话分节");
+        let banner = format!(
+            "—— 已开启新分节「{}」(/new-part) ——\n已将前序 {} 条对话平滑折叠进 0.12E 换段摘要；长期 70/30 记忆账本、上下文银行、历史原文 FTS5 检索与桌宠状态完整保留，本节以轻装上下文继续。",
+            label, archived_count
+        );
+        let divider_msg = ChatMessage {
+            id: format!("msg_part_{}", &Uuid::new_v4().to_string()[..8]),
+            session_id: COORDINATOR_SESSION_ID.into(),
+            turn: self.store.next_turn(COORDINATOR_SESSION_ID),
+            role: "assistant".into(),
+            content: banner.clone(),
+            mode: self.mode(),
+            tool_calls: vec![],
+            dispatched_task_ids: vec![],
+            model_label: Some("XyzCode /new-part".into()),
+            compacted: false,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        self.store.append_message(&divider_msg)?;
+        self.record_companion_merit(
+            CompanionAction::Compacting,
+            10,
+            GeneAxis::Guard,
+            Some(&format!("开启新分节「{}」", label)),
+        );
+        Ok(banner)
     }
 
     /// Evaluates Bunny-inspired `0.60E / 0.95E` context waterline metrics for the permanent coordinator thread.
@@ -307,8 +450,9 @@ impl FocusOrchestrator {
             }
             let dead_ends = self.store.list_dead_ends();
             // Bunny 4-Zone In-Window Layout:
-            // Zone 1: Frozen System Prompt + Tools (stays stable mid-segment for prefix cache!)
-            let sys_prompt = build_coordinator_system_prompt(mode, &cwd, prof.name, prof.hard_constraints, &ledger, &dead_ends, &recall_hits);
+            // Zone 1: Frozen System Prompt + Tools + 3-State Capability Packs
+            let cap_section = self.capability_prompt_section();
+            let sys_prompt = build_coordinator_system_prompt(mode, &cwd, prof.name, prof.hard_constraints, &cap_section, &ledger, &dead_ends, &recall_hits);
 
             // Zone 2 + Zone 3: Optional pre-computed 0.12E Handoff Header + Recent Full Turns
             let mut history: Vec<(String, String)> = Vec::new();
@@ -358,6 +502,11 @@ impl FocusOrchestrator {
                 protect_existing_tests: g.protect_existing_tests,
                 max_steps: if mode == InteractionMode::Direct { 14 } else { 10 },
                 token_cap_tau: g.task_token_hard_cap_tau,
+                steer_queue: Some(Arc::clone(&self.steer_queue)),
+                vault: Some(Arc::clone(&self.secrets_vault)),
+                mounted_packs: Some(Arc::clone(&self.mounted_packs)),
+                desktop_active: Some(Arc::clone(&self.desktop_control_active)),
+                desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
             };
 
             let orch_ref = Arc::clone(self);
@@ -541,6 +690,7 @@ fn build_coordinator_system_prompt(
     cwd: &Path,
     profession_name: &str,
     hard_constraints: &[&str],
+    capability_section: &str,
     ledger: &[LedgerEntry],
     dead_ends: &[DeadEndEntry],
     recall_hits: &[VerbatimRecallHit],
@@ -555,6 +705,9 @@ fn build_coordinator_system_prompt(
         mode_desc.to_string(),
         format!("【职业硬约束】\n{}", hard_constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n")),
     ];
+    if !capability_section.trim().is_empty() {
+        parts.push(capability_section.to_string());
+    }
     if !ledger.is_empty() {
         parts.push(format_ledger_70_30_buckets(ledger, 16));
     }

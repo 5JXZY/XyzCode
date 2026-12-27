@@ -5,14 +5,14 @@ mod orca;
 mod text;
 
 pub use companion::{
-    companion_sidebar_habitat, paint_pet_overlays, paint_species_creature, paint_sunlit_meadow,
-    species_colors, CompanionHabitatEvent,
+    companion_sidebar_habitat, paint_pet_overlays, paint_species_creature,
+    paint_species_creature_tiered, paint_sunlit_meadow, species_colors, CompanionHabitatEvent,
 };
 pub use orca::{
     app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
     orca_sub_row, orca_user_bubble, orca_worker_update_card, theme_toggle_pill,
 };
-pub use text::{rich_markdown_block, syntax_highlight_code_job, truncate_chars};
+pub use text::{middle_ellipsis, rich_markdown_block, syntax_highlight_code_job, truncate_chars};
 
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -56,6 +56,7 @@ pub enum NavIcon {
     Terminal,  // Inspector: Terminal
     Brain,     // Inspector: Memory / FTS5
     Copy,      // Action: Copy message
+    Lock,      // 安全与网关 (Vault / 3-State Packs / Local API & MCP / Remote Pairing)
 }
 
 pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: Color32) {
@@ -149,6 +150,18 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
             let front = egui::Rect::from_center_size(egui::pos2(c.x + 1.6, c.y + 1.6), Vec2::splat(7.2));
             painter.rect_stroke(back, CornerRadius::same(1), s, egui::StrokeKind::Middle);
             painter.rect_stroke(front, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        }
+        NavIcon::Lock => {
+            let body = egui::Rect::from_center_size(egui::pos2(c.x, c.y + 2.2), Vec2::new(9.2, 6.8));
+            painter.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            let pts: Vec<egui::Pos2> = (0..=8)
+                .map(|i| {
+                    let a = std::f32::consts::PI + (i as f32 / 8.0) * std::f32::consts::PI;
+                    egui::pos2(c.x + a.cos() * 3.1, c.y - 1.2 + a.sin() * 3.2)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, s));
+            painter.circle_filled(egui::pos2(c.x, c.y + 2.2), 1.1, color);
         }
     }
 }
@@ -616,5 +629,27 @@ pub fn paint_orca_spinner(painter: &egui::Painter, center: egui::Pos2, radius: f
         pts.push(egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius));
     }
     painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
+}
+
+/// Layout-stable button whose width NEVER jumps when toggling between idle and busy labels!
+pub fn btn_stable_busy(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    idle_label: &str,
+    busy_label: &str,
+    is_busy: bool,
+    min_width: f32,
+) -> egui::Response {
+    let label = if is_busy { busy_label } else { idle_label };
+    let fill = if is_busy { p.card_elevated } else { p.primary_bg };
+    let fg = if is_busy { p.fg_muted } else { p.primary_fg };
+    ui.add_enabled(
+        !is_busy,
+        egui::Button::new(RichText::new(label).color(fg).strong().size(11.8))
+            .min_size(Vec2::new(min_width, 28.0))
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, if is_busy { p.border } else { p.primary_bg }))
+            .corner_radius(CornerRadius::same(8)),
+    )
 }
 

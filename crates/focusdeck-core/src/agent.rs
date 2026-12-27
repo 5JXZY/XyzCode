@@ -2,15 +2,24 @@
 //! 1. Native Streaming BYOK ReAct Loop (`reqwest` + `rustls`, zero OpenSSL, SSE streaming + tool calls + Token Fuse)
 //! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — Orca/T3Code parity!
 
-use crate::tools::{execute_workspace_tool, workspace_tool_schemas, ImageAttachment};
+use crate::capabilities::builtin_capability_packs;
+use crate::secrets_vault::SecretsVault;
+use crate::tools::{
+    execute_sandboxed_shell_with_secrets, execute_workspace_tool, shell::DEFAULT_SHELL_TIMEOUT_SECS,
+    workspace_tool_schemas, ImageAttachment,
+};
 use crate::types::{
     compute_weighted_tau, CliDriverInfo, ProviderConfig, ProviderKind, TokenLedger, ToolCallRecord,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -142,6 +151,15 @@ pub struct ByokRequest {
     pub protect_existing_tests: bool,
     pub max_steps: usize,
     pub token_cap_tau: u64,
+    /// Optional mid-flight Steer queue drained safely between tool rounds without aborting!
+    pub steer_queue: Option<Arc<Mutex<Vec<String>>>>,
+    /// Optional encrypted secrets vault for static least-privilege `$XYZ_SECRET_*` Shell injection.
+    pub vault: Option<Arc<Mutex<SecretsVault>>>,
+    /// Optional per-session mounted capability packs (`use_pack` / `drop_pack`).
+    pub mounted_packs: Option<Arc<Mutex<BTreeSet<String>>>>,
+    /// Live indicator for visible Desktop-Control Takeover Banner + emergency pause flag.
+    pub desktop_active: Option<Arc<AtomicBool>>,
+    pub desktop_paused: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -487,15 +505,125 @@ where
                 continue;
             }
 
-            let out = execute_workspace_tool(
-                &req.cwd,
-                &tc.name,
-                &parsed_args,
-                req.read_only,
-                req.allow_shell,
-                req.enforce_guardrails,
-                req.protect_existing_tests,
-            );
+            if tc.name == "use_pack" {
+                let pid = parsed_args.get("pack_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let reply = if let Some(def) = builtin_capability_packs().into_iter().find(|p| p.id == pid) {
+                    if let Some(ref mp) = req.mounted_packs {
+                        if let Ok(mut set) = mp.lock() {
+                            set.insert(def.id.clone());
+                        }
+                    }
+                    format!("已按需挂载能力包「{}」({})\n规则：{}", def.title, def.id, def.full_instructions)
+                } else {
+                    format!("未找到能力包 `{}`", pid)
+                };
+                tool_records.push(ToolCallRecord {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    args_summary: pid.to_string(),
+                    result_summary: "按需挂载能力包".into(),
+                    status: "done".into(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    raw_output_chars: reply.len(),
+                    compressed_chars: reply.len(),
+                });
+                messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": reply }));
+                continue;
+            }
+
+            if tc.name == "drop_pack" {
+                let pid = parsed_args.get("pack_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if let Some(ref mp) = req.mounted_packs {
+                    if let Ok(mut set) = mp.lock() {
+                        set.remove(pid);
+                    }
+                }
+                tool_records.push(ToolCallRecord {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    args_summary: pid.to_string(),
+                    result_summary: "已卸载能力包".into(),
+                    status: "done".into(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    raw_output_chars: 0,
+                    compressed_chars: 0,
+                });
+                messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": format!("已卸载能力包 `{}`，已释放上下文空间。", pid) }));
+                continue;
+            }
+
+            let is_desktop_tool = matches!(tc.name.as_str(), "desktop_action" | "desktop_screenshot");
+            if is_desktop_tool {
+                if let Some(ref paused) = req.desktop_paused {
+                    if paused.load(Ordering::SeqCst) {
+                        let msg = "用户已点击「暂停桌面接管」，已安全中止本次桌面工具调用。";
+                        tool_records.push(ToolCallRecord {
+                            id: tc.id.clone(),
+                            name: tc.name.clone(),
+                            args_summary: "desktop_paused".into(),
+                            result_summary: "用户已暂停接管".into(),
+                            status: "blocked".into(),
+                            duration_ms: 0,
+                            raw_output_chars: 0,
+                            compressed_chars: 0,
+                        });
+                        messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": msg }));
+                        continue;
+                    }
+                }
+                if let Some(ref act) = req.desktop_active {
+                    act.store(true, Ordering::SeqCst);
+                }
+            }
+
+            let out = if tc.name == "run_shell" && req.allow_shell {
+                let command = parsed_args.get("command").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if command.is_empty() {
+                    execute_workspace_tool(
+                        &req.cwd,
+                        &tc.name,
+                        &parsed_args,
+                        req.read_only,
+                        req.allow_shell,
+                        req.enforce_guardrails,
+                        req.protect_existing_tests,
+                    )
+                } else {
+                    let timeout = parsed_args
+                        .get("timeout_secs")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS);
+                    let injected = req
+                        .vault
+                        .as_ref()
+                        .and_then(|v| v.lock().ok())
+                        .map(|v| v.resolve_referenced_for_shell(command))
+                        .unwrap_or_default();
+                    execute_sandboxed_shell_with_secrets(
+                        &req.cwd,
+                        command,
+                        req.enforce_guardrails,
+                        timeout,
+                        &injected,
+                    )
+                }
+            } else {
+                execute_workspace_tool(
+                    &req.cwd,
+                    &tc.name,
+                    &parsed_args,
+                    req.read_only,
+                    req.allow_shell,
+                    req.enforce_guardrails,
+                    req.protect_existing_tests,
+                )
+            };
+
+            if is_desktop_tool {
+                if let Some(ref act) = req.desktop_active {
+                    act.store(false, Ordering::SeqCst);
+                }
+            }
             max_raw_tool_chars = max_raw_tool_chars.max(out.raw_chars);
             if out.raw_chars > out.compressed_chars {
                 aci_chars_saved += (out.raw_chars - out.compressed_chars) as u64;
@@ -554,6 +682,27 @@ where
                     }));
                 }
                 messages.push(json!({ "role": "user", "content": parts }));
+            }
+        }
+
+        // Mid-Flight Enter-Steer Injection: drain any live user steering directives queued while running!
+        if let Some(ref sq) = req.steer_queue {
+            let drained: Vec<String> = sq
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default();
+            if !drained.is_empty() {
+                let steer_block = format!(
+                    "[用户中途插话纠偏 (Enter-Steer) — 请在不丢弃已完成进度的前提下立即按以下最新指令调整后续动作]\n{}",
+                    drained
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| format!("{}. {}", i + 1, s))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+                on_heartbeat("收到中途纠偏 (Steer)，正在调整方向…");
+                messages.push(json!({ "role": "user", "content": steer_block }));
             }
         }
     }

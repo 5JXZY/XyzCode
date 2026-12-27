@@ -11,8 +11,13 @@
 
 use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
+use focusdeck_core::capabilities::PackMode;
 use focusdeck_core::context_bank::{distill_context_l0, BankCategory};
 use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
+use focusdeck_core::local_gateway::{
+    create_scoped_api_token, generate_remote_pairing_code, list_api_tokens, list_paired_devices,
+    revoke_api_token, revoke_paired_device, DEFAULT_GATEWAY_PORT,
+};
 use focusdeck_core::oracle::{format_eta_range, MoveCondition, MoveStatus};
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::tools::{
@@ -545,9 +550,152 @@ async fn main() -> Result<()> {
             );
             let _ = std::fs::remove_dir_all(cwd.join(".focusdeck-captures"));
         }
+        "side" | "btw" => {
+            let q = args[1..].join(" ");
+            if q.trim().is_empty() {
+                eprintln!("用法: xyzcode side <零污染临时旁问>");
+                std::process::exit(1);
+            }
+            let ans = orch.ask_side_question_sync_fallback(&q).await;
+            println!("{}", ans);
+        }
+        "new-part" => {
+            let title = args[1..].join(" ");
+            let opt = if title.trim().is_empty() { None } else { Some(title.as_str()) };
+            println!("{}", orch.start_new_conversation_part(opt)?);
+        }
+        "pack" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "set" => {
+                    let id = args.get(2).map(String::as_str).unwrap_or("");
+                    let mode_s = args.get(3).map(String::as_str).unwrap_or("manifest");
+                    let Some(mode) = PackMode::parse_loose(mode_s) else {
+                        eprintln!("无效模式（支持 always / manifest / off）: {}", mode_s);
+                        std::process::exit(1);
+                    };
+                    orch.set_capability_pack_mode(id, mode)?;
+                    println!("已将能力包 `{}` 设置为 {}", id, mode.label_zh());
+                }
+                _ => {
+                    println!("=== 能力包三态加载清单 ===");
+                    for pk in orch.list_capability_packs() {
+                        println!(
+                            "- {:22} [{}] {} — {}",
+                            pk.def.id,
+                            pk.mode.label_zh(),
+                            pk.def.title,
+                            pk.def.one_line_summary
+                        );
+                    }
+                }
+            }
+        }
+        "vault" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "set" => {
+                    let pass = args.get(2).map(String::as_str).unwrap_or("");
+                    let name = args.get(3).map(String::as_str).unwrap_or("");
+                    let val = args.get(4).map(String::as_str).unwrap_or("");
+                    if pass.is_empty() || name.is_empty() || val.is_empty() {
+                        eprintln!("用法: xyzcode vault set <passphrase> <NAME> <VALUE>");
+                        std::process::exit(1);
+                    }
+                    orch.vault_unlock(pass)?;
+                    let meta = orch.vault_set_secret(name, val, "cli")?;
+                    println!("已加密存入 $XYZ_SECRET_{} ({})", meta.name, meta.masked_preview);
+                }
+                "list" => {
+                    let pass = args.get(2).map(String::as_str).unwrap_or("");
+                    if pass.is_empty() {
+                        eprintln!("用法: xyzcode vault list <passphrase>");
+                        std::process::exit(1);
+                    }
+                    orch.vault_unlock(pass)?;
+                    for m in orch.vault_list_meta() {
+                        println!("- $XYZ_SECRET_{}  {}  ({})", m.name, m.masked_preview, m.updated_at);
+                    }
+                }
+                _ => {
+                    println!(
+                        "加密保险箱: {} | 路径: {}",
+                        if orch.vault_exists() { "已初始化" } else { "未创建" },
+                        orch.state_dir.join("secrets.vault").display()
+                    );
+                }
+            }
+        }
+        "gateway" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("tokens");
+            match sub {
+                "start" => {
+                    let bind = args
+                        .get(2)
+                        .cloned()
+                        .unwrap_or_else(|| format!("127.0.0.1:{}", DEFAULT_GATEWAY_PORT));
+                    let addr = orch.start_gateway(Some(&bind)).await?;
+                    println!("XyzCode 本地 API & MCP 网关已启动: http://{} (按 Ctrl+C 停止)", addr);
+                    tokio::signal::ctrl_c().await?;
+                    orch.stop_gateway();
+                }
+                "token" => {
+                    let label = args.get(2).map(String::as_str).unwrap_or("cli-client");
+                    let created = create_scoped_api_token(
+                        &orch.state_dir,
+                        label,
+                        vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()],
+                    )?;
+                    println!("令牌 ID: {}", created.record.id);
+                    println!("一次性明文（请立即保存）: {}", created.plaintext_token);
+                }
+                "revoke" => {
+                    let id = args.get(2).map(String::as_str).unwrap_or("");
+                    let ok = revoke_api_token(&orch.state_dir, id)?;
+                    println!("{}", if ok { "已吊销" } else { "未找到该令牌" });
+                }
+                _ => {
+                    let tokens = list_api_tokens(&orch.state_dir);
+                    println!("=== 本地 API/MCP 网关令牌 ({} 个) ===", tokens.len());
+                    for t in tokens {
+                        println!(
+                            "- {} | {} | {} | scopes={:?} | {}",
+                            t.id,
+                            t.label,
+                            t.token_prefix,
+                            t.scopes,
+                            if t.revoked { "已吊销" } else { "有效" }
+                        );
+                    }
+                }
+            }
+        }
+        "pair" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("code");
+            match sub {
+                "list" => {
+                    let (ticket, devs) = list_paired_devices(&orch.state_dir);
+                    if let Some(tk) = ticket {
+                        println!("当前有效 6 位配对码: {} (过期: {})", tk.code, tk.expires_at);
+                    }
+                    for d in devs {
+                        println!("- {} | {} | {}", d.device_id, d.device_name, if d.revoked { "已吊销" } else { "已配对" });
+                    }
+                }
+                "revoke" => {
+                    let id = args.get(2).map(String::as_str).unwrap_or("");
+                    let ok = revoke_paired_device(&orch.state_dir, id)?;
+                    println!("{}", if ok { "已吊销远端设备" } else { "未找到该设备" });
+                }
+                _ => {
+                    let tk = generate_remote_pairing_code(&orch.state_dir)?;
+                    println!("6 位一次性配对码 (5 分钟有效): {}", tk.code);
+                }
+            }
+        }
         _ => {
             println!("XyzCode CLI (100% Pure Rust)");
-            println!("子命令: status | doctor | selftest | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep] | export-settings | import-settings");
+            println!("子命令: status | doctor | selftest | side <q> | new-part [title] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }
     Ok(())

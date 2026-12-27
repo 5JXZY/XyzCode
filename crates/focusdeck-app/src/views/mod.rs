@@ -7,6 +7,7 @@ mod diff;
 mod goldmines;
 mod inspector;
 mod providers;
+mod security_gateway;
 mod sidebar;
 mod workflows;
 
@@ -69,6 +70,7 @@ impl eframe::App for FocusDeckApp {
             if ctx.input(|i| i.key_pressed(egui::Key::Num6)) { self.tab = MainTab::Notify; }
             if ctx.input(|i| i.key_pressed(egui::Key::Num7)) { self.tab = MainTab::Providers; }
             if ctx.input(|i| i.key_pressed(egui::Key::Num8)) { self.tab = MainTab::Bank; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num9)) { self.tab = MainTab::Gateway; }
         }
         if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_cmd_palette = false;
@@ -243,6 +245,7 @@ impl FocusDeckApp {
             MainTab::Notify => "14 渠道提醒",
             MainTab::Providers => "模型 & CLI & 护栏",
             MainTab::Bank => "上下文银行 · 抽丝剥茧",
+            MainTab::Gateway => "安全保险箱 · 能力包 · 网关与配对",
             MainTab::Chat => "工作台",
         };
         Frame::NONE
@@ -282,6 +285,7 @@ impl FocusDeckApp {
                 MainTab::Notify => self.render_notify_view(ui, ctx, p),
                 MainTab::Providers => self.render_providers_view(ui, ctx, p),
                 MainTab::Bank => self.render_bank_view(ui, p),
+                MainTab::Gateway => self.render_security_gateway_view(ui, ctx, p),
                 MainTab::Chat => {}
             });
     }

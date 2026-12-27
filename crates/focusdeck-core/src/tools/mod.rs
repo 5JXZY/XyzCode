@@ -11,8 +11,13 @@ pub mod fs;
 pub mod shell;
 pub mod vision;
 
-pub use shell::{execute_sandboxed_shell, execute_sandboxed_shell_with_timeout};
+pub use shell::{
+    execute_sandboxed_shell, execute_sandboxed_shell_with_secrets,
+    execute_sandboxed_shell_with_timeout,
+};
 pub use vision::{load_image_attachment, ImageAttachment};
+
+use crate::secrets_vault::check_storage_privacy_fence;
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -43,6 +48,9 @@ pub fn build_sanitized_shell_env() -> HashMap<String, String> {
 
 /// Deterministic high-stakes command detector (runs outside the model!).
 pub fn detect_high_stakes(text: &str) -> Option<String> {
+    if let Some(fence_reason) = check_storage_privacy_fence(text) {
+        return Some(fence_reason);
+    }
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
         vec![
@@ -71,6 +79,9 @@ fn strip_win_verbatim(p: &Path) -> PathBuf {
 }
 
 pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String> {
+    if let Some(fence_reason) = check_storage_privacy_fence(raw) {
+        return Err(fence_reason);
+    }
     if raw.contains("..") {
         return Err(format!("路径越界拦截：禁止使用 `..` 逃逸工作区 ({})", raw));
     }
@@ -256,6 +267,30 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
                         "text": { "type": "string" }
                     },
                     "required": ["action"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "use_pack",
+                "description": "按需挂载清单中的能力包（如 browser_automation / desktop_takeover / git_worktree_squad），展开完整规则。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "pack_id": { "type": "string" } },
+                    "required": ["pack_id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "drop_pack",
+                "description": "卸载当前会话中不再需要的按需能力包，释放系统提示词空间。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "pack_id": { "type": "string" } },
+                    "required": ["pack_id"]
                 }
             }
         }),

@@ -1,0 +1,989 @@
+//! XyzCode Local Unified API & MCP Gateway + P2 Encrypted Remote Approval Bridge.
+//!
+//! 100% Pure Rust `tokio::net::TcpListener` HTTP/1.1 server — ZERO external web framework,
+//! ZERO JavaScript/HTML source files (`NonRustCodeFiles=0`), OFF by default:
+//! - Binds loopback `127.0.0.1:17830` by default (optional LAN opt-in ONLY when remote bridge enabled).
+//! - CSRF Hardening: rejects ANY request carrying an `Origin` header or non-local `Host` (unless
+//!   explicitly authenticated via paired remote device token on `/remote/*`).
+//! - Scoped Revocable Bearer Tokens: stored ONLY as SHA-256 hashes in `api-tokens.json`; plaintext
+//!   token (`xyz_live_...`) is returned ONCE at creation.
+//! - Scopes: `read`, `chat`, `bank`, `oracle`, `approval`.
+//! - Endpoints:
+//!   - `GET  /v1/health` (loopback health probe)
+//!   - `GET  /v1/status` (scope `read`)
+//!   - `GET  /v1/bank` (scope `bank` or `read`)
+//!   - `GET  /v1/oracle` (scope `oracle` or `read`)
+//!   - `GET  /v1/outbox` (scope `approval` or `read`)
+//!   - `POST /v1/outbox/{id}/decide` (scope `approval`)
+//!   - `POST /v1/steer` (scope `chat`) — mid-flight steer injection without aborting!
+//!   - `POST /v1/events` (scope `chat` or `read`) — strictly tagged `external_untrusted`, NEVER writes memory!
+//!   - `POST /mcp` (JSON-RPC 2.0 Streamable HTTP MCP server exposing XyzCode tools!)
+//!   - `GET  /compat/openai/v1/models` & `POST /compat/openai/v1/chat/completions` (scope `chat`)
+//!   - `POST /remote/pair/claim` (one-time 6-digit pairing code -> issues paired device HMAC token!)
+//!   - `GET  /remote/status` & `POST /remote/outbox/{id}/decide` & `POST /remote/pet/interact`
+//!     (HMAC-SHA256 signed paired remote device bridge for mobile/LAN remote approval!)
+
+use crate::capabilities::InputTrustSource;
+use crate::orchestrator::FocusOrchestrator;
+use crate::secrets_vault::sha256_hex;
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Duration, Utc};
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{atomic::Ordering, Arc};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+type HmacSha256 = Hmac<Sha256>;
+
+pub const DEFAULT_GATEWAY_PORT: u16 = 17830;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiTokenRecord {
+    pub id: String,
+    pub label: String,
+    pub token_prefix: String,
+    pub token_sha256: String,
+    pub scopes: Vec<String>,
+    pub created_at: String,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatedApiToken {
+    pub record: ApiTokenRecord,
+    /// Shown ONCE at creation; never persisted in plaintext!
+    pub plaintext_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingCodeTicket {
+    pub code: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub used: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedRemoteDevice {
+    pub device_id: String,
+    pub device_name: String,
+    pub token_sha256: String,
+    pub signing_secret_hex: String,
+    pub paired_at: String,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct RemotePairingStore {
+    pending_ticket: Option<PairingCodeTicket>,
+    devices: Vec<PairedRemoteDevice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalEventItem {
+    pub id: String,
+    pub source: String,
+    pub trust_tag: String,
+    pub summary: String,
+    pub received_at: String,
+}
+
+pub struct GatewayHandle {
+    pub addr: SocketAddr,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+impl GatewayHandle {
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+// ============================================================================
+// Scoped API Token Store (SHA-256 hash only)
+// ============================================================================
+
+fn tokens_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("api-tokens.json")
+}
+
+fn load_tokens(state_dir: &Path) -> Vec<ApiTokenRecord> {
+    let p = tokens_file(state_dir);
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return vec![];
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_tokens(state_dir: &Path, list: &[ApiTokenRecord]) -> Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    std::fs::write(tokens_file(state_dir), serde_json::to_string_pretty(list)?)?;
+    Ok(())
+}
+
+pub fn create_scoped_api_token(
+    state_dir: &Path,
+    label: &str,
+    scopes: Vec<String>,
+) -> Result<CreatedApiToken> {
+    let clean_label = if label.trim().is_empty() {
+        "本地客户端".to_string()
+    } else {
+        label.trim().to_string()
+    };
+    let clean_scopes: Vec<String> = if scopes.is_empty() {
+        vec!["read".into(), "bank".into(), "oracle".into()]
+    } else {
+        scopes
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let secret_part = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        &Uuid::new_v4().simple().to_string()[..12]
+    );
+    let plaintext = format!("xyz_live_{}", secret_part);
+    let hash = sha256_hex(plaintext.as_bytes());
+    let record = ApiTokenRecord {
+        id: format!("tok_{}", &Uuid::new_v4().simple().to_string()[..8]),
+        label: clean_label,
+        token_prefix: format!("{}…", &plaintext[..14]),
+        token_sha256: hash,
+        scopes: clean_scopes,
+        created_at: Utc::now().to_rfc3339(),
+        revoked: false,
+    };
+    let mut list = load_tokens(state_dir);
+    list.insert(0, record.clone());
+    save_tokens(state_dir, &list)?;
+    Ok(CreatedApiToken {
+        record,
+        plaintext_token: plaintext,
+    })
+}
+
+pub fn list_api_tokens(state_dir: &Path) -> Vec<ApiTokenRecord> {
+    load_tokens(state_dir)
+}
+
+pub fn revoke_api_token(state_dir: &Path, token_id: &str) -> Result<bool> {
+    let mut list = load_tokens(state_dir);
+    let mut changed = false;
+    for t in &mut list {
+        if t.id == token_id && !t.revoked {
+            t.revoked = true;
+            changed = true;
+        }
+    }
+    if changed {
+        save_tokens(state_dir, &list)?;
+    }
+    Ok(changed)
+}
+
+fn verify_bearer_token(state_dir: &Path, bearer: &str, required_scope: &str) -> Option<ApiTokenRecord> {
+    let hash = sha256_hex(bearer.trim().as_bytes());
+    let list = load_tokens(state_dir);
+    list.into_iter().find(|t| {
+        !t.revoked
+            && t.token_sha256 == hash
+            && (t.scopes.iter().any(|s| s == "*" || s == required_scope)
+                || (required_scope == "read"
+                    && t.scopes.iter().any(|s| matches!(s.as_str(), "chat" | "bank" | "oracle" | "approval"))))
+    })
+}
+
+// ============================================================================
+// P2 Encrypted Remote Approval Pairing Bridge (6-digit one-time code + HMAC)
+// ============================================================================
+
+fn pairing_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("remote-pairing.json")
+}
+
+fn load_pairing(state_dir: &Path) -> RemotePairingStore {
+    let Ok(raw) = std::fs::read_to_string(pairing_file(state_dir)) else {
+        return RemotePairingStore::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_pairing(state_dir: &Path, st: &RemotePairingStore) -> Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    std::fs::write(pairing_file(state_dir), serde_json::to_string_pretty(st)?)?;
+    Ok(())
+}
+
+/// Generates a 6-digit one-time pairing code valid for 5 minutes.
+pub fn generate_remote_pairing_code(state_dir: &Path) -> Result<PairingCodeTicket> {
+    let bytes = Uuid::new_v4();
+    let num = u32::from_be_bytes([
+        bytes.as_bytes()[0],
+        bytes.as_bytes()[1],
+        bytes.as_bytes()[2],
+        bytes.as_bytes()[3],
+    ]) % 900_000
+        + 100_000;
+    let now = Utc::now();
+    let ticket = PairingCodeTicket {
+        code: format!("{:06}", num),
+        created_at: now.to_rfc3339(),
+        expires_at: (now + Duration::minutes(5)).to_rfc3339(),
+        used: false,
+    };
+    let mut st = load_pairing(state_dir);
+    st.pending_ticket = Some(ticket.clone());
+    save_pairing(state_dir, &st)?;
+    Ok(ticket)
+}
+
+pub fn list_paired_devices(state_dir: &Path) -> (Option<PairingCodeTicket>, Vec<PairedRemoteDevice>) {
+    let st = load_pairing(state_dir);
+    let ticket = st.pending_ticket.filter(|t| {
+        !t.used
+            && DateTime::parse_from_rfc3339(&t.expires_at)
+                .map(|dt| dt.with_timezone(&Utc) > Utc::now())
+                .unwrap_or(false)
+    });
+    (ticket, st.devices)
+}
+
+pub fn revoke_paired_device(state_dir: &Path, device_id: &str) -> Result<bool> {
+    let mut st = load_pairing(state_dir);
+    let mut changed = false;
+    for d in &mut st.devices {
+        if d.device_id == device_id && !d.revoked {
+            d.revoked = true;
+            changed = true;
+        }
+    }
+    if changed {
+        save_pairing(state_dir, &st)?;
+    }
+    Ok(changed)
+}
+
+/// Exchanges a valid 6-digit one-time pairing code for a paired remote device token + HMAC signing key.
+pub fn claim_remote_pairing_code(
+    state_dir: &Path,
+    code: &str,
+    device_name: &str,
+) -> Result<(PairedRemoteDevice, String)> {
+    let mut st = load_pairing(state_dir);
+    let Some(ticket) = st.pending_ticket.as_mut() else {
+        return Err(anyhow!("当前没有有效的配对码，请在 XyzCode 桌面端重新生成"));
+    };
+    if ticket.used {
+        return Err(anyhow!("该配对码已被使用"));
+    }
+    let expired = DateTime::parse_from_rfc3339(&ticket.expires_at)
+        .map(|dt| dt.with_timezone(&Utc) <= Utc::now())
+        .unwrap_or(true);
+    if expired {
+        return Err(anyhow!("配对码已过期（5 分钟有效）"));
+    }
+    if ticket.code != code.trim() {
+        return Err(anyhow!("6 位配对码不匹配"));
+    }
+    ticket.used = true;
+
+    let remote_token = format!("xyz_rem_{}", Uuid::new_v4().simple());
+    let signing_secret_hex = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
+    let dev = PairedRemoteDevice {
+        device_id: format!("dev_{}", &Uuid::new_v4().simple().to_string()[..8]),
+        device_name: if device_name.trim().is_empty() {
+            "远端移动端".into()
+        } else {
+            device_name.trim().to_string()
+        },
+        token_sha256: sha256_hex(remote_token.as_bytes()),
+        signing_secret_hex,
+        paired_at: Utc::now().to_rfc3339(),
+        revoked: false,
+    };
+    st.devices.insert(0, dev.clone());
+    save_pairing(state_dir, &st)?;
+    Ok((dev, remote_token))
+}
+
+/// Computes `HMAC-SHA256(signing_secret, method + "\n" + path + "\n" + body)` hex signature for remote bridge calls.
+pub fn sign_remote_request(signing_secret_hex: &str, method: &str, path: &str, body: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(signing_secret_hex.as_bytes()).expect("HMAC key");
+    mac.update(method.as_bytes());
+    mac.update(b"\n");
+    mac.update(path.as_bytes());
+    mac.update(b"\n");
+    mac.update(body.as_bytes());
+    let bytes = mac.finalize().into_bytes();
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+fn verify_remote_device(
+    state_dir: &Path,
+    bearer: &str,
+    signature_hdr: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> Option<PairedRemoteDevice> {
+    let hash = sha256_hex(bearer.trim().as_bytes());
+    let st = load_pairing(state_dir);
+    let dev = st
+        .devices
+        .into_iter()
+        .find(|d| !d.revoked && d.token_sha256 == hash)?;
+    if let Some(sig) = signature_hdr {
+        let expected = sign_remote_request(&dev.signing_secret_hex, method, path, body);
+        if sig.trim().eq_ignore_ascii_case(&expected) {
+            return Some(dev);
+        }
+        return None;
+    }
+    // If no signature header supplied, still reject mutating POST calls without HMAC!
+    if method != "GET" {
+        return None;
+    }
+    Some(dev)
+}
+
+// ============================================================================
+// Pure-Rust Loopback HTTP/1.1 Server
+// ============================================================================
+
+/// Starts the Local Unified API & MCP Gateway on `bind_addr` (default `127.0.0.1:17830`).
+pub async fn start_local_gateway(
+    orch: Arc<FocusOrchestrator>,
+    bind_addr: &str,
+) -> Result<GatewayHandle> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    let addr = listener.local_addr()?;
+    let (tx, mut rx) = oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut rx => {
+                    break;
+                }
+                accepted = listener.accept() => {
+                    if let Ok((stream, _peer)) = accepted {
+                        let o = orch.clone();
+                        tokio::spawn(async move {
+                            let _ = handle_connection(stream, o).await;
+                        });
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(GatewayHandle {
+        addr,
+        shutdown_tx: Some(tx),
+    })
+}
+
+struct ParsedHttp {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttp> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 2048];
+    let header_end = loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > 65_536 {
+            return None;
+        }
+    };
+
+    let head_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head_str.split("\r\n");
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_ascii_uppercase();
+    let raw_target = parts.next()?;
+    let path = raw_target.split('?').next().unwrap_or(raw_target).to_string();
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    let content_len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+        .min(512 * 1024);
+
+    let mut body_bytes = buf[header_end..].to_vec();
+    while body_bytes.len() < content_len {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        body_bytes.extend_from_slice(&tmp[..n]);
+    }
+    body_bytes.truncate(content_len);
+
+    Some(ParsedHttp {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&body_bytes).to_string(),
+    })
+}
+
+async fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, payload: &Value) {
+    let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".into());
+    let resp = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        status,
+        reason,
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+fn is_local_host_header(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h.starts_with("127.0.0.1")
+        || h.starts_with("localhost")
+        || h.starts_with("[::1]")
+        || h.is_empty()
+}
+
+fn extract_bearer(headers: &HashMap<String, String>) -> Option<String> {
+    let raw = headers.get("authorization")?;
+    raw.strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+        .map(|s| s.trim().to_string())
+}
+
+async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) -> Result<()> {
+    let Some(req) = read_http_request(&mut stream).await else {
+        return Ok(());
+    };
+
+    // Strict CSRF Hardening: browser requests carrying `Origin` header are always rejected!
+    if req.headers.contains_key("origin") {
+        write_json_response(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "origin_forbidden", "message": "XyzCode 本地网关拒绝携带 Origin 头的跨站请求" }),
+        )
+        .await;
+        return Ok(());
+    }
+
+    let is_remote_route = req.path.starts_with("/remote/");
+    if !is_remote_route {
+        if let Some(host) = req.headers.get("host") {
+            if !is_local_host_header(host) {
+                write_json_response(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "error": "host_forbidden", "message": "本地网关仅接受回环 Host (127.0.0.1 / localhost)" }),
+                )
+                .await;
+                return Ok(());
+            }
+        }
+    }
+
+    // 1. Public loopback health probe
+    if req.method == "GET" && req.path == "/v1/health" {
+        write_json_response(
+            &mut stream,
+            200,
+            "OK",
+            &json!({ "ok": true, "app": "XyzCode", "protocol": "v1+mcp+remote" }),
+        )
+        .await;
+        return Ok(());
+    }
+
+    // 2. P2 Remote Pairing Claim (no prior token, requires valid 6-digit one-time code)
+    if req.method == "POST" && req.path == "/remote/pair/claim" {
+        let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+        let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        let name = parsed
+            .get("device_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("远端设备");
+        match claim_remote_pairing_code(&orch.state_dir, code, name) {
+            Ok((dev, token)) => {
+                write_json_response(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &json!({
+                        "ok": true,
+                        "device_id": dev.device_id,
+                        "device_name": dev.device_name,
+                        "remote_token": token,
+                        "signing_secret_hex": dev.signing_secret_hex,
+                    }),
+                )
+                .await;
+            }
+            Err(e) => {
+                write_json_response(
+                    &mut stream,
+                    401,
+                    "Unauthorized",
+                    &json!({ "ok": false, "error": e.to_string() }),
+                )
+                .await;
+            }
+        }
+        return Ok(());
+    }
+
+    // 3. P2 Authenticated Remote Bridge routes (`/remote/*`)
+    if is_remote_route {
+        let Some(bearer) = extract_bearer(&req.headers) else {
+            write_json_response(
+                &mut stream,
+                401,
+                "Unauthorized",
+                &json!({ "error": "missing_remote_token" }),
+            )
+            .await;
+            return Ok(());
+        };
+        let sig = req.headers.get("x-xyzcode-signature").map(|s| s.as_str());
+        let Some(dev) = verify_remote_device(
+            &orch.state_dir,
+            &bearer,
+            sig,
+            &req.method,
+            &req.path,
+            &req.body,
+        ) else {
+            write_json_response(
+                &mut stream,
+                401,
+                "Unauthorized",
+                &json!({ "error": "invalid_remote_signature_or_token" }),
+            )
+            .await;
+            return Ok(());
+        };
+
+        if req.method == "GET" && req.path == "/remote/status" {
+            let pending = orch.store.list_outbox(true);
+            let comp = orch.companion_state();
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "ok": true,
+                    "device": dev.device_name,
+                    "pending_l2_count": pending.len(),
+                    "pending_l2": pending.iter().map(|o| json!({
+                        "id": o.id, "title": o.title, "summary": o.summary, "level": format!("{:?}", o.level)
+                    })).collect::<Vec<_>>(),
+                    "pet": { "name": comp.nickname, "stage": comp.stage().label(), "xp": comp.xp },
+                    "busy": orch.coordinator_busy.load(Ordering::SeqCst),
+                }),
+            )
+            .await;
+            return Ok(());
+        }
+
+        if req.method == "POST"
+            && req.path.starts_with("/remote/outbox/")
+            && req.path.ends_with("/decide")
+        {
+            let id = req
+                .path
+                .trim_start_matches("/remote/outbox/")
+                .trim_end_matches("/decide");
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let approve = parsed
+                .get("approve")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let note = parsed.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let decision = if approve { "approve" } else { "rework" };
+            let exists = orch.store.get_outbox(id).is_some();
+            let msg = if exists {
+                orch.act_outbox(id, decision, note).unwrap_or_else(|e| e.to_string())
+            } else {
+                "未找到拍板卡片".into()
+            };
+            write_json_response(
+                &mut stream,
+                if exists { 200 } else { 404 },
+                if exists { "OK" } else { "Not Found" },
+                &json!({ "ok": exists, "id": id, "approved": approve, "by": dev.device_name, "message": msg }),
+            )
+            .await;
+            return Ok(());
+        }
+
+        if req.method == "POST" && req.path == "/remote/pet/interact" {
+            let line = orch.pet_companion();
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({ "ok": true, "reply": line }),
+            )
+            .await;
+            return Ok(());
+        }
+
+        write_json_response(&mut stream, 404, "Not Found", &json!({ "error": "not_found" })).await;
+        return Ok(());
+    }
+
+    // 4. All `/v1/*`, `/mcp`, `/compat/*` endpoints require a valid Scoped Bearer Token
+    let Some(bearer) = extract_bearer(&req.headers) else {
+        write_json_response(
+            &mut stream,
+            401,
+            "Unauthorized",
+            &json!({ "error": "missing_bearer_token", "message": "请在 Authorization: Bearer <token> 携带有效令牌" }),
+        )
+        .await;
+        return Ok(());
+    };
+
+    let required_scope = if req.path.starts_with("/v1/outbox/") && req.path.ends_with("/decide") {
+        "approval"
+    } else if req.path == "/v1/steer" || req.path == "/compat/openai/v1/chat/completions" {
+        "chat"
+    } else if req.path == "/v1/bank" {
+        "bank"
+    } else if req.path == "/v1/oracle" {
+        "oracle"
+    } else {
+        "read"
+    };
+
+    let Some(tok) = verify_bearer_token(&orch.state_dir, &bearer, required_scope) else {
+        write_json_response(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "invalid_or_insufficient_scope", "required_scope": required_scope }),
+        )
+        .await;
+        return Ok(());
+    };
+
+    // Route dispatch
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/status") => {
+            let comp = orch.companion_state();
+            let tasks = orch.store.list_tasks();
+            let outbox = orch.store.list_outbox(true);
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "ok": true,
+                    "app": "XyzCode",
+                    "workspace": orch.workspace_dir().to_string_lossy(),
+                    "busy": orch.coordinator_busy.load(Ordering::SeqCst),
+                    "pending_steers": orch.pending_steer_count(),
+                    "tasks_total": tasks.len(),
+                    "pending_l2": outbox.len(),
+                    "pet": { "name": comp.nickname, "stage": comp.stage().label(), "xp": comp.xp },
+                    "token_label": tok.label,
+                }),
+            )
+            .await;
+        }
+        ("GET", "/v1/bank") => {
+            let entries = orch.store.list_bank_entries();
+            write_json_response(&mut stream, 200, "OK", &json!({ "ok": true, "entries": entries }))
+                .await;
+        }
+        ("GET", "/v1/oracle") => {
+            let cal = orch.oracle_calibration();
+            let moves = orch.list_speculative_moves(None);
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({ "ok": true, "calibration": cal, "speculative_moves": moves }),
+            )
+            .await;
+        }
+        ("GET", "/v1/outbox") => {
+            let items = orch.store.list_outbox(true);
+            write_json_response(&mut stream, 200, "OK", &json!({ "ok": true, "items": items }))
+                .await;
+        }
+        ("POST", "/v1/steer") => {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let msg = parsed.get("message").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if msg.is_empty() {
+                write_json_response(&mut stream, 400, "Bad Request", &json!({ "error": "empty_message" })).await;
+            } else {
+                let queued = orch.push_steer(msg);
+                write_json_response(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &json!({ "ok": true, "queued_steers": queued }),
+                )
+                .await;
+            }
+        }
+        ("POST", "/v1/events") => {
+            // Strictly tagged ExternalUntrusted — recorded in transient event inbox, NEVER enters permanent memory!
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let src = parsed
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("api_webhook");
+            let summary = parsed
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&req.body);
+            let trust = InputTrustSource::ExternalUntrusted(src.to_string());
+            let evt = orch.ingest_external_event(src, summary, trust);
+            write_json_response(
+                &mut stream,
+                202,
+                "Accepted",
+                &json!({
+                    "ok": true,
+                    "event": evt,
+                    "memory_write_allowed": false,
+                }),
+            )
+            .await;
+        }
+        ("POST", "/mcp") => {
+            let resp = handle_mcp_jsonrpc(&orch, &req.body);
+            write_json_response(&mut stream, 200, "OK", &resp).await;
+        }
+        ("GET", "/compat/openai/v1/models") => {
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "object": "list",
+                    "data": [{ "id": "xyzcode-coordinator", "object": "model", "owned_by": "xyzcode" }]
+                }),
+            )
+            .await;
+        }
+        ("POST", "/compat/openai/v1/chat/completions") => {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let prompt = parsed
+                .get("messages")
+                .and_then(|m| m.as_array())
+                .and_then(|arr| arr.last())
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .trim();
+            let reply = orch.ask_side_question_sync_fallback(prompt).await;
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "id": format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..10]),
+                    "object": "chat.completion",
+                    "model": "xyzcode-coordinator",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": reply },
+                        "finish_reason": "stop"
+                    }]
+                }),
+            )
+            .await;
+        }
+        ("POST", p) if p.starts_with("/v1/outbox/") && p.ends_with("/decide") => {
+            let id = p
+                .trim_start_matches("/v1/outbox/")
+                .trim_end_matches("/decide");
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let approve = parsed
+                .get("approve")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let note = parsed.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let decision = if approve { "approve" } else { "rework" };
+            let exists = orch.store.get_outbox(id).is_some();
+            let msg = if exists {
+                orch.act_outbox(id, decision, note).unwrap_or_else(|e| e.to_string())
+            } else {
+                "未找到拍板卡片".into()
+            };
+            write_json_response(
+                &mut stream,
+                if exists { 200 } else { 404 },
+                if exists { "OK" } else { "Not Found" },
+                &json!({ "ok": exists, "id": id, "approved": approve, "message": msg }),
+            )
+            .await;
+        }
+        _ => {
+            write_json_response(
+                &mut stream,
+                404,
+                "Not Found",
+                &json!({ "error": "endpoint_not_found", "path": req.path }),
+            )
+            .await;
+        }
+    }
+
+    Ok(())
+}
+
+/// JSON-RPC 2.0 Streamable HTTP MCP endpoint (`/mcp`).
+fn handle_mcp_jsonrpc(orch: &FocusOrchestrator, body: &str) -> Value {
+    let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let id = req.get("id").cloned().unwrap_or(json!(1));
+    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+    match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "serverInfo": { "name": "xyzcode-local-mcp", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": { "tools": {} }
+            }
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [
+                    {
+                        "name": "xyzcode_status",
+                        "description": "获取 XyzCode 工作台状态、任务数、待拍板卡数与桌宠状态。",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "xyzcode_bank_search",
+                        "description": "检索 XyzCode 上下文银行条目。",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "query": { "type": "string" } }
+                        }
+                    },
+                    {
+                        "name": "xyzcode_oracle_status",
+                        "description": "查询预言机校准系数与当前预判先手队列。",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "xyzcode_steer",
+                        "description": "向运行中的 XyzCode 主控智能体注入一条中途纠偏指令（不中断当前运行）。",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "message": { "type": "string" } },
+                            "required": ["message"]
+                        }
+                    }
+                ]
+            }
+        }),
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            let text = match name {
+                "xyzcode_status" => {
+                    let comp = orch.companion_state();
+                    json!({
+                        "workspace": orch.workspace_dir().to_string_lossy(),
+                        "busy": orch.coordinator_busy.load(Ordering::SeqCst),
+                        "tasks": orch.store.list_tasks().len(),
+                        "pending_l2": orch.store.list_outbox(true).len(),
+                        "pet": comp.nickname,
+                        "pet_stage": comp.stage().label(),
+                    })
+                    .to_string()
+                }
+                "xyzcode_bank_search" => {
+                    let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                    let hits = orch.query_bank_ranked(q, 8);
+                    serde_json::to_string(&hits).unwrap_or_else(|_| "[]".into())
+                }
+                "xyzcode_oracle_status" => {
+                    json!({
+                        "calibration": orch.oracle_calibration(),
+                        "moves": orch.list_speculative_moves(None),
+                    })
+                    .to_string()
+                }
+                "xyzcode_steer" => {
+                    let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let n = orch.push_steer(msg);
+                    json!({ "ok": true, "queued_steers": n }).to_string()
+                }
+                _ => return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": format!("Unknown MCP tool: {}", name) }
+                }),
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": text }]
+                }
+            })
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Unsupported MCP method: {}", method) }
+        }),
+    }
+}

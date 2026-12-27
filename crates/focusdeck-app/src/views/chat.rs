@@ -3,9 +3,10 @@
 use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider, orca_icon_action,
-    orca_pane_tab, orca_send_circle_btn, orca_user_bubble, orca_worker_update_card, pill_badge,
-    rich_markdown_block, studio_text_input, truncate_chars, NavIcon, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, btn_stable_busy,
+    hairline_divider, orca_icon_action, orca_pane_tab, orca_send_circle_btn, orca_user_bubble,
+    orca_worker_update_card, pill_badge, rich_markdown_block, studio_text_input, truncate_chars,
+    NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
@@ -140,16 +141,22 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
                                 self.inspector_open = true;
                             }
-                            if btn_ghost(ui, p, "⌘P").on_hover_text("打开全局命令面板 (Ctrl+P)").clicked() {
+                            if btn_ghost(ui, p, "⌘P").on_hover_text("全局命令面板 (Ctrl+P · 含日报/软压/分叉)").clicked() {
                                 self.show_cmd_palette = true;
                                 self.cmd_palette_query.clear();
                             }
-                            if btn_ghost(ui, p, "日报").on_hover_text("生成零 Token 工作日报").clicked() {
-                                self.digest_modal = Some(self.orch.generate_zero_token_digest());
+                            if btn_ghost(ui, p, "新分节").on_hover_text("开启新分节 (/new-part)：清空窗口噪音，保留 FTS5 原文与 70/30 长期记忆").clicked() {
+                                match self.orch.start_new_conversation_part(None) {
+                                    Ok(_) => self.set_toast("已开启新分节 (/new-part)，长期记忆与 FTS5 完整保留"),
+                                    Err(e) => self.set_toast(format!("新分节失败: {}", e)),
+                                }
                             }
-                            if btn_ghost(ui, p, "软压").on_hover_text("0.6E 热缓软压").clicked() {
-                                let n = self.orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
-                                self.set_toast(format!("0.6E 软压完成：折叠 {} 条消息，FTS5 原文永久保留", n));
+                            let side_lbl = if self.show_side_drawer { "关旁问" } else { "/side" };
+                            if (if self.show_side_drawer { btn_accent(ui, p, side_lbl) } else { btn_ghost(ui, p, side_lbl) })
+                                .on_hover_text("临时旁白提问 (/side 或 /btw)：零污染不写入主会话历史")
+                                .clicked()
+                            {
+                                self.show_side_drawer = !self.show_side_drawer;
                             }
                         });
                     });
@@ -240,9 +247,50 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
             return;
         }
 
-        // Inner padded chat stream + bottom-docked Orca Composer (crisp bottom breathing margin)
-        let composer_h = 126.0;
-        let feed_h = (pane_h - 37.0 - composer_h - 18.0).max(160.0);
+        // Visible Desktop-Control Takeover Top Banner (cannot be missed when AI controls desktop!)
+        let dt_active = self.orch.is_desktop_takeover_active();
+        let dt_paused = self.orch.is_desktop_takeover_paused();
+        let banner_h = if dt_active || dt_paused { 34.0 } else { 0.0 };
+        if dt_active || dt_paused {
+            Frame::NONE
+                .fill(if dt_active { p.danger_surface } else { p.warning_surface })
+                .inner_margin(Margin::symmetric(14, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let dot_col = if dt_active { p.danger } else { p.warning };
+                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 4.0, dot_col);
+                        let msg = if dt_active {
+                            "桌面接管运行中 · 密码库与系统安全中心已硬屏蔽"
+                        } else {
+                            "桌面接管已紧急暂停 · 所有键鼠与截屏调用已拦截"
+                        };
+                        ui.label(
+                            RichText::new(msg)
+                                .color(if dt_active { p.danger_fg } else { p.warning_fg })
+                                .strong()
+                                .size(11.4),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if dt_active {
+                                if btn_primary(ui, p, "立即暂停接管").clicked() {
+                                    self.orch.set_desktop_takeover_paused(true);
+                                    self.set_toast("已立即暂停 AI 桌面接管");
+                                }
+                            } else if btn_secondary(ui, p, "恢复桌面控制").clicked() {
+                                self.orch.set_desktop_takeover_paused(false);
+                                self.set_toast("已恢复受保护桌面控制");
+                            }
+                        });
+                    });
+                });
+            hairline_divider(ui, p);
+        }
+
+        // Inner padded chat stream + optional `/side` drawer + bottom-docked Orca Composer
+        let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
+        let composer_h = 132.0;
+        let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 28.0).max(96.0);
         let msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
 
         Frame::NONE
@@ -602,6 +650,77 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     ui.add_space(4.0);
                 }
 
+                // Ephemeral `/side` (`/btw`) Zero-Pollution Side-Chat Drawer (floats cleanly right above Composer)
+                if self.show_side_drawer {
+                    Frame::NONE
+                        .fill(p.card_elevated)
+                        .corner_radius(CornerRadius::same(12))
+                        .stroke(Stroke::new(1.1_f32, p.accent))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    pill_badge(ui, p, "/side 临时旁白", Tone::Brand);
+                                    ui.label(
+                                        RichText::new("仅读取只读快照，问完即走 · 绝不写入主会话历史")
+                                            .color(p.fg_subtle)
+                                            .size(10.8),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if btn_ghost(ui, p, "×").clicked() {
+                                            self.show_side_drawer = false;
+                                        }
+                                        if btn_ghost(ui, p, "清空").clicked() {
+                                            if let Ok(mut list) = self.side_qa.lock() {
+                                                list.clear();
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                let qa_snap = self.side_qa.lock().map(|l| l.clone()).unwrap_or_default();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("xyzcode_side_qa_scroll")
+                                    .max_height(68.0)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        if qa_snap.is_empty() {
+                                            ui.label(
+                                                RichText::new("示例：主线跑长任务时，在这里速查某个函数或语法，零污染主上下文。")
+                                                    .color(p.fg_subtle)
+                                                    .size(11.0),
+                                            );
+                                        }
+                                        for (q, a) in &qa_snap {
+                                            ui.label(RichText::new(format!("Q: {}", q)).color(p.fg).strong().size(11.2));
+                                            ui.label(RichText::new(a).color(p.fg_muted).size(11.0));
+                                            ui.add_space(3.0);
+                                        }
+                                    });
+                                ui.add_space(4.0);
+                                let side_busy = self.side_busy.load(std::sync::atomic::Ordering::SeqCst);
+                                ui.horizontal(|ui| {
+                                    let se = studio_text_input(
+                                        ui,
+                                        p,
+                                        &mut self.side_input,
+                                        "临时旁问 (/side)...",
+                                        false,
+                                        (ui.available_width() - 86.0).max(120.0),
+                                    );
+                                    let fire = (se.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+                                        || btn_stable_busy(ui, p, "旁问", "思考中…", side_busy, 74.0).clicked();
+                                    if fire && !side_busy && !self.side_input.trim().is_empty() {
+                                        let q = std::mem::take(&mut self.side_input);
+                                        self.ask_side_async(q, ctx);
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+
                 // Skillry-inspired Crisp Elevated Pill Composer
                 let comp_id = ui.make_persistent_id("orca_composer_input");
                 let focused = ctx.memory(|m| m.has_focus(comp_id));
@@ -744,11 +863,29 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     let has_text = !self.chat_input.trim().is_empty();
                                     if is_busy {
-                                        // Zero-Friction Speculative Pre-Queue while model is thinking!
-                                        if btn_primary_kbd(ui, p, "预排 +1", None, has_text)
-                                            .on_hover_text("模型思考中：不等本轮结束，直接挂入绿灯自动连招队列！")
+                                        // Mid-Flight Enter-Steer: steer running agent at next tool boundary without aborting!
+                                        let steer_cnt = self.orch.pending_steer_count();
+                                        let steer_lbl = if steer_cnt > 0 {
+                                            format!("插话 ({})", steer_cnt)
+                                        } else {
+                                            "插话 Steer".into()
+                                        };
+                                        if btn_accent(ui, p, &steer_lbl)
+                                            .on_hover_text("中途纠偏 (Enter-Steer)：不中断当前运行，在下一个工具边界立即注入你的修正指令！")
                                             .clicked()
                                             || (has_text && ctrl_enter)
+                                        {
+                                            if has_text {
+                                                let text = std::mem::take(&mut self.chat_input);
+                                                let n = self.orch.push_steer(&text);
+                                                self.set_toast(format!("已注入中途纠偏 (Steer #{})，将在下一工具步自动生效！", n));
+                                            }
+                                        }
+                                        // Zero-Friction Speculative Pre-Queue while model is thinking!
+                                        if btn_secondary(ui, p, "预排 +1")
+                                            .on_hover_text("不等本轮结束，挂入本轮绿灯后的自动连招队列")
+                                            .clicked()
+                                            && has_text
                                         {
                                             let text = std::mem::take(&mut self.chat_input);
                                             match self.orch.enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, &text) {

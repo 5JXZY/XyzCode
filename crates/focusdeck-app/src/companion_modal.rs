@@ -4,12 +4,12 @@ use crate::state::{CompanionHallTab, FocusDeckApp};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
-    paint_species_creature, paint_sunlit_meadow, species_colors, studio_text_input,
-    studio_toggle_row, truncate_chars,
+    paint_species_creature, paint_species_creature_tiered, paint_sunlit_meadow, species_colors,
+    studio_text_input, studio_toggle_row, truncate_chars,
 };
 use focusdeck_core::pet_retention::PetAccessory;
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::companion::{CompanionAction, EvolutionStage};
+use focusdeck_core::companion::{CompanionAction, EvolutionStage, PetMotionTier};
 use focusdeck_core::pet_dex::{
     all_pet_species, get_species_by_id, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
 };
@@ -457,13 +457,14 @@ impl FocusDeckApp {
                         .show(ui, |ui| {
                             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(108.0), Sense::click());
                             paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
-                            paint_species_creature(
+                            paint_species_creature_tiered(
                                 ui.painter(),
                                 rect.center(),
                                 36.0,
                                 &sp,
                                 prog,
                                 live_action,
+                                st.motion_tier,
                                 time_secs,
                                 1,
                                 resp.hovered(),
@@ -549,9 +550,41 @@ impl FocusDeckApp {
                             if btn_ghost(ui, p, "敲代码").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Coding, 5);
                             }
+                            if btn_ghost(ui, p, "扫视").clicked() {
+                                self.orch.set_companion_live_action(CompanionAction::Searching, 5);
+                            }
+                            if btn_ghost(ui, p, "催拍板").clicked() {
+                                self.orch.set_companion_live_action(CompanionAction::NeedsApproval, 6);
+                            }
                             if btn_ghost(ui, p, "举盾").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Guarding, 5);
                             }
+                            if btn_ghost(ui, p, "小憩").clicked() {
+                                self.orch.set_companion_live_action(CompanionAction::Sleeping, 6);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("动作档位").color(p.fg_subtle).size(11.0));
+                            for tier in PetMotionTier::all() {
+                                let active = st.motion_tier == tier;
+                                let r = if active {
+                                    btn_accent(ui, p, tier.label_zh())
+                                } else {
+                                    btn_ghost(ui, p, tier.label_zh())
+                                };
+                                if r.clicked() {
+                                    if let Ok(next) = self.orch.set_companion_motion_tier(tier) {
+                                        st = next;
+                                        self.set_toast(format!("桌宠动作节奏已切换为「{}」", tier.label_zh()));
+                                    }
+                                }
+                            }
+                            ui.label(
+                                RichText::new(format!("· {}", live_action.status_text()))
+                                    .color(p.fg_subtle)
+                                    .size(10.6),
+                            );
                         });
                     });
                 });

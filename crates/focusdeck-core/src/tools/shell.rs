@@ -2,6 +2,7 @@
 
 use super::{build_sanitized_shell_env, detect_high_stakes, ToolRunOutcome};
 use crate::goldmines::compress_tool_output_aci;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -10,7 +11,13 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 45;
 
 pub fn execute_sandboxed_shell(cwd: &Path, command: &str, enforce_guardrails: bool) -> ToolRunOutcome {
-    execute_sandboxed_shell_with_timeout(cwd, command, enforce_guardrails, DEFAULT_SHELL_TIMEOUT_SECS)
+    execute_sandboxed_shell_with_secrets(
+        cwd,
+        command,
+        enforce_guardrails,
+        DEFAULT_SHELL_TIMEOUT_SECS,
+        &HashMap::new(),
+    )
 }
 
 pub fn execute_sandboxed_shell_with_timeout(
@@ -18,6 +25,24 @@ pub fn execute_sandboxed_shell_with_timeout(
     command: &str,
     enforce_guardrails: bool,
     timeout_secs: u64,
+) -> ToolRunOutcome {
+    execute_sandboxed_shell_with_secrets(
+        cwd,
+        command,
+        enforce_guardrails,
+        timeout_secs,
+        &HashMap::new(),
+    )
+}
+
+/// Executes a sandboxed shell command with static least-privilege `$XYZ_SECRET_*` injection
+/// and automatic plaintext secret redaction from stdout/stderr.
+pub fn execute_sandboxed_shell_with_secrets(
+    cwd: &Path,
+    command: &str,
+    enforce_guardrails: bool,
+    timeout_secs: u64,
+    injected_secrets: &HashMap<String, String>,
 ) -> ToolRunOutcome {
     if enforce_guardrails {
         if let Some(reason) = detect_high_stakes(command) {
@@ -35,7 +60,10 @@ pub fn execute_sandboxed_shell_with_timeout(
         }
     }
 
-    let env_map = build_sanitized_shell_env();
+    let mut env_map = build_sanitized_shell_env();
+    for (k, v) in injected_secrets {
+        env_map.insert(k.clone(), v.clone());
+    }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell.exe");
         c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
@@ -112,6 +140,13 @@ pub fn execute_sandboxed_shell_with_timeout(
             raw.push('\n');
         }
         raw.push_str(&stderr);
+    }
+
+    // Never echo injected vault secrets back to the LLM or terminal history!
+    for (k, v) in injected_secrets {
+        if v.len() >= 4 && raw.contains(v) {
+            raw = raw.replace(v, &format!("[REDACTED:{}]", k));
+        }
     }
 
     if timed_out {

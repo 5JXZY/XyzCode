@@ -82,6 +82,11 @@ impl FocusDeckApp {
                     if app_rail_icon_btn(ui, p, NavIcon::Brain, "上下文银行 · 快捷输入 & 抽丝剥茧 (Ctrl+8)", self.tab == MainTab::Bank, habit_dot) {
                         self.tab = MainTab::Bank;
                     }
+                    ui.add_space(4.0);
+                    let gw_dot = if self.orch.gateway_addr().is_some() { Some(p.success) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Lock, "安全保险箱 · 能力包 · 本地网关与远端配对 (Ctrl+9)", self.tab == MainTab::Gateway, gw_dot) {
+                        self.tab = MainTab::Gateway;
+                    }
                 });
 
                 // Bottom Rail: Theme Toggle + Live Mini Digital Pet Avatar

@@ -290,6 +290,11 @@ impl FocusOrchestrator {
                 protect_existing_tests: g.protect_existing_tests,
                 max_steps: 12,
                 token_cap_tau: task.token_cap_tau,
+                steer_queue: None,
+                vault: Some(Arc::clone(&self.secrets_vault)),
+                mounted_packs: None,
+                desktop_active: Some(Arc::clone(&self.desktop_control_active)),
+                desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
             };
             let res = run_byok_agent(req, |_| {}, |_| {}).await;
             task.token_ledger.uncached_input += res.usage.uncached_input;
