@@ -491,6 +491,29 @@ impl FocusOrchestrator {
             budget_tripped,
             blocked_hs.is_some(),
         );
+
+        // Task Oracle: self-calibrate EWMA & evaluate Speculative Next-Move Queue conditional gate!
+        let pred = self.predict_task_oracle(&task);
+        let actual_secs = started.elapsed().as_secs().max(1);
+        self.record_oracle_observation(
+            pred.eta_p50_secs,
+            actual_secs,
+            task.expected_files.len().max(diff_audit.changed_files.len()),
+            pred.predicted_pass_pct,
+            passed,
+        );
+        let circuit_broken = blocked_hs.is_some()
+            || !diff_audit.out_of_contract_files.is_empty()
+            || !diff_audit.tampered_existing_tests.is_empty();
+        if let Some(next_mv) = self.apply_speculative_gate(&task.id, passed, circuit_broken) {
+            let next_prompt = format!(
+                "[预言机提前出招 Step +{} · {}]\n{}",
+                next_mv.step_order,
+                next_mv.condition.label(),
+                next_mv.prompt
+            );
+            Box::pin(self.run_worker_lifecycle(task_id, external_cli, Some(next_prompt))).await;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

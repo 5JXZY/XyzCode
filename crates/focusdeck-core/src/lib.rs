@@ -7,6 +7,7 @@ pub mod context_bank;
 pub mod git;
 pub mod goldmines;
 pub mod notify;
+pub mod oracle;
 pub mod orchestrator;
 pub mod professions;
 pub mod store;
@@ -1155,10 +1156,94 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
 
         let orch2 = FocusOrchestrator::open(Some(state2.clone()), None).unwrap();
         let imported_cnt = orch2.import_bank_json(Some(&exported)).unwrap();
-        assert!(imported_cnt >= 8);
+        assert_eq!(imported_cnt >= 8, true);
         assert!(orch2.list_bank_entries().iter().any(|e| e.shortcut == "my-repro"));
 
         let _ = fs::remove_dir_all(&state1);
         let _ = fs::remove_dir_all(&state2);
+    }
+
+    #[test]
+    fn test_task_oracle_ewma_calibration_and_speculative_conditional_branching() {
+        use crate::oracle::{
+            evaluate_next_speculative_move, MoveCondition, MoveStatus, NextMoveDecision,
+            OracleRiskLevel,
+        };
+        use crate::types::{ComputeProfile, ComputeSpec, Task, TaskStatus, TokenLedger};
+
+        let state = std::env::temp_dir().join(format!("focusdeck-oracle-{}", Uuid::new_v4()));
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+
+        // 1. Multi-factor Oracle Prediction + Dead-End risk detection
+        let _ = orch.add_dead_end("auth token refresh", "naive retry loop", "causes 401 storm");
+        let now = Utc::now().to_rfc3339();
+        let risky_task = Task {
+            id: "task_oracle_1".into(),
+            session_id: "sess_1".into(),
+            title: "Fix auth token refresh".into(),
+            cwd: ".".into(),
+            prompt: "Repair auth token refresh race across 5 files".into(),
+            acceptance_criteria: "cargo test passes".into(),
+            expected_files: vec!["a.rs".into(), "b.rs".into(), "c.rs".into(), "d.rs".into(), "e.rs".into()],
+            check_commands: vec!["cargo test".into()],
+            status: TaskStatus::Running,
+            rework_count: 1,
+            escalated: true,
+            defect_history: vec![],
+            token_ledger: TokenLedger::default(),
+            token_cap_tau: 300_000,
+            routed_model: "deepseek-chat".into(),
+            compute_spec: ComputeSpec {
+                profile: ComputeProfile::IsolatedWorktree,
+                remote_target: None,
+                gpu_required: false,
+            },
+            worktree: None,
+            last_summary: String::new(),
+            last_diagnosis: None,
+            live_heartbeat: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let pred = orch.predict_task_oracle(&risky_task);
+        assert!(pred.eta_p50_secs >= 20 && pred.eta_p90_secs > pred.eta_p50_secs);
+        assert!(pred.risk_level != OracleRiskLevel::Low);
+        assert!(pred.risk_reasons.iter().any(|r| r.contains("Dead-End")));
+
+        // 2. Self-calibration EWMA updates sample count & accuracy
+        orch.record_oracle_observation(pred.eta_p50_secs, 42, 5, pred.predicted_pass_pct, true);
+        let cal = orch.oracle_calibration();
+        assert_eq!(cal.samples, 1);
+
+        // 3. Speculative Queue conditional branch gates (OnSuccess / OnFailFallback / DraftHold / CircuitBreaker)
+        let m1 = orch.enqueue_speculative_move("task_oracle_1", MoveCondition::OnSuccess, "补集成测试并更新文档").unwrap();
+        let m2 = orch.enqueue_speculative_move("task_oracle_1", MoveCondition::OnFailFallback, "改走方案 B：回滚并加详细日志").unwrap();
+        assert_eq!(m1.step_order, 1);
+        assert_eq!(m2.step_order, 2);
+
+        // 3a. Circuit breaker freezes ALL pending moves (safety first!)
+        let list_all = orch.list_speculative_moves(Some("task_oracle_1"));
+        assert!(matches!(
+            evaluate_next_speculative_move(&list_all, true, true),
+            NextMoveDecision::FreezeAll(ref ids) if ids.len() == 2
+        ));
+
+        // 3b. Failure triggers OnFailFallback Plan B automatically!
+        assert_eq!(
+            evaluate_next_speculative_move(&list_all, false, false),
+            NextMoveDecision::AutoDispatch(m2.id.clone())
+        );
+
+        // 3c. Green pass auto-dispatches OnSuccess & persists Dispatched status!
+        let dispatched = orch.apply_speculative_gate("task_oracle_1", true, false).unwrap();
+        assert_eq!(dispatched.id, m1.id);
+        assert_eq!(dispatched.status, MoveStatus::Dispatched);
+
+        // 3d. Next circuit-breaker freeze marks remaining pending move Frozen in SQLite
+        assert!(orch.apply_speculative_gate("task_oracle_1", false, true).is_none());
+        let after = orch.list_speculative_moves(Some("task_oracle_1"));
+        assert_eq!(after.iter().find(|m| m.id == m2.id).unwrap().status, MoveStatus::Frozen);
+
+        let _ = fs::remove_dir_all(&state);
     }
 }

@@ -7,6 +7,7 @@
 //! - Durable `command_id` Idempotency Receipts (eliminates duplicate side effects!)
 
 use crate::context_bank::{normalize_shortcut, BankEntry, HabitCandidate};
+use crate::oracle::SpeculativeMove;
 use crate::types::{
     ChatMessage, CustomWorkflow, DeadEndEntry, DecoupledTelemetry, GitCheckpoint,
     GuardrailSettings, L5Proposal, LedgerEntry, NotifyChannelConfig, OutboxItem, OutboxLevel,
@@ -169,6 +170,15 @@ impl FocusStore {
                 count INTEGER NOT NULL DEFAULT 1,
                 dismissed INTEGER NOT NULL DEFAULT 0,
                 last_seen_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS speculative_moves (
+                id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL,
+                step_order INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL,
+                json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );
             ",
         )?;
@@ -982,6 +992,64 @@ impl FocusStore {
         let key = phrase.trim().to_lowercase();
         let conn = self.conn.lock().unwrap();
         conn.execute("UPDATE habit_phrases SET dismissed = 1 WHERE phrase_key = ?1", params![key])?;
+        Ok(())
+    }
+
+    // ---- Task Oracle Speculative Next-Move Queue ----
+
+    pub fn save_speculative_move(&self, mv: &SpeculativeMove) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO speculative_moves(id, target_id, step_order, status, json, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET step_order=excluded.step_order, status=excluded.status, json=excluded.json, updated_at=excluded.updated_at",
+            params![
+                mv.id,
+                mv.target_id,
+                mv.step_order,
+                format!("{:?}", mv.status).to_lowercase(),
+                serde_json::to_string(mv)?,
+                mv.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_speculative_moves(&self, target_id: Option<&str>) -> Vec<SpeculativeMove> {
+        let conn = self.conn.lock().unwrap();
+        let rows: Vec<String> = if let Some(tid) = target_id {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT json FROM speculative_moves WHERE target_id = ?1 ORDER BY step_order ASC, updated_at ASC LIMIT 40",
+            ) else {
+                return vec![];
+            };
+            stmt.query_map(params![tid], |r| r.get(0))
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect()
+        } else {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT json FROM speculative_moves ORDER BY updated_at DESC LIMIT 80",
+            ) else {
+                return vec![];
+            };
+            stmt.query_map([], |r| r.get(0))
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect()
+        };
+        rows.into_iter()
+            .filter_map(|s| serde_json::from_str(&s).ok())
+            .collect()
+    }
+
+    pub fn delete_speculative_move(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM speculative_moves WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

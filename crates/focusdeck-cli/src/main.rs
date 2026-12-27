@@ -13,6 +13,7 @@ use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
 use focusdeck_core::context_bank::{distill_context_l0, BankCategory};
 use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
+use focusdeck_core::oracle::{format_eta_range, MoveCondition, MoveStatus};
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::tools::{
     browser::{find_local_chromium, run_browser_fetch, run_browser_inspect},
@@ -217,6 +218,55 @@ async fn main() -> Result<()> {
         "import-settings" => {
             let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
             println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
+        }
+        "oracle" => {
+            let cal = orch.oracle_calibration();
+            let tasks = orch.store.list_tasks();
+            let moves = orch.list_speculative_moves(None);
+            let pending_moves = moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
+            println!(
+                "=== FocusDeck 任务预言机 & 提前出招雷达 (样本 {} · 误差 ±{:.0}s · 命中率 {}%) ===",
+                cal.samples,
+                cal.mae_secs,
+                cal.accuracy_pct()
+            );
+            println!("待触发预出招总数: {}", pending_moves);
+            for t in tasks.iter().take(10) {
+                let pred = orch.predict_task_oracle(t);
+                let q_cnt = moves
+                    .iter()
+                    .filter(|m| m.target_id == t.id && m.status == MoveStatus::Pending)
+                    .count();
+                println!(
+                    "- [{}] {} | ETA {} | 一次通过预估 {}% ({}) | 已预排 {} 招",
+                    t.status.as_str(),
+                    t.title,
+                    format_eta_range(pred.remaining_p50_secs, pred.remaining_p90_secs),
+                    pred.predicted_pass_pct,
+                    pred.risk_level.label(),
+                    q_cnt
+                );
+            }
+        }
+        "queue" => {
+            if args.len() < 4 {
+                eprintln!("用法: focusdeck queue <task_id|coordinator> <on_success|on_fail|hold> <下轮指令>");
+                std::process::exit(1);
+            }
+            let target = &args[1];
+            let Some(cond) = MoveCondition::from_cli(&args[2]) else {
+                eprintln!("触发条件必须为 on_success | on_fail | hold");
+                std::process::exit(1);
+            };
+            let prompt = args[3..].join(" ");
+            let mv = orch.enqueue_speculative_move(target, cond, &prompt)?;
+            println!(
+                "已挂入提前出招队列 Step +{} [{}] -> {}: {}",
+                mv.step_order,
+                mv.condition.label(),
+                mv.target_id,
+                mv.prompt
+            );
         }
         "bank" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("list");

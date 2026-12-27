@@ -4,6 +4,7 @@ use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_tex
 use eframe::egui;
 use focusdeck_core::companion::EggArchetype;
 use focusdeck_core::context_bank::BankCategory;
+use focusdeck_core::oracle::MoveCondition;
 use focusdeck_core::git::{
     get_workspace_diff, list_git_worktrees, list_workspace_entries, FileDiff, LiveWorktree,
     WorkspaceEntry,
@@ -141,6 +142,11 @@ pub(crate) struct FocusDeckApp {
     pub(crate) bank_search: String,
     pub(crate) bank_filter_cat: Option<BankCategory>,
     pub(crate) bank_distill_preview: Option<String>,
+
+    // Task Oracle & Speculative Next-Move Queue input state
+    pub(crate) oracle_target_id: String,
+    pub(crate) oracle_move_cond: MoveCondition,
+    pub(crate) oracle_move_prompt: String,
 
     // Workflow form
     pub(crate) wf_title: String,
@@ -304,6 +310,9 @@ impl FocusDeckApp {
             bank_search: String::new(),
             bank_filter_cat: None,
             bank_distill_preview: None,
+            oracle_target_id: "coordinator".into(),
+            oracle_move_cond: MoveCondition::OnSuccess,
+            oracle_move_prompt: String::new(),
             wf_title: String::new(),
             wf_prompt: String::new(),
             wf_criteria: String::new(),

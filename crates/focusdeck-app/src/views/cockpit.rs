@@ -1,88 +1,287 @@
-//! L2 Focus Cockpit (Pyramid decisions + F2 Pause Drift Guard) & Workers Review Pool.
+//! L2 Focus Cockpit (Task Oracle Radar + Speculative Next-Move Queue + Pyramid Decisions + F2 Drift Guard)
+//! & Workers Review Pool.
 
-use crate::state::FocusDeckApp;
+use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_primary, btn_secondary, btn_tone, empty_state, kpi_tile, orca_worker_update_card,
-    page_header, pill_badge, rich_markdown_block, studio_text_input, surface_card, tinted_card,
-    Tone,
+    btn_ghost, btn_primary, btn_secondary, btn_tone, empty_state, hairline_divider, kpi_tile,
+    orca_worker_update_card, page_header, pill_badge, rich_markdown_block, studio_text_input,
+    surface_card, tinted_card, truncate_chars, Tone,
 };
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Align, CornerRadius, Rect, RichText, Sense, Vec2};
+use focusdeck_core::oracle::{format_eta_range, MoveCondition, MoveStatus, OracleRiskLevel};
 use focusdeck_core::types::{ContinueMode, Task, TaskStatus};
 
-impl FocusDeckApp {    pub(super) fn render_cockpit_view(
+impl FocusDeckApp {
+    pub(super) fn render_cockpit_view(
         &mut self,
         ui: &mut egui::Ui,
+        ctx: &egui::Context,
         p: &Palette,
+        tasks: &[Task],
         unread_l2: &[focusdeck_core::types::OutboxItem],
         roi: &focusdeck_core::types::RealRoiSummary,
     ) {
         page_header(
             ui,
             p,
-            "专注拍板台 (L2 金字塔门禁)",
-            "把时间留给关键拍板：仅展示通过验真的交付、16 故障归因停滞、高危红线与 L5 自进化提案",
+            "专注拍板台 (L2 金字塔门禁 · 任务预言机)",
+            "预判每条会话剩余耗时与一次通过概率，提前预排第 N+1 / N+2 轮条件连招",
             |_| {},
         );
 
-        ui.columns(4, |cols| {
-            kpi_tile(
-                &mut cols[0],
-                p,
-                "待你拍板 (L2)",
-                "<=450字",
-                &unread_l2.len().to_string(),
-                if unread_l2.is_empty() { "当前零打扰" } else { "建议按序拍板" },
-                (unread_l2.len() as f32 / 5.0).min(1.0),
-                if unread_l2.is_empty() { Tone::Success } else { Tone::Orange },
-            );
-            kpi_tile(
-                &mut cols[1],
-                p,
-                "一次通过率",
-                &format!("验收 {} 项", roi.accepted_tasks),
-                &format!("{}%", roi.first_pass_rate_pct),
-                "只读验真 + 测试硬锁",
-                roi.first_pass_rate_pct as f32 / 100.0,
-                Tone::Success,
-            );
-            kpi_tile(
-                &mut cols[2],
-                p,
-                "单次成功成本",
-                &format!("浪费 {}%", roi.waste_ratio_pct),
-                &format!("{} τ", roi.avg_tau_per_accepted),
-                "真实成功分母 (Cost/Pass)",
-                1.0 - (roi.waste_ratio_pct as f32 / 100.0),
-                Tone::Brand,
-            );
-            kpi_tile(
-                &mut cols[3],
-                p,
-                "ACI 压缩省量",
-                &format!("避坑 {} 次", roi.dead_end_prune_hits),
-                &format!("{} 字", roi.aci_chars_saved),
-                "人机双轨日志手术刀",
-                if roi.aci_chars_saved > 0 { 0.85 } else { 0.15 },
-                Tone::Purple,
-            );
-        });
+        egui::ScrollArea::vertical().id_salt("amber_cockpit_scroll").show(ui, |ui| {
+            ui.columns(4, |cols| {
+                kpi_tile(
+                    &mut cols[0],
+                    p,
+                    "待你拍板 (L2)",
+                    "<=450字",
+                    &unread_l2.len().to_string(),
+                    if unread_l2.is_empty() { "当前零打扰" } else { "建议按序拍板" },
+                    (unread_l2.len() as f32 / 5.0).min(1.0),
+                    if unread_l2.is_empty() { Tone::Success } else { Tone::Orange },
+                );
+                kpi_tile(
+                    &mut cols[1],
+                    p,
+                    "一次通过率",
+                    &format!("验收 {} 项", roi.accepted_tasks),
+                    &format!("{}%", roi.first_pass_rate_pct),
+                    "只读验真 + 测试硬锁",
+                    roi.first_pass_rate_pct as f32 / 100.0,
+                    Tone::Success,
+                );
+                kpi_tile(
+                    &mut cols[2],
+                    p,
+                    "单次成功成本",
+                    &format!("浪费 {}%", roi.waste_ratio_pct),
+                    &format!("{} τ", roi.avg_tau_per_accepted),
+                    "真实成功分母 (Cost/Pass)",
+                    1.0 - (roi.waste_ratio_pct as f32 / 100.0),
+                    Tone::Brand,
+                );
+                kpi_tile(
+                    &mut cols[3],
+                    p,
+                    "ACI 压缩省量",
+                    &format!("避坑 {} 次", roi.dead_end_prune_hits),
+                    &format!("{} 字", roi.aci_chars_saved),
+                    "人机双轨日志手术刀",
+                    if roi.aci_chars_saved > 0 { 0.85 } else { 0.15 },
+                    Tone::Purple,
+                );
+            });
 
-        ui.add_space(14.0);
-        if unread_l2.is_empty() {
-            if empty_state(
-                ui,
-                p,
-                "当前零打扰，专注当下",
-                "后台隔离 Worker 正在静默推进；只有通过验真的交付、高危红线、停滞诊断或 L5 护栏提案才会浮现到这里。",
-                Some("+ 派发新的后台并发任务"),
-            ) {
-                self.show_dispatch_modal = true;
+            ui.add_space(12.0);
+
+            // ================================================================
+            // TASK ORACLE RADAR & SPECULATIVE NEXT-MOVE QUEUE (预言机 × 提前出招)
+            // ================================================================
+            let cal = self.orch.oracle_calibration();
+            let all_moves = self.orch.list_speculative_moves(None);
+            let pending_cnt = all_moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
+
+            surface_card(ui, p, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(ui, p, "任务预言机 · 0 Token", Tone::Brand);
+                    ui.label(RichText::new("调度雷达与提前出招队列").color(p.fg).strong().size(13.8));
+                    pill_badge(
+                        ui,
+                        p,
+                        &format!("校准样本 {} · 误差 ±{:.0}s · 命中 {}%", cal.samples, cal.mae_secs, cal.accuracy_pct()),
+                        Tone::Neutral,
+                    );
+                    if pending_cnt > 0 {
+                        pill_badge(ui, p, &format!("已预排 {} 招", pending_cnt), Tone::Success);
+                    }
+                });
+
+                // Active / Recent Worker Oracle Predictions
+                let active_or_recent: Vec<&Task> = tasks.iter().take(4).collect();
+                if !active_or_recent.is_empty() {
+                    ui.add_space(8.0);
+                    for t in active_or_recent {
+                        let pred = self.orch.predict_task_oracle(t);
+                        let risk_tone = match pred.risk_level {
+                            OracleRiskLevel::Low => Tone::Success,
+                            OracleRiskLevel::Medium => Tone::Warning,
+                            OracleRiskLevel::High => Tone::Danger,
+                        };
+                        let q_for_t = all_moves
+                            .iter()
+                            .filter(|m| m.target_id == t.id && m.status == MoveStatus::Pending)
+                            .count();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(truncate_chars(&t.title, 20)).color(p.fg).strong().size(12.0));
+                            pill_badge(
+                                ui,
+                                p,
+                                &format!("ETA {}", format_eta_range(pred.remaining_p50_secs, pred.remaining_p90_secs)),
+                                if pred.overtime_alert { Tone::Danger } else { Tone::Neutral },
+                            );
+                            pill_badge(
+                                ui,
+                                p,
+                                &format!("通过率 {}% · {}", pred.predicted_pass_pct, pred.risk_level.label()),
+                                risk_tone,
+                            );
+                            if q_for_t > 0 {
+                                pill_badge(ui, p, &format!("预排 {} 招", q_for_t), Tone::Purple);
+                            }
+                            ui.label(RichText::new(&pred.expected_outcome).color(p.fg_muted).size(11.0));
+                        });
+                        // Sleek ETA progress bar
+                        let bw = ui.available_width().max(120.0);
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(bw, 4.0), Sense::hover());
+                        ui.painter().rect_filled(r, CornerRadius::same(2), p.input_bg);
+                        let fw = (bw * (pred.progress_pct as f32 / 100.0)).clamp(6.0, bw);
+                        let bar_c = match pred.risk_level {
+                            OracleRiskLevel::Low => p.success,
+                            OracleRiskLevel::Medium => p.warning,
+                            OracleRiskLevel::High => p.danger,
+                        };
+                        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(fw, 4.0)), CornerRadius::same(2), bar_c);
+                        ui.add_space(5.0);
+                    }
+                }
+
+                ui.add_space(8.0);
+                hairline_divider(ui, p);
+                ui.add_space(8.0);
+
+                // Pre-Queue Turn +1 / +2 Composer (with conditional branch gate + Context Bank `#` chips!)
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("目标会话:").color(p.fg_muted).size(11.4));
+                    let target_lbl = if self.oracle_target_id == "coordinator" {
+                        "常驻主线 (Steward)".into()
+                    } else {
+                        tasks
+                            .iter()
+                            .find(|t| t.id == self.oracle_target_id)
+                            .map(|t| format!("Worker: {}", truncate_chars(&t.title, 14)))
+                            .unwrap_or_else(|| self.oracle_target_id.clone())
+                    };
+                    egui::ComboBox::from_id_salt("oracle_target_combo")
+                        .width(150.0)
+                        .selected_text(RichText::new(target_lbl).color(p.fg).size(11.4))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.oracle_target_id, "coordinator".into(), "常驻主线 (Steward)");
+                            for t in tasks.iter().take(12) {
+                                ui.selectable_value(&mut self.oracle_target_id, t.id.clone(), format!("Worker: {}", truncate_chars(&t.title, 18)));
+                            }
+                        });
+
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("触发闸门:").color(p.fg_muted).size(11.4));
+                    for cond in MoveCondition::all() {
+                        let sel = self.oracle_move_cond == cond;
+                        let r = if sel { btn_primary(ui, p, cond.short_tag()) } else { btn_ghost(ui, p, cond.short_tag()) };
+                        if r.on_hover_text(cond.label()).clicked() {
+                            self.oracle_move_cond = cond;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    studio_text_input(
+                        ui,
+                        p,
+                        &mut self.oracle_move_prompt,
+                        "不等本轮结束，提前输入第 N+1 / N+2 轮指令（本轮绿灯自动连招或失败切 B 方案）...",
+                        false,
+                        (ui.available_width() - 108.0).max(200.0),
+                    );
+                    let ready = !self.oracle_move_prompt.trim().is_empty();
+                    if btn_primary(ui, p, "+ 提前出招").clicked() && ready {
+                        let prompt = std::mem::take(&mut self.oracle_move_prompt);
+                        match self.orch.enqueue_speculative_move(&self.oracle_target_id, self.oracle_move_cond, &prompt) {
+                            Ok(mv) => self.set_toast(format!("已预排 Step +{} ({})", mv.step_order, mv.condition.label())),
+                            Err(e) => self.set_toast(format!("预排失败: {}", e)),
+                        }
+                    }
+                });
+                // Quick-fill from top Context Bank shortcuts
+                let top_bank = self.orch.search_bank_entries("", 4);
+                if !top_bank.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("引用上下文银行:").color(p.fg_subtle).size(10.6));
+                        for b in top_bank {
+                            if btn_ghost(ui, p, &format!("#{}", b.shortcut))
+                                .on_hover_text(&b.content)
+                                .clicked()
+                            {
+                                if !self.oracle_move_prompt.trim().is_empty() {
+                                    self.oracle_move_prompt.push(' ');
+                                }
+                                self.oracle_move_prompt.push_str(&b.content);
+                            }
+                        }
+                    });
+                }
+
+                // Queued Speculative Moves Display
+                let active_moves: Vec<_> = all_moves
+                    .iter()
+                    .filter(|m| matches!(m.status, MoveStatus::Pending | MoveStatus::Frozen))
+                    .take(6)
+                    .collect();
+                if !active_moves.is_empty() {
+                    ui.add_space(8.0);
+                    for mv in active_moves {
+                        ui.horizontal(|ui| {
+                            let c_tone = match mv.condition {
+                                MoveCondition::OnSuccess => Tone::Success,
+                                MoveCondition::OnFailFallback => Tone::Warning,
+                                MoveCondition::DraftHold => Tone::Brand,
+                            };
+                            pill_badge(ui, p, &format!("Step +{}", mv.step_order), Tone::Neutral);
+                            pill_badge(ui, p, mv.condition.short_tag(), c_tone);
+                            if mv.status == MoveStatus::Frozen {
+                                pill_badge(ui, p, "熔断冻结", Tone::Danger);
+                            }
+                            ui.label(RichText::new(truncate_chars(&mv.prompt, 48)).color(p.fg).size(11.6));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "撤回").clicked() {
+                                    let _ = self.orch.cancel_speculative_move(&mv.id);
+                                    self.set_toast("已撤回预排招式");
+                                }
+                                if mv.status == MoveStatus::Pending && btn_secondary(ui, p, "立即执行").clicked() {
+                                    let p_txt = mv.prompt.clone();
+                                    let _ = self.orch.cancel_speculative_move(&mv.id);
+                                    if mv.target_id == "coordinator" {
+                                        self.tab = MainTab::Chat;
+                                        self.send_chat_async(p_txt, ctx);
+                                        self.set_toast("已将预排招式直发主线执行！");
+                                    } else {
+                                        self.chat_input = p_txt;
+                                        self.tab = MainTab::Chat;
+                                        self.set_toast("已载入对话栏等待发出");
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(3.0);
+                    }
+                }
+            });
+
+            ui.add_space(12.0);
+            if unread_l2.is_empty() {
+                if empty_state(
+                    ui,
+                    p,
+                    "当前零打扰，专注当下",
+                    "后台隔离 Worker 正在静默推进；只有通过验真的交付、高危红线、停滞诊断或 L5 护栏提案才会浮现到这里。",
+                    Some("+ 派发新的后台并发任务"),
+                ) {
+                    self.show_dispatch_modal = true;
+                }
+                return;
             }
-            return;
-        }
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
             for item in unread_l2 {
                 surface_card(ui, p, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -198,8 +397,8 @@ impl FocusDeckApp {    pub(super) fn render_cockpit_view(
         page_header(
             ui,
             p,
-            "受管会话池 (Git Worktree 隔离 + 独立验真 + 3 大诚实出口)",
-            "每个后台 Worker 独占任务隔离与加权 Token 保险丝，禁止修改 Git HEAD 既有测试",
+            "受管会话池 (预言机 ETA · Worktree 隔离 · 提前出招)",
+            "实时展示每个隔离 Worker 的预估耗时区间、一次通过率与预排后招队列",
             |_| {},
         );
         if tasks.is_empty() {
@@ -221,17 +420,28 @@ impl FocusDeckApp {    pub(super) fn render_cockpit_view(
                     TaskStatus::Stalled | TaskStatus::Failed => p.danger,
                     _ => p.warning,
                 };
+                let pred = self.orch.predict_task_oracle(t);
+                let q_moves = self.orch.list_speculative_moves(Some(&t.id));
+                let q_pending = q_moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
+                let meta = format!(
+                    "{} · ETA {} · 通过预估 {}% · 预排 {} 招 · {} / {} τ",
+                    t.routed_model,
+                    format_eta_range(pred.remaining_p50_secs, pred.remaining_p90_secs),
+                    pred.predicted_pass_pct,
+                    q_pending,
+                    t.token_ledger.weighted_tau,
+                    t.token_cap_tau
+                );
                 orca_worker_update_card(
                     ui,
                     p,
                     &t.title,
-                    &format!("{} · {} / {} τ", t.routed_model, t.token_ledger.weighted_tau, t.token_cap_tau),
-                    if t.last_summary.is_empty() { "后台隔离推进中..." } else { &t.last_summary },
+                    &meta,
+                    if t.last_summary.is_empty() { &pred.expected_outcome } else { &t.last_summary },
                     st_col,
                 );
                 ui.add_space(8.0);
             }
         });
     }
-
 }

@@ -284,7 +284,7 @@ impl FocusDeckApp {
         Frame::NONE
             .inner_margin(Margin::symmetric(20, 14))
             .show(ui, |ui| match self.tab {
-                MainTab::Cockpit => self.render_cockpit_view(ui, p, unread_l2, roi),
+                MainTab::Cockpit => self.render_cockpit_view(ui, ctx, p, tasks, unread_l2, roi),
                 MainTab::Workers => self.render_workers_view(ui, p, tasks),
                 MainTab::Goldmines => self.render_goldmines_view(ui, p),
                 MainTab::Workflows => self.render_workflows_view(ui, p),

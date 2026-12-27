@@ -16,6 +16,10 @@ use crate::context_bank::{
     default_seed_entries, distill_context_l0, normalize_shortcut, rank_bank_entries, BankCategory,
     BankEntry, DistillReport, HabitCandidate,
 };
+use crate::oracle::{
+    evaluate_next_speculative_move, predict_task, MoveCondition, MoveStatus, NextMoveDecision,
+    OracleCalibration, SpeculativeMove, TaskPrediction,
+};
 use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
@@ -414,6 +418,137 @@ impl FocusOrchestrator {
             self.store.upsert_bank_entry(&e)?;
         }
         Ok(count)
+    }
+
+    // ========================================================================
+    // Task Oracle (0-Token EWMA Prediction) & Speculative Next-Move Queue
+    // ========================================================================
+
+    pub fn oracle_calibration(&self) -> OracleCalibration {
+        self.store
+            .get_meta("oracle_calibration")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn record_oracle_observation(
+        &self,
+        predicted_p50_secs: u64,
+        actual_secs: u64,
+        file_count: usize,
+        predicted_pass_pct: u32,
+        actual_passed: bool,
+    ) {
+        let mut cal = self.oracle_calibration();
+        cal.record_observation(
+            predicted_p50_secs,
+            actual_secs,
+            file_count,
+            predicted_pass_pct,
+            actual_passed,
+        );
+        if let Ok(raw) = serde_json::to_string(&cal) {
+            let _ = self.store.set_meta("oracle_calibration", &raw);
+        }
+    }
+
+    pub fn predict_task_oracle(&self, task: &crate::types::Task) -> TaskPrediction {
+        let cal = self.oracle_calibration();
+        let traces = self.store.list_traces(30);
+        let dead_ends = self.store.list_dead_ends();
+        predict_task(task, &traces, &dead_ends, &cal)
+    }
+
+    pub fn enqueue_speculative_move(
+        &self,
+        target_id: &str,
+        condition: MoveCondition,
+        prompt: &str,
+    ) -> Result<SpeculativeMove> {
+        let clean = prompt.trim();
+        if clean.is_empty() {
+            return Err(anyhow::anyhow!("提前出招内容不能为空"));
+        }
+        let existing = self.store.list_speculative_moves(Some(target_id));
+        let next_step = existing
+            .iter()
+            .filter(|m| m.status == MoveStatus::Pending)
+            .map(|m| m.step_order)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let now = Utc::now().to_rfc3339();
+        let mv = SpeculativeMove {
+            id: format!("mv_{}", &Uuid::new_v4().to_string()[..8]),
+            target_id: target_id.to_string(),
+            step_order: next_step,
+            condition,
+            status: MoveStatus::Pending,
+            prompt: clean.to_string(),
+            trigger_note: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.store.save_speculative_move(&mv)?;
+        self.record_companion_merit(
+            CompanionAction::Thinking,
+            4,
+            GeneAxis::Command,
+            Some(&format!("提前预排 Step +{} ({})", next_step, condition.short_tag())),
+        );
+        Ok(mv)
+    }
+
+    pub fn list_speculative_moves(&self, target_id: Option<&str>) -> Vec<SpeculativeMove> {
+        self.store.list_speculative_moves(target_id)
+    }
+
+    pub fn cancel_speculative_move(&self, move_id: &str) -> Result<()> {
+        self.store.delete_speculative_move(move_id)
+    }
+
+    /// Evaluates conditional branch gates on a target's speculative moves after a turn ends.
+    pub fn apply_speculative_gate(
+        &self,
+        target_id: &str,
+        turn_passed: bool,
+        circuit_broken: bool,
+    ) -> Option<SpeculativeMove> {
+        let mut moves = self.store.list_speculative_moves(Some(target_id));
+        match evaluate_next_speculative_move(&moves, turn_passed, circuit_broken) {
+            NextMoveDecision::FreezeAll(ids) => {
+                let now = Utc::now().to_rfc3339();
+                for m in moves.iter_mut().filter(|m| ids.contains(&m.id)) {
+                    m.status = MoveStatus::Frozen;
+                    m.trigger_note = Some("触发安全/契约熔断，已自动冻结防错误放大".into());
+                    m.updated_at = now.clone();
+                    let _ = self.store.save_speculative_move(m);
+                }
+                None
+            }
+            NextMoveDecision::AutoDispatch(mid) => {
+                if let Some(m) = moves.iter_mut().find(|x| x.id == mid) {
+                    m.status = MoveStatus::Dispatched;
+                    m.trigger_note = Some(if turn_passed {
+                        "本轮绿灯通过 -> 0 秒自动衔接执行".into()
+                    } else {
+                        "本轮未通过 -> 自动触发预排 B 方案兜底".into()
+                    });
+                    m.updated_at = Utc::now().to_rfc3339();
+                    let cloned = m.clone();
+                    let _ = self.store.save_speculative_move(&cloned);
+                    self.record_companion_merit(
+                        CompanionAction::Celebrating,
+                        15,
+                        GeneAxis::Command,
+                        Some(&format!("预言连招触发 Step +{}", cloned.step_order)),
+                    );
+                    return Some(cloned);
+                }
+                None
+            }
+            NextMoveDecision::ReadyDraft(_) | NextMoveDecision::None => None,
+        }
     }
 
     pub fn workspace_dir(&self) -> PathBuf {
