@@ -411,29 +411,44 @@ struct ParsedHttp {
     body: String,
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttp> {
+const MAX_GATEWAY_BODY_BYTES: usize = 512 * 1024;
+
+enum ReadHttpResult {
+    Ok(ParsedHttp),
+    TooLarge,
+    ClosedOrInvalid,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> ReadHttpResult {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
+        let n = match stream.read(&mut tmp).await {
+            Ok(0) | Err(_) => return ReadHttpResult::ClosedOrInvalid,
+            Ok(n) => n,
+        };
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos + 4;
         }
         if buf.len() > 65_536 {
-            return None;
+            return ReadHttpResult::TooLarge;
         }
     };
 
     let head_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
     let mut lines = head_str.split("\r\n");
-    let first = lines.next()?;
+    let Some(first) = lines.next() else {
+        return ReadHttpResult::ClosedOrInvalid;
+    };
     let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
-    let raw_target = parts.next()?;
+    let Some(method_raw) = parts.next() else {
+        return ReadHttpResult::ClosedOrInvalid;
+    };
+    let Some(raw_target) = parts.next() else {
+        return ReadHttpResult::ClosedOrInvalid;
+    };
+    let method = method_raw.to_ascii_uppercase();
     let path = raw_target.split('?').next().unwrap_or(raw_target).to_string();
 
     let mut headers = HashMap::new();
@@ -446,20 +461,22 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttp> {
     let content_len: usize = headers
         .get("content-length")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-        .min(512 * 1024);
+        .unwrap_or(0);
+    if content_len > MAX_GATEWAY_BODY_BYTES {
+        return ReadHttpResult::TooLarge;
+    }
 
     let mut body_bytes = buf[header_end..].to_vec();
     while body_bytes.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
+        let n = match stream.read(&mut tmp).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
         body_bytes.extend_from_slice(&tmp[..n]);
     }
     body_bytes.truncate(content_len);
 
-    Some(ParsedHttp {
+    ReadHttpResult::Ok(ParsedHttp {
         method,
         path,
         headers,
@@ -480,12 +497,25 @@ async fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, 
     let _ = stream.shutdown().await;
 }
 
-fn is_local_host_header(host: &str) -> bool {
+/// Strictly validates loopback `Host` headers against DNS-rebinding attacks
+/// (rejects tricks like `localhost.evil.com` or `127.0.0.1.evil.com`).
+pub fn is_local_host_header(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
-    h.starts_with("127.0.0.1")
-        || h.starts_with("localhost")
-        || h.starts_with("[::1]")
-        || h.is_empty()
+    if h.is_empty() {
+        return true;
+    }
+    if let Some(rest) = h.strip_prefix("[::1]") {
+        return rest.is_empty()
+            || rest
+                .strip_prefix(':')
+                .map(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or(false);
+    }
+    let (name, port_ok) = match h.split_once(':') {
+        Some((n, p)) => (n, !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+        None => (h.as_str(), true),
+    };
+    port_ok && matches!(name, "127.0.0.1" | "localhost")
 }
 
 fn extract_bearer(headers: &HashMap<String, String>) -> Option<String> {
@@ -496,8 +526,24 @@ fn extract_bearer(headers: &HashMap<String, String>) -> Option<String> {
 }
 
 async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) -> Result<()> {
-    let Some(req) = read_http_request(&mut stream).await else {
-        return Ok(());
+    let req = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        read_http_request(&mut stream),
+    )
+    .await
+    {
+        Ok(ReadHttpResult::Ok(r)) => r,
+        Ok(ReadHttpResult::TooLarge) => {
+            write_json_response(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                &json!({ "error": "payload_too_large", "message": "请求体超过本地网关 512KB 上限" }),
+            )
+            .await;
+            return Ok(());
+        }
+        Ok(ReadHttpResult::ClosedOrInvalid) | Err(_) => return Ok(()),
     };
 
     // Strict CSRF Hardening: browser requests carrying `Origin` header are always rejected!

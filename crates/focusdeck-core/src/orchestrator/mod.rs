@@ -76,6 +76,14 @@ use std::sync::{
 use uuid::Uuid;
 
 pub fn default_state_dir() -> PathBuf {
+    for env_key in ["XYZCODE_STATE_DIR", "FOCUSDECK_STATE_DIR"] {
+        if let Ok(custom) = std::env::var(env_key) {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".focusdeck-studio-rs")

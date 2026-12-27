@@ -427,11 +427,15 @@ impl FocusStore {
         }
 
         if ids.is_empty() {
-            let like = format!("%{}%", q);
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let like = format!("%{}%", escaped);
             let like_sql = if session_id.is_some() {
-                "SELECT id FROM chat_messages WHERE session_id = ?1 AND content LIKE ?2 ORDER BY created_at DESC LIMIT 8"
+                "SELECT id FROM chat_messages WHERE session_id = ?1 AND content LIKE ?2 ESCAPE '\\' ORDER BY created_at DESC LIMIT 8"
             } else {
-                "SELECT id FROM chat_messages WHERE content LIKE ?1 ORDER BY created_at DESC LIMIT 8"
+                "SELECT id FROM chat_messages WHERE content LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC LIMIT 8"
             };
             if let Ok(mut stmt) = conn.prepare(like_sql) {
                 if let Some(sid) = session_id {

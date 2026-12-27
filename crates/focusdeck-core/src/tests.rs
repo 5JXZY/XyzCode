@@ -3222,3 +3222,76 @@ fn test_v23_logic_audit_hardening() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v23_gateway_host_rebinding_413_and_like_escape() {
+    use crate::local_gateway::{is_local_host_header, start_local_gateway};
+    use crate::types::{ChatMessage, InteractionMode, COORDINATOR_SESSION_ID};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::Arc;
+
+    // 1. Strict DNS-rebinding Host validation
+    for ok_host in ["", "localhost", "localhost:18923", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:18923"] {
+        assert!(is_local_host_header(ok_host), "should allow {}", ok_host);
+    }
+    for bad_host in ["localhost.evil.com", "127.0.0.1.evil.com", "[::1].evil.com", "localhost:abc", "evil.com:80"] {
+        assert!(!is_local_host_header(bad_host), "must reject {}", bad_host);
+    }
+
+    // 2. Live Gateway rejects DNS-rebinding Host (403) and oversized body (413)
+    let state = make_temp_dir("xyz_v23_gw_sec_state");
+    let ws = make_temp_dir("xyz_v23_gw_sec_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let gw = rt.block_on(start_local_gateway(Arc::clone(&orch), "127.0.0.1:0")).unwrap();
+
+    // Send DNS-rebinding Host header
+    let mut s1 = TcpStream::connect(gw.addr).unwrap();
+    write!(s1, "GET /v1/health HTTP/1.1\r\nHost: localhost.evil.com\r\nConnection: close\r\n\r\n").unwrap();
+    let mut r1 = String::new();
+    let _ = s1.read_to_string(&mut r1);
+    assert!(r1.starts_with("HTTP/1.1 403"), "r1={}", r1);
+
+    // Send oversized Content-Length (> 512KB)
+    let mut s2 = TcpStream::connect(gw.addr).unwrap();
+    write!(s2, "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n").unwrap();
+    let mut r2 = String::new();
+    let _ = s2.read_to_string(&mut r2);
+    assert!(r2.starts_with("HTTP/1.1 413"), "r2={}", r2);
+
+    drop(gw);
+
+    // 3. SQLite LIKE fallback escapes `%` and `_` so `100%` does not match `1000`
+    let mk_msg = |id: &str, turn: u32, content: &str| ChatMessage {
+        id: id.into(),
+        session_id: COORDINATOR_SESSION_ID.into(),
+        turn,
+        role: "user".into(),
+        content: content.into(),
+        mode: InteractionMode::Steward,
+        tool_calls: vec![],
+        dispatched_task_ids: vec![],
+        model_label: None,
+        reasoning_summary: None,
+        plan_steps: vec![],
+        artifacts: vec![],
+        turn_metrics: None,
+        compacted: false,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    orch.store.append_message(&mk_msg("m_pct_1", 10, "CPU 负载达到 100% 告警")).unwrap();
+    orch.store.append_message(&mk_msg("m_pct_2", 11, "CPU 负载达到 1000 告警")).unwrap();
+    let hits = orch.store.search_recall("100%", Some(COORDINATOR_SESSION_ID), 0);
+    // Note: FTS5 unicode61 tokenizes "100%" as "100", whereas a pure-symbol/CJK query like "达到 100%" or "99%_ok" hits LIKE.
+    // Let's also verify exact wildcard escape with `_` pattern that FTS5 won't match identically:
+    orch.store.append_message(&mk_msg("m_like_1", 12, "标记名=a_b")).unwrap();
+    orch.store.append_message(&mk_msg("m_like_2", 13, "标记名=axb")).unwrap();
+    let hits_u = orch.store.search_recall("标记名=a_b", Some(COORDINATOR_SESSION_ID), 0);
+    assert!(hits.iter().any(|h| h.message_id == "m_pct_1"));
+    assert!(hits_u.iter().any(|h| h.message_id == "m_like_1"));
+    assert!(hits_u.iter().all(|h| h.message_id != "m_like_2"), "LIKE `_` wildcard leaked into axb!");
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

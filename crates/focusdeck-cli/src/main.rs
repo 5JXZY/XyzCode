@@ -34,6 +34,24 @@ use serde_json::json;
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("status");
+    if matches!(cmd, "--version" | "-V" | "version") {
+        println!("xyzcode v{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let print_help = || {
+        println!("XyzCode CLI (100% Pure Rust v{})", env!("CARGO_PKG_VERSION"));
+        println!("子命令: status | doctor | run [--json] <prompt> | chat <msg> | side <q> | new-part [title] | recall <query>");
+        println!("        bank [list|search|add|distill|pack|dedup|export|import] | bank-stats");
+        println!("        oracle [status|compare <prompt>|pack <target> [title]] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
+        println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
+        println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
+        println!("        notify [inbox|policy|test] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke]");
+        println!("        models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
+    };
+    if matches!(cmd, "--help" | "-h" | "help") {
+        print_help();
+        return Ok(());
+    }
     let orch = FocusOrchestrator::open(None, None)?;
 
     match cmd {
@@ -277,32 +295,87 @@ async fn main() -> Result<()> {
             println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
         }
         "oracle" => {
-            let cal = orch.oracle_calibration();
-            let tasks = orch.store.list_tasks();
-            let moves = orch.list_speculative_moves(None);
-            let pending_moves = moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
-            println!(
-                "=== XyzCode 任务预言机 & 提前出招雷达 (样本 {} · 误差 ±{:.0}s · 命中率 {}%) ===",
-                cal.samples,
-                cal.mae_secs,
-                cal.accuracy_pct()
-            );
-            println!("待触发预出招总数: {}", pending_moves);
-            for t in tasks.iter().take(10) {
-                let pred = orch.predict_task_oracle(t);
-                let q_cnt = moves
-                    .iter()
-                    .filter(|m| m.target_id == t.id && m.status == MoveStatus::Pending)
-                    .count();
-                println!(
-                    "- [{}] {} | ETA {} | 一次通过预估 {}% ({}) | 已预排 {} 招",
-                    t.status.as_str(),
-                    t.title,
-                    format_eta_range(pred.remaining_p50_secs, pred.remaining_p90_secs),
-                    pred.predicted_pass_pct,
-                    pred.risk_level.label(),
-                    q_cnt
-                );
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "compare" => {
+                    let prompt = args[2..].join(" ");
+                    if prompt.trim().is_empty() {
+                        eprintln!("用法: xyzcode oracle compare <任务描述>");
+                        std::process::exit(1);
+                    }
+                    let scs = orch.compare_oracle_scenarios(&prompt, &[], &[]);
+                    println!("=== XyzCode 预言机 3 策略对比 (0 Token) ===");
+                    for sc in scs {
+                        println!(
+                            "- [{}] ETA ~{}s | ~{:.1}k τ | 预计通过 {}% — {}",
+                            sc.label,
+                            sc.eta_p50_secs,
+                            sc.expected_tau as f64 / 1000.0,
+                            sc.pass_pct,
+                            sc.note
+                        );
+                    }
+                }
+                "pack" => {
+                    let target = args.get(2).map(String::as_str).unwrap_or("coordinator");
+                    let title = if args.len() > 3 { args[3..].join(" ") } else { String::new() };
+                    match orch.save_speculative_queue_to_bank(target, &title) {
+                        Ok(e) => println!("已将 `{}` 的预排连招打包存入上下文银行: #{} ({})", target, e.shortcut, e.title),
+                        Err(e) => {
+                            eprintln!("打包失败: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "queue" => {
+                    if args.len() < 5 {
+                        eprintln!("用法: xyzcode oracle queue <task_id|coordinator> <on_success|on_fail|hold> <下轮指令>");
+                        std::process::exit(1);
+                    }
+                    let target = &args[2];
+                    let Some(cond) = MoveCondition::from_cli(&args[3]) else {
+                        eprintln!("触发条件必须为 on_success | on_fail | hold");
+                        std::process::exit(1);
+                    };
+                    let prompt = args[4..].join(" ");
+                    let mv = orch.enqueue_speculative_move(target, cond, &prompt)?;
+                    println!(
+                        "已挂入提前出招队列 Step +{} [{}] -> {}: {}",
+                        mv.step_order,
+                        mv.condition.label(),
+                        mv.target_id,
+                        mv.prompt
+                    );
+                }
+                _ => {
+                    let cal = orch.oracle_calibration();
+                    let tasks = orch.store.list_tasks();
+                    let moves = orch.list_speculative_moves(None);
+                    let pending_moves = moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
+                    println!(
+                        "=== XyzCode 任务预言机 & 提前出招雷达 (样本 {} · 误差 ±{:.0}s · 命中率 {}%) ===",
+                        cal.samples,
+                        cal.mae_secs,
+                        cal.accuracy_pct()
+                    );
+                    println!("待触发预出招总数: {}", pending_moves);
+                    for t in tasks.iter().take(10) {
+                        let pred = orch.predict_task_oracle(t);
+                        let q_cnt = moves
+                            .iter()
+                            .filter(|m| m.target_id == t.id && m.status == MoveStatus::Pending)
+                            .count();
+                        println!(
+                            "- [{}] {} | ETA {} | 一次通过预估 {}% ({}) | 已预排 {} 招",
+                            t.status.as_str(),
+                            t.title,
+                            format_eta_range(pred.remaining_p50_secs, pred.remaining_p90_secs),
+                            pred.predicted_pass_pct,
+                            pred.risk_level.label(),
+                            q_cnt
+                        );
+                    }
+                }
             }
         }
         "queue" => {
@@ -380,7 +453,7 @@ async fn main() -> Result<()> {
                     let p = orch.export_bank_json(args.get(2).map(std::path::Path::new))?;
                     println!("已导出团队共享上下文银行: {}", p.display());
                 }
-                "pack" => {
+                "pack" | "packs" | "install-pack" => {
                     let pid = args.get(2).map(String::as_str).unwrap_or("list");
                     if pid == "list" {
                         println!("=== 精选行业上下文资产包 (4 套) ===");
@@ -397,7 +470,7 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                "dedup" => {
+                "dedup" | "dups" => {
                     let dups = orch.find_bank_duplicates();
                     if dups.is_empty() {
                         println!("0-Token 语义体检通过：上下文银行中无高度重复资产。");
@@ -418,6 +491,28 @@ async fn main() -> Result<()> {
         "pet" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("status");
             match sub {
+                "adopt" => {
+                    let fam_raw = args.get(2).map(String::as_str).unwrap_or("ember").to_ascii_lowercase();
+                    let fam = match fam_raw.as_str() {
+                        "ember" => focusdeck_core::pet_dex::PetFamily::Ember,
+                        "frost" => focusdeck_core::pet_dex::PetFamily::Frost,
+                        "volt" => focusdeck_core::pet_dex::PetFamily::Volt,
+                        "verdant" => focusdeck_core::pet_dex::PetFamily::Verdant,
+                        "astral" => focusdeck_core::pet_dex::PetFamily::Astral,
+                        "iron" => focusdeck_core::pet_dex::PetFamily::Iron,
+                        "tide" => focusdeck_core::pet_dex::PetFamily::Tide,
+                        "terra" => focusdeck_core::pet_dex::PetFamily::Terra,
+                        "shade" => focusdeck_core::pet_dex::PetFamily::Shade,
+                        "dawn" => focusdeck_core::pet_dex::PetFamily::Dawn,
+                        _ => {
+                            eprintln!("不支持的族群 `{}`，可选: ember|frost|volt|verdant|astral|iron|tide|terra|shade|dawn", fam_raw);
+                            std::process::exit(1);
+                        }
+                    };
+                    let nick = if args.len() > 3 { args[3..].join(" ") } else { String::new() };
+                    let st = orch.adopt_egg_family(fam, nick)?;
+                    println!("领养成功！#{:03}「{}」（{}系数码蛋已放进孵化巢）", st.species_id, st.display_name(), fam.label());
+                }
                 "hatch" => match orch.hatch_companion_egg(true) {
                     Ok(sp) => println!("破壳成功！已孵化为 #{:03} {}（{} · {}）", sp.id, sp.name, sp.family.label(), sp.stage.label()),
                     Err(e) => {
@@ -465,7 +560,7 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                "feed-git" => match orch.feed_companion_from_git() {
+                "feed-git" | "feed" => match orch.feed_companion_from_git() {
                     Ok(Some(rpt)) => println!("{}", rpt.message),
                     Ok(None) => println!("最新 Commit 已投喂过，或当前目录暂无新提交"),
                     Err(e) => eprintln!("读取 Git 提交失败: {}", e),
@@ -501,7 +596,7 @@ async fn main() -> Result<()> {
                         std::process::exit(1);
                     }
                 },
-                "motto" => {
+                "motto" | "catchphrase" => {
                     let phrase = args[2..].join(" ");
                     match orch.set_companion_catchphrase(&phrase) {
                         Ok(m) => println!("{}", m),
@@ -511,7 +606,7 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                "badges" => {
+                "badges" | "achievements" => {
                     let st = orch.companion_state();
                     let all = focusdeck_core::pet_ecosystem::ALL_PET_ACHIEVEMENTS;
                     println!("=== 宠物工程成就勋章 ({}/{}) ===", st.achievements.len(), all.len());
@@ -520,7 +615,7 @@ async fn main() -> Result<()> {
                         println!("- [{}] {} (+{} 星尘): {}", mark, ach.title, ach.reward_stardust, ach.condition_text);
                     }
                 }
-                "quiz" => {
+                "quiz" | "riddle" => {
                     let r = orch.current_companion_riddle();
                     if let Some(choice_s) = args.get(2) {
                         if let Ok(c_idx) = choice_s.parse::<usize>() {
@@ -996,8 +1091,9 @@ async fn main() -> Result<()> {
             println!("{}", rm.markdown);
         }
         _ => {
-            println!("XyzCode CLI (100% Pure Rust v2.3.0)");
-            println!("子命令: status | doctor | run [--json] <prompt> | selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
+            eprintln!("未知子命令: `{}`", cmd);
+            print_help();
+            std::process::exit(2);
         }
     }
     Ok(())
