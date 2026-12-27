@@ -4,7 +4,7 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
     paint_species_creature, paint_sunlit_meadow, studio_text_input, truncate_chars,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
@@ -75,7 +75,7 @@ impl FocusDeckApp {
                             Err(e) => self.set_toast(e),
                         }
                     }
-                    if btn_primary(ui, p, "抛星尘球").clicked() {
+                    if btn_accent(ui, p, "抛星尘球").clicked() {
                         if let Ok(mut rt) = self.orch.companion_rt.lock() {
                             rt.ball.toss(0.28 + ((time_secs * 1.3).sin() as f32 * 0.24));
                         }

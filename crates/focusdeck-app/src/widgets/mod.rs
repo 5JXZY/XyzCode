@@ -189,13 +189,13 @@ pub fn surface_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&m
         });
 }
 
-/// Skillry-inspired signature Fresh Acid-Lime Editorial Banner Card (`#F4FF71` + `#121313` ink).
+/// Fresh Seafoam Mist Editorial Banner Card (`#EAFBF5` + crisp mint border, zero garish yellow!).
 pub fn lime_banner_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let fill = if p.is_dark { p.accent_surface } else { Color32::from_rgb(244, 255, 113) };
-    let stroke_col = if p.is_dark { p.accent_border } else { Color32::from_rgb(212, 224, 92) };
+    let fill = if p.is_dark { p.accent_surface } else { Color32::from_rgb(234, 251, 245) };
+    let stroke_col = if p.is_dark { p.accent_border } else { Color32::from_rgb(183, 233, 220) };
     Frame::NONE
         .fill(fill)
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(CornerRadius::same(14))
         .stroke(Stroke::new(1.0_f32, stroke_col))
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
@@ -204,6 +204,35 @@ pub fn lime_banner_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnc
                 add_contents(ui);
             });
         });
+}
+
+/// Signature Fresh Seafoam-Teal Accent Button (`#0D9488`) for focal moments (Hatch, Open Chest, Toss Ball).
+pub fn btn_accent(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    let painter = ui.painter();
+    let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), Color32::WHITE);
+    let w = (28.0 + lg0.size().x).max(68.0);
+    let h = 30.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let (bg, fg) = if p.is_dark {
+            (if resp.hovered() { Color32::from_rgb(45, 212, 191) } else { Color32::from_rgb(20, 184, 166) }, Color32::from_rgb(6, 20, 19))
+        } else {
+            (if resp.hovered() { Color32::from_rgb(15, 118, 110) } else { Color32::from_rgb(13, 148, 136) }, Color32::WHITE)
+        };
+        // Subtle tactile elevation shadow
+        let sh = rect.translate(Vec2::new(0.0, 1.5));
+        pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(13, 148, 136, if p.is_dark { 55 } else { 36 }));
+        pnt.rect_filled(rect, CornerRadius::same(10), bg);
+        // Subtle 1px top specular sheen
+        pnt.line_segment(
+            [egui::pos2(rect.left() + 8.0, rect.top() + 1.0), egui::pos2(rect.right() - 8.0, rect.top() + 1.0)],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+        );
+        let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
+        pnt.galley(egui::pos2(rect.center().x - lg.size().x / 2.0, rect.center().y - lg.size().y / 2.0), lg, fg);
+    }
+    resp
 }
 
 pub fn accent_card(ui: &mut egui::Ui, p: &Palette, tone: Tone, add_contents: impl FnOnce(&mut egui::Ui)) {
@@ -275,8 +304,19 @@ pub fn btn_primary_kbd(
         } else {
             (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
         };
-        pnt.rect_filled(rect, CornerRadius::same(15), bg);
-        pnt.rect_stroke(rect, CornerRadius::same(15), stroke, egui::StrokeKind::Inside);
+        if enabled {
+            let sh = rect.translate(Vec2::new(0.0, 1.5));
+            pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 60 } else { 28 }));
+        }
+        pnt.rect_filled(rect, CornerRadius::same(10), bg);
+        pnt.rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
+        if enabled {
+            // Crisp 1px Apple-style top inner highlight sheen
+            pnt.line_segment(
+                [egui::pos2(rect.left() + 8.0, rect.top() + 1.0), egui::pos2(rect.right() - 8.0, rect.top() + 1.0)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
+            );
+        }
 
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
         let total = lg.size().x + kbd_w;
@@ -299,13 +339,23 @@ pub fn btn_primary_kbd(
 }
 
 pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).color(p.fg).size(12.2))
-            .fill(p.card)
-            .stroke(Stroke::new(1.0_f32, p.border_strong))
-            .corner_radius(CornerRadius::same(15))
-            .min_size(Vec2::new(0.0, 29.0)),
-    )
+    let painter = ui.painter();
+    let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.fg);
+    let w = (24.0 + lg0.size().x).max(52.0);
+    let h = 29.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let sh = rect.translate(Vec2::new(0.0, 1.0));
+        pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 36 } else { 14 }));
+        let fill = if resp.hovered() { p.hover_bg } else { p.card };
+        let bdr = if resp.hovered() { p.border_strong } else { p.border };
+        pnt.rect_filled(rect, CornerRadius::same(10), fill);
+        pnt.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
+        let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.fg);
+        pnt.galley(egui::pos2(rect.center().x - lg.size().x / 2.0, rect.center().y - lg.size().y / 2.0), lg, p.fg);
+    }
+    resp
 }
 
 pub fn btn_tone(ui: &mut egui::Ui, p: &Palette, label: &str, tone: Tone) -> egui::Response {
@@ -313,20 +363,28 @@ pub fn btn_tone(ui: &mut egui::Ui, p: &Palette, label: &str, tone: Tone) -> egui
     ui.add(
         egui::Button::new(RichText::new(label).color(fg).strong().size(12.0))
             .fill(bg)
-            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.28)))
-            .corner_radius(CornerRadius::same(15))
+            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.24)))
+            .corner_radius(CornerRadius::same(10))
             .min_size(Vec2::new(0.0, 29.0)),
     )
 }
 
 pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).color(p.fg_muted).size(12.0))
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(12))
-            .min_size(Vec2::new(0.0, 25.0)),
-    )
+    let painter = ui.painter();
+    let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), p.fg_muted);
+    let w = (16.0 + lg0.size().x).max(26.0);
+    let h = 26.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        if resp.hovered() {
+            pnt.rect_filled(rect, CornerRadius::same(8), p.hover_bg);
+        }
+        let col = if resp.hovered() { p.fg } else { p.fg_muted };
+        let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), col);
+        pnt.galley(egui::pos2(rect.center().x - lg.size().x / 2.0, rect.center().y - lg.size().y / 2.0), lg, col);
+    }
+    resp
 }
 
 
@@ -341,15 +399,15 @@ pub fn studio_text_input(
     let id = ui.make_persistent_id(hint);
     let has_focus = ui.ctx().memory(|m| m.has_focus(id));
     let stroke = if has_focus {
-        Stroke::new(1.3_f32, p.fg)
+        Stroke::new(1.5_f32, p.accent)
     } else {
-        Stroke::new(1.0_f32, p.border)
+        Stroke::new(1.0_f32, p.border_strong)
     };
     Frame::NONE
         .fill(p.input_bg)
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(10))
         .stroke(stroke)
-        .inner_margin(Margin::symmetric(12, 6))
+        .inner_margin(Margin::symmetric(11, 6))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(value)
@@ -373,13 +431,13 @@ pub fn studio_multiline_input(
     let id = ui.make_persistent_id(hint);
     let has_focus = ui.ctx().memory(|m| m.has_focus(id));
     let stroke = if has_focus {
-        Stroke::new(1.3_f32, p.fg)
+        Stroke::new(1.5_f32, p.accent)
     } else {
-        Stroke::new(1.0_f32, p.border)
+        Stroke::new(1.0_f32, p.border_strong)
     };
     Frame::NONE
         .fill(p.input_bg)
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(12))
         .stroke(stroke)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {

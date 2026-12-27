@@ -3,7 +3,7 @@
 use crate::state::{CompanionHallTab, FocusDeckApp};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
     paint_species_creature, paint_sunlit_meadow, species_colors, studio_text_input,
     studio_toggle_row, truncate_chars,
 };
@@ -20,12 +20,22 @@ impl FocusDeckApp {
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
-        egui::Window::new("选择一枚数码蛋 · 10 大血统 · 240 种进化形态")
+        egui::Window::new("companion_adopt_sheet")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .default_width(680.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("选择一枚数码蛋 · 10 大血统 · 240 种进化形态").color(p.fg).strong().size(15.5));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "×").clicked() {
+                            self.show_companion_adopt = false;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new("选定一枚初始数码蛋放进孵化巢。随着编码与验收积累能量，它会破壳孵化为真正的宠物，并沿你的开发基因在 240 种形态中逐阶进化。")
                         .color(p.fg_muted)
@@ -153,44 +163,72 @@ impl FocusDeckApp {
             .unwrap_or((CompanionAction::Idle, None, false, false, None));
 
         let mut open = self.show_companion_hall;
-        egui::Window::new(format!(
-            "数码宠物 · 图鉴 {}/{} · 星尘 {}",
-            st.unlocked_species.len(),
-            TOTAL_SPECIES_COUNT,
-            st.stardust
-        ))
-            .open(&mut open)
+        egui::Window::new("companion_hall_sheet")
+            .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .default_width(740.0)
             .default_height(590.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                // Clean 5-tab bar: Partner | 240 Dex | Pasture & Duck | Studio & Chests | Recipes & Jogress
                 ui.horizontal(|ui| {
-                    let tabs = [
-                        (CompanionHallTab::Partner, "伙伴与孵化".to_string()),
-                        (CompanionHallTab::Dex240, format!("240 图鉴 ({})", st.unlocked_species.len())),
-                        (CompanionHallTab::PastureSkills, "牧场·排错·技能".to_string()),
-                        (
-                            CompanionHallTab::StudioDecor,
-                            if st.pending_chests > 0 {
-                                format!("工坊 ({})", st.pending_chests)
-                            } else {
-                                "工坊软装".into()
-                            },
-                        ),
-                        (
-                            CompanionHallTab::RecipesJogress,
-                            format!("奇遇联展 ({}/12)", st.unlocked_recipes.len()),
-                        ),
-                    ];
-                    for (t_id, t_lbl) in tabs {
-                        let active = self.companion_hall_tab == t_id;
-                        if (if active { btn_primary(ui, p, &t_lbl) } else { btn_ghost(ui, p, &t_lbl) }).clicked() {
-                            self.companion_hall_tab = t_id;
+                    ui.label(
+                        RichText::new(format!(
+                            "数码宠物 · 图鉴 {}/{} · 星尘 {}",
+                            st.unlocked_species.len(),
+                            TOTAL_SPECIES_COUNT,
+                            st.stardust
+                        ))
+                        .color(p.fg)
+                        .strong()
+                        .size(15.5),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "×").on_hover_text("关闭").clicked() {
+                            open = false;
                         }
-                    }
+                    });
+                });
+                ui.add_space(8.0);
+                // Crisp Apple/Linear Segmented Control Tab Track
+                ui.horizontal(|ui| {
+                    Frame::NONE
+                        .fill(p.card_elevated)
+                        .corner_radius(CornerRadius::same(11))
+                        .inner_margin(Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let tabs = [
+                                    (CompanionHallTab::Partner, "伙伴与孵化".to_string()),
+                                    (CompanionHallTab::Dex240, format!("240 图鉴 ({})", st.unlocked_species.len())),
+                                    (CompanionHallTab::PastureSkills, "牧场·排错·技能".to_string()),
+                                    (
+                                        CompanionHallTab::StudioDecor,
+                                        if st.pending_chests > 0 {
+                                            format!("工坊 ({})", st.pending_chests)
+                                        } else {
+                                            "工坊软装".into()
+                                        },
+                                    ),
+                                    (
+                                        CompanionHallTab::RecipesJogress,
+                                        format!("奇遇联展 ({}/12)", st.unlocked_recipes.len()),
+                                    ),
+                                ];
+                                for (t_id, t_lbl) in tabs {
+                                    let active = self.companion_hall_tab == t_id;
+                                    let clicked = if active {
+                                        btn_secondary(ui, p, &t_lbl).clicked()
+                                    } else {
+                                        btn_ghost(ui, p, &t_lbl).clicked()
+                                    };
+                                    if clicked {
+                                        self.companion_hall_tab = t_id;
+                                    }
+                                }
+                            });
+                        });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_ghost(ui, p, "换蛋").on_hover_text("更换数码蛋血统").clicked() {
                             self.show_companion_hall = false;
@@ -478,7 +516,7 @@ impl FocusDeckApp {
                         }
                         ui.horizontal_wrapped(|ui| {
                             if stage == EvolutionStage::Egg {
-                                if btn_primary(ui, p, "破壳孵化为宠物").clicked() {
+                                if btn_accent(ui, p, "破壳孵化为宠物").clicked() {
                                     match self.orch.hatch_companion_egg(true) {
                                         Ok(hatched_sp) => self.set_toast(format!("破壳成功！诞生了 #{:03}「{}」", hatched_sp.id, hatched_sp.name)),
                                         Err(e) => self.set_toast(e),

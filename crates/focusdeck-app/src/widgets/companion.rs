@@ -609,24 +609,24 @@ pub fn paint_sunlit_meadow(
     let h = rect.height();
     let horizon_y = rect.top() + h * (if compact { 0.68 } else { 0.72 });
 
-    // 1. Fresh Sky Bands (pastel sky blue -> buttercream horizon in light; calm starry pine-indigo in dark)
+    // 1. Pure Coastal-Morning Sky Bands (ZERO yellow/beige — crisp sky blue -> mist white horizon!)
     let (sky_top, sky_mid, hill_col, grass_top, grass_bot, sun_col) = if is_dark {
         (
-            Color32::from_rgb(24, 34, 44),
-            Color32::from_rgb(32, 44, 52),
-            Color32::from_rgb(44, 62, 58),
-            Color32::from_rgb(54, 86, 62),
-            Color32::from_rgb(42, 68, 50),
-            Color32::from_rgb(242, 224, 152),
+            Color32::from_rgb(16, 28, 42),
+            Color32::from_rgb(24, 40, 56),
+            Color32::from_rgb(32, 62, 68),
+            Color32::from_rgb(34, 82, 74),
+            Color32::from_rgb(24, 64, 58),
+            Color32::from_rgb(228, 242, 255),
         )
     } else {
         (
-            Color32::from_rgb(218, 238, 250), // #DAEEFA crisp powder sky blue
-            Color32::from_rgb(246, 245, 226), // #F6F5E2 sunlit buttercream horizon
-            Color32::from_rgb(206, 222, 214), // #CEDED6 soft rolling sage hills
-            Color32::from_rgb(204, 230, 158), // #CCE69E sunlit fresh meadow grass
-            Color32::from_rgb(184, 218, 134), // #B8DA86 lush meadow base
-            Color32::from_rgb(255, 242, 178), // #FFF2B2 warm pastel sun
+            Color32::from_rgb(212, 238, 255), // #D4EEFF crystal azure sky
+            Color32::from_rgb(241, 250, 255), // #F1FAFF breezy mist-white horizon
+            Color32::from_rgb(198, 232, 224), // #C6E8E0 fresh seafoam-mint distant hills
+            Color32::from_rgb(186, 234, 192), // #BAEAC0 spring fresh emerald lawn
+            Color32::from_rgb(158, 220, 168), // #9EDCA8 lush spring meadow base
+            Color32::from_rgb(255, 244, 190), // #FFF4BE bright morning sun
         )
     };
 

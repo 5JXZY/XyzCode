@@ -74,119 +74,119 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// 「曜石青柠 · Editorial Obsidian & Fresh Lime」— Crisp Modern Dark Theme (Zero Muddy Brown!)
+    /// 「星夜冰川 · Midnight Slate & Seafoam Mint」— Crisp Modern Dark Theme (Zero Earthy Mud!)
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            shell: Color32::from_rgb(17, 18, 17),          // #111211 crisp neutral obsidian
-            canvas: Color32::from_rgb(23, 25, 23),         // #171917 matte editorial slate-pine
-            tab_strip: Color32::from_rgb(20, 22, 20),      // #141614 seamless top strip
-            card: Color32::from_rgb(29, 31, 29),           // #1D1F1D crisp card surface
-            card_elevated: Color32::from_rgb(36, 39, 36),  // #242724 subtle tactile surface
-            card_selected: Color32::from_rgb(37, 44, 26),  // #252C1A fresh olive-tinted active selection
-            input_bg: Color32::from_rgb(25, 27, 25),       // #191B19 clean input pill
-            hover_bg: Color32::from_rgb(33, 36, 33),       // #212421 quiet hover
+            shell: Color32::from_rgb(11, 15, 20),          // #0B0F14 deep crisp midnight slate
+            canvas: Color32::from_rgb(17, 22, 29),         // #11161D clean obsidian-slate canvas
+            tab_strip: Color32::from_rgb(14, 19, 25),      // #0E1319 seamless header
+            card: Color32::from_rgb(22, 29, 38),           // #161D26 crisp dark slate card
+            card_elevated: Color32::from_rgb(28, 37, 48),  // #1C2530 elevated slate surface
+            card_selected: Color32::from_rgb(20, 44, 46),  // #142C2E fresh seafoam-tinted active
+            input_bg: Color32::from_rgb(18, 24, 33),       // #121821 crisp recessed input
+            hover_bg: Color32::from_rgb(26, 35, 46),       // #1A232E clean slate hover
 
-            border: Color32::from_rgb(44, 47, 44),         // #2C2F2C razor-fine hairline
-            border_strong: Color32::from_rgb(64, 68, 63),  // #40443F interactive stroke
-            divider: Color32::from_rgb(36, 39, 36),        // #242724 pane seam
+            border: Color32::from_rgb(34, 45, 59),         // #222D3B fine cool hairline
+            border_strong: Color32::from_rgb(49, 64, 84),  // #314054 crisp outline
+            divider: Color32::from_rgb(29, 39, 51),        // #1D2733 pane seam
 
-            fg: Color32::from_rgb(244, 242, 236),          // #F4F2EC crisp ivory ink
-            fg_muted: Color32::from_rgb(164, 166, 159),    // #A4A69F cool-warm neutral
-            fg_subtle: Color32::from_rgb(114, 117, 110),   // #72756E quiet metadata
+            fg: Color32::from_rgb(241, 245, 249),          // #F1F5F9 pure glacier white ink
+            fg_muted: Color32::from_rgb(148, 163, 184),    // #94A3B8 cool slate secondary
+            fg_subtle: Color32::from_rgb(100, 116, 139),   // #64748B quiet metadata
 
-            primary_bg: Color32::from_rgb(240, 252, 106),  // #F0FC6A fresh editorial acid-lime pill!
-            primary_fg: Color32::from_rgb(18, 19, 19),     // #121313 sharp jet-black text on lime
-            primary_hover: Color32::from_rgb(246, 255, 138),
+            primary_bg: Color32::from_rgb(20, 184, 166),   // #14B8A6 fresh luminous seafoam-teal CTA
+            primary_fg: Color32::from_rgb(6, 20, 19),      // #061413 sharp dark ink on teal
+            primary_hover: Color32::from_rgb(45, 212, 191),
 
-            accent: Color32::from_rgb(238, 252, 102),      // #EEFC66 electric citrus lime
-            accent_surface: Color32::from_rgb(37, 45, 24),
-            accent_border: Color32::from_rgb(92, 112, 46),
-            accent_fg: Color32::from_rgb(232, 248, 106),
+            accent: Color32::from_rgb(45, 212, 191),       // #2DD4BF clear mint-teal
+            accent_surface: Color32::from_rgb(18, 43, 46),
+            accent_border: Color32::from_rgb(30, 78, 82),
+            accent_fg: Color32::from_rgb(94, 234, 212),
 
-            success: Color32::from_rgb(118, 204, 110),     // #76CC6E fresh botanical mint
-            success_surface: Color32::from_rgb(24, 38, 24),
-            success_fg: Color32::from_rgb(154, 224, 146),
+            success: Color32::from_rgb(52, 211, 153),      // #34D399 fresh emerald
+            success_surface: Color32::from_rgb(16, 42, 34),
+            success_fg: Color32::from_rgb(110, 231, 183),
 
-            warning: Color32::from_rgb(232, 186, 78),      // #E8BA4E crisp honey
-            warning_surface: Color32::from_rgb(44, 38, 22),
-            warning_fg: Color32::from_rgb(242, 206, 112),
+            warning: Color32::from_rgb(251, 191, 36),
+            warning_surface: Color32::from_rgb(46, 36, 16),
+            warning_fg: Color32::from_rgb(252, 211, 77),
 
-            orange: Color32::from_rgb(236, 158, 84),
-            orange_surface: Color32::from_rgb(44, 32, 22),
-            orange_fg: Color32::from_rgb(244, 184, 122),
+            orange: Color32::from_rgb(56, 189, 248),       // #38BDF8 sky azure
+            orange_surface: Color32::from_rgb(16, 39, 54),
+            orange_fg: Color32::from_rgb(125, 211, 252),
 
-            danger: Color32::from_rgb(228, 102, 102),      // #E46666 clean coral red
-            danger_surface: Color32::from_rgb(46, 24, 24),
-            danger_fg: Color32::from_rgb(242, 146, 146),
+            danger: Color32::from_rgb(244, 63, 94),
+            danger_surface: Color32::from_rgb(52, 20, 28),
+            danger_fg: Color32::from_rgb(253, 164, 175),
 
-            purple_surface: Color32::from_rgb(36, 30, 44),
-            purple_fg: Color32::from_rgb(196, 174, 226),
+            purple_surface: Color32::from_rgb(30, 28, 52),
+            purple_fg: Color32::from_rgb(165, 180, 252),
 
-            diff_add_bg: Color32::from_rgb(24, 38, 24),
-            diff_add_fg: Color32::from_rgb(156, 224, 148),
-            diff_del_bg: Color32::from_rgb(46, 24, 25),
-            diff_del_fg: Color32::from_rgb(242, 154, 154),
-            diff_hunk_bg: Color32::from_rgb(27, 29, 27),
-            diff_hunk_fg: Color32::from_rgb(154, 158, 148),
+            diff_add_bg: Color32::from_rgb(15, 40, 32),
+            diff_add_fg: Color32::from_rgb(110, 231, 183),
+            diff_del_bg: Color32::from_rgb(48, 20, 28),
+            diff_del_fg: Color32::from_rgb(253, 164, 175),
+            diff_hunk_bg: Color32::from_rgb(22, 30, 40),
+            diff_hunk_fg: Color32::from_rgb(148, 163, 184),
         }
     }
 
-    /// 「象牙青柠 · Fresh Editorial Ivory & Citrus Lime」— Default High-End Fresh Theme (Skillry-inspired)
+    /// 「晴空瓷白 · Glacier Porcelain & Seafoam Mint」— Ultra-Fresh Modern Light Theme (ZERO Beige/Mud!)
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            shell: Color32::from_rgb(244, 241, 233),       // #F4F1E9 exact Skillry warm-ivory canvas!
-            canvas: Color32::from_rgb(251, 250, 246),      // #FBFAF6 exact Skillry pure cream card!
-            tab_strip: Color32::from_rgb(248, 246, 240),   // #F8F6F0 airy top bar
-            card: Color32::from_rgb(255, 255, 255),        // #FFFFFF crisp elevated white tile
-            card_elevated: Color32::from_rgb(246, 244, 236),
-            card_selected: Color32::from_rgb(255, 255, 255), // Clean white floating active row on #F4F1E9
-            input_bg: Color32::from_rgb(255, 255, 255),    // #FFFFFF crisp white pill input
-            hover_bg: Color32::from_rgb(236, 233, 223),    // #ECE9DF subtle linen hover
+            shell: Color32::from_rgb(244, 247, 250),       // #F4F7FA crisp cool glacier porcelain!
+            canvas: Color32::from_rgb(255, 255, 255),      // #FFFFFF pure ceramic white canvas!
+            tab_strip: Color32::from_rgb(249, 251, 253),   // #F9FBFD airy frost-white top bar
+            card: Color32::from_rgb(255, 255, 255),        // #FFFFFF pure crisp white cards
+            card_elevated: Color32::from_rgb(241, 245, 249), // #F1F5F9 Slate-100 segmented track
+            card_selected: Color32::from_rgb(255, 255, 255), // Crisp white elevated active row
+            input_bg: Color32::from_rgb(255, 255, 255),    // #FFFFFF crisp input well
+            hover_bg: Color32::from_rgb(236, 242, 248),    // #ECF2F8 breezy mist hover
 
-            border: Color32::from_rgb(225, 222, 213),      // #E1DED5 (~12% charcoal hairline!)
-            border_strong: Color32::from_rgb(204, 201, 192), // #CCC9C0 crisp interactive outline
-            divider: Color32::from_rgb(232, 229, 220),     // #E8E5DC ultra-light seam
+            border: Color32::from_rgb(228, 234, 242),      // #E4EAF2 ultra-fine cool hairline
+            border_strong: Color32::from_rgb(207, 217, 230), // #CFD9E6 crisp tactile stroke
+            divider: Color32::from_rgb(234, 239, 246),     // #EAEFF6 clean light seam
 
-            fg: Color32::from_rgb(18, 19, 19),             // #121313 exact Skillry editorial jet ink!
-            fg_muted: Color32::from_rgb(88, 90, 86),       // #585A56 crisp editorial slate
-            fg_subtle: Color32::from_rgb(138, 140, 134),   // #8A8C86 quiet metadata
+            fg: Color32::from_rgb(15, 23, 42),             // #0F172A razor-crisp Slate-900 ink!
+            fg_muted: Color32::from_rgb(71, 85, 105),      // #475569 Slate-600
+            fg_subtle: Color32::from_rgb(136, 150, 170),   // #8896AA cool quiet metadata
 
-            primary_bg: Color32::from_rgb(18, 19, 19),     // #121313 jet-black full-pill CTA!
+            primary_bg: Color32::from_rgb(15, 23, 42),     // #0F172A deep midnight-slate button
             primary_fg: Color32::from_rgb(255, 255, 255),  // #FFFFFF pure crisp white text
-            primary_hover: Color32::from_rgb(42, 44, 42),  // #2A2C2A
+            primary_hover: Color32::from_rgb(30, 41, 59),  // #1E293B
 
-            accent: Color32::from_rgb(244, 255, 113),      // #F4FF71 exact Skillry electric acid-lime!
-            accent_surface: Color32::from_rgb(244, 255, 113),
-            accent_border: Color32::from_rgb(206, 218, 88),
-            accent_fg: Color32::from_rgb(36, 52, 18),      // #243412 deep botanical ink on lime
+            accent: Color32::from_rgb(13, 148, 136),       // #0D9488 signature fresh Seafoam-Teal!
+            accent_surface: Color32::from_rgb(230, 247, 245), // #E6F7F5 breezy coastal mint tint
+            accent_border: Color32::from_rgb(167, 227, 218),
+            accent_fg: Color32::from_rgb(15, 110, 101),    // #0F6E65 deep botanical teal
 
-            success: Color32::from_rgb(64, 85, 30),        // #40551E exact Skillry deep olive green!
-            success_surface: Color32::from_rgb(236, 244, 220),
-            success_fg: Color32::from_rgb(48, 72, 22),
+            success: Color32::from_rgb(5, 150, 105),       // #059669 crisp spring emerald
+            success_surface: Color32::from_rgb(236, 253, 245),
+            success_fg: Color32::from_rgb(4, 120, 87),
 
-            warning: Color32::from_rgb(202, 142, 24),
-            warning_surface: Color32::from_rgb(253, 246, 224),
-            warning_fg: Color32::from_rgb(144, 96, 12),
+            warning: Color32::from_rgb(217, 119, 6),
+            warning_surface: Color32::from_rgb(254, 243, 199),
+            warning_fg: Color32::from_rgb(180, 83, 9),
 
-            orange: Color32::from_rgb(64, 85, 30),         // Fresh botanical olive accent (replaces muddy orange!)
-            orange_surface: Color32::from_rgb(244, 255, 113), // Signature lime micro-surface
-            orange_fg: Color32::from_rgb(24, 34, 14),
+            orange: Color32::from_rgb(2, 132, 199),        // #0284C7 clear sky blue (ZERO earthy orange!)
+            orange_surface: Color32::from_rgb(224, 242, 254),
+            orange_fg: Color32::from_rgb(3, 105, 161),
 
-            danger: Color32::from_rgb(212, 62, 62),
-            danger_surface: Color32::from_rgb(253, 236, 236),
-            danger_fg: Color32::from_rgb(168, 40, 40),
+            danger: Color32::from_rgb(225, 29, 72),
+            danger_surface: Color32::from_rgb(255, 241, 242),
+            danger_fg: Color32::from_rgb(190, 18, 60),
 
-            purple_surface: Color32::from_rgb(239, 236, 248),
-            purple_fg: Color32::from_rgb(86, 66, 138),
+            purple_surface: Color32::from_rgb(238, 242, 255),
+            purple_fg: Color32::from_rgb(67, 56, 202),
 
-            diff_add_bg: Color32::from_rgb(237, 246, 224),
-            diff_add_fg: Color32::from_rgb(44, 88, 28),
-            diff_del_bg: Color32::from_rgb(252, 236, 236),
-            diff_del_fg: Color32::from_rgb(172, 46, 46),
-            diff_hunk_bg: Color32::from_rgb(244, 241, 233),
-            diff_hunk_fg: Color32::from_rgb(108, 110, 104),
+            diff_add_bg: Color32::from_rgb(236, 253, 245),
+            diff_add_fg: Color32::from_rgb(4, 120, 87),
+            diff_del_bg: Color32::from_rgb(255, 241, 242),
+            diff_del_fg: Color32::from_rgb(190, 18, 60),
+            diff_hunk_bg: Color32::from_rgb(244, 247, 250),
+            diff_hunk_fg: Color32::from_rgb(100, 116, 139),
         }
     }
 
@@ -223,18 +223,18 @@ pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
     v.selection.bg_fill = p.accent_surface;
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
-    v.window_corner_radius = CornerRadius::same(18);
+    v.window_corner_radius = CornerRadius::same(16);
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_shadow = egui::epaint::Shadow {
-        offset: [0, 8],
-        blur: 24,
+        offset: [0, 10],
+        blur: 28,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(18, 19, 19, if p.is_dark { 72 } else { 22 }),
+        color: Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 90 } else { 22 }),
     };
     v.menu_corner_radius = CornerRadius::same(12);
 
     v.widgets.noninteractive.bg_fill = p.canvas;
-    v.widgets.noninteractive.weak_bg_fill = p.shell;
+    v.widgets.noninteractive.weak_bg_fill = p.canvas;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.fg);
     v.widgets.noninteractive.corner_radius = CornerRadius::same(10);

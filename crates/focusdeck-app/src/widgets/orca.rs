@@ -58,17 +58,17 @@ pub fn app_rail_icon_btn(
         } else {
             Color32::TRANSPARENT
         };
-        pnt.rect_filled(rect, CornerRadius::same(16), bg);
+        pnt.rect_filled(rect, CornerRadius::same(10), bg);
         if active {
             pnt.rect_stroke(
                 rect,
-                CornerRadius::same(16),
-                Stroke::new(1.0_f32, p.border),
+                CornerRadius::same(10),
+                Stroke::new(1.0_f32, p.accent_border),
                 egui::StrokeKind::Inside,
             );
         }
         let col = if active {
-            p.accent_fg
+            p.accent
         } else if resp.hovered() {
             p.fg
         } else {
@@ -107,35 +107,38 @@ pub fn orca_bot_row(
         } else {
             Color32::TRANSPARENT
         };
-        pnt.rect_filled(rect, CornerRadius::same(12), bg);
+        if active {
+            let sh = rect.translate(Vec2::new(0.0, 1.0));
+            pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 40 } else { 14 }));
+        }
+        pnt.rect_filled(rect, CornerRadius::same(10), bg);
         if active {
             pnt.rect_stroke(
                 rect,
-                CornerRadius::same(12),
+                CornerRadius::same(10),
                 Stroke::new(1.0_f32, p.border),
                 egui::StrokeKind::Inside,
             );
         }
 
-        // 28x28 crisp circular/soft-rounded editorial avatar badge
+        // 28x28 crisp unified frosted squircle icon well (no clashing rainbow letter badges!)
         let av_rect = egui::Rect::from_min_size(
             egui::pos2(rect.left() + 8.0, rect.center().y - 14.0),
             Vec2::splat(28.0),
         );
-        pnt.rect_filled(av_rect, CornerRadius::same(14), avatar_bg);
-        pnt.rect_stroke(
-            av_rect,
-            CornerRadius::same(14),
-            Stroke::new(1.0_f32, p.border),
-            egui::StrokeKind::Inside,
-        );
-        pnt.text(
-            av_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            monogram,
-            egui::FontId::monospace(10.5),
-            avatar_fg,
-        );
+        let icon_well_bg = if active { p.accent_surface } else { p.card_elevated };
+        let icon_col = if active { p.accent } else { p.fg_muted };
+        let _ = (avatar_bg, avatar_fg);
+        pnt.rect_filled(av_rect, CornerRadius::same(8), icon_well_bg);
+        let mapped_icon = match monogram {
+            "FD" => NavIcon::Layers,
+            "WK" => NavIcon::List,
+            "WF" => NavIcon::Grid,
+            "NT" => NavIcon::Broadcast,
+            "AI" => NavIcon::Sliders,
+            _ => NavIcon::Folder,
+        };
+        paint_icon(pnt, av_rect.center(), mapped_icon, icon_col);
 
         let text_x = av_rect.right() + 9.0;
         let max_text_w = (rect.right() - text_x - 36.0).max(60.0);
@@ -245,9 +248,13 @@ pub fn orca_pane_tab(
         } else {
             Color32::TRANSPARENT
         };
-        pnt.rect_filled(rect, CornerRadius::same(13), bg);
         if active {
-            pnt.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+            let sh = rect.translate(Vec2::new(0.0, 1.0));
+            pnt.rect_filled(sh, CornerRadius::same(8), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 40 } else { 14 }));
+        }
+        pnt.rect_filled(rect, CornerRadius::same(8), bg);
+        if active {
+            pnt.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
         }
         let mut x = rect.left() + 10.0;
         if let Some(dc) = dot {

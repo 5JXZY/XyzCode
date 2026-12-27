@@ -4,7 +4,8 @@
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_secondary, hairline_divider, lime_banner_card, studio_text_input,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, lime_banner_card,
+    studio_text_input,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use focusdeck_core::companion::CompanionState;
@@ -18,10 +19,10 @@ impl FocusDeckApp {
         p: &Palette,
         st: &CompanionState,
     ) {
-        // Top Skillry-style Fresh Acid-Lime Editorial Banner + Open Mystery Chest CTA
+        // Top Fresh Seafoam Mist Banner + Open Mystery Chest CTA
         lime_banner_card(ui, p, |ui| {
-            let ink = if p.is_dark { p.fg } else { Color32::from_rgb(18, 19, 19) };
-            let sub_ink = if p.is_dark { p.fg_muted } else { Color32::from_rgb(56, 68, 28) };
+            let ink = if p.is_dark { p.fg } else { Color32::from_rgb(13, 82, 74) };
+            let sub_ink = if p.is_dark { p.fg_muted } else { Color32::from_rgb(45, 108, 100) };
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("工坊星尘 {}", st.stardust)).color(ink).strong().size(13.6));
                 ui.label(
@@ -39,7 +40,7 @@ impl FocusDeckApp {
                         "暂无礼盒".into()
                     };
                     let resp = if st.pending_chests > 0 {
-                        btn_primary(ui, p, &lbl)
+                        btn_accent(ui, p, &lbl)
                     } else {
                         btn_secondary(ui, p, &lbl)
                     };
