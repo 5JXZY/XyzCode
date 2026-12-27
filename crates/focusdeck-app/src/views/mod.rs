@@ -168,7 +168,7 @@ impl eframe::App for FocusDeckApp {
                 let card_rect = ui.available_rect_before_wrap();
                 Frame::NONE
                     .fill(p.canvas)
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(18))
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .show(ui, |ui| {
                         ui.set_min_size(card_rect.size());

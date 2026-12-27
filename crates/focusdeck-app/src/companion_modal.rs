@@ -4,7 +4,8 @@ use crate::state::{CompanionHallTab, FocusDeckApp};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
-    paint_species_creature, species_colors, studio_text_input, studio_toggle_row, truncate_chars,
+    paint_species_creature, paint_sunlit_meadow, species_colors, studio_text_input,
+    studio_toggle_row, truncate_chars,
 };
 use focusdeck_core::pet_retention::PetAccessory;
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
@@ -412,15 +413,16 @@ impl FocusDeckApp {
                 ui.horizontal(|ui| {
                     Frame::NONE
                         .fill(p.card)
-                        .corner_radius(CornerRadius::same(10))
+                        .corner_radius(CornerRadius::same(16))
                         .stroke(Stroke::new(1.0_f32, p.border))
-                        .inner_margin(Margin::same(10))
+                        .inner_margin(Margin::same(6))
                         .show(ui, |ui| {
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(104.0), Sense::click());
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(108.0), Sense::click());
+                            paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
                             paint_species_creature(
                                 ui.painter(),
                                 rect.center(),
-                                38.0,
+                                36.0,
                                 &sp,
                                 prog,
                                 live_action,

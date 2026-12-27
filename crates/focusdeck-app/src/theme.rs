@@ -74,119 +74,119 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// 「胡桃木 · Matte Walnut & Terracotta Clay」— Restrained Human-Crafted Warm Dark Theme
+    /// 「曜石青柠 · Editorial Obsidian & Fresh Lime」— Crisp Modern Dark Theme (Zero Muddy Brown!)
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            shell: Color32::from_rgb(27, 23, 20),          // #1B1714 natural matte walnut shell
-            canvas: Color32::from_rgb(21, 18, 16),         // #151210 warm matte charcoal-brown canvas
-            tab_strip: Color32::from_rgb(25, 21, 18),      // #191512 quiet smoked oak
-            card: Color32::from_rgb(31, 26, 22),           // #1F1A16 subtle warm timber card
-            card_elevated: Color32::from_rgb(39, 33, 28),  // #27211C tactile surface
-            card_selected: Color32::from_rgb(46, 38, 32),  // #2E2620 calm active selection
-            input_bg: Color32::from_rgb(33, 28, 24),       // #211C18 recessed well
-            hover_bg: Color32::from_rgb(37, 31, 26),       // #251F1A quiet hover
+            shell: Color32::from_rgb(17, 18, 17),          // #111211 crisp neutral obsidian
+            canvas: Color32::from_rgb(23, 25, 23),         // #171917 matte editorial slate-pine
+            tab_strip: Color32::from_rgb(20, 22, 20),      // #141614 seamless top strip
+            card: Color32::from_rgb(29, 31, 29),           // #1D1F1D crisp card surface
+            card_elevated: Color32::from_rgb(36, 39, 36),  // #242724 subtle tactile surface
+            card_selected: Color32::from_rgb(37, 44, 26),  // #252C1A fresh olive-tinted active selection
+            input_bg: Color32::from_rgb(25, 27, 25),       // #191B19 clean input pill
+            hover_bg: Color32::from_rgb(33, 36, 33),       // #212421 quiet hover
 
-            border: Color32::from_rgb(48, 40, 34),         // #302822 delicate warm hairline
-            border_strong: Color32::from_rgb(68, 56, 47),  // #44382F interactive outline
-            divider: Color32::from_rgb(40, 33, 28),        // #28211C pane seam
+            border: Color32::from_rgb(44, 47, 44),         // #2C2F2C razor-fine hairline
+            border_strong: Color32::from_rgb(64, 68, 63),  // #40443F interactive stroke
+            divider: Color32::from_rgb(36, 39, 36),        // #242724 pane seam
 
-            fg: Color32::from_rgb(238, 230, 220),          // #EEE6DC natural warm cream ink
-            fg_muted: Color32::from_rgb(168, 154, 140),    // #A89A8C calm sandstone
-            fg_subtle: Color32::from_rgb(118, 105, 94),    // #76695E quiet metadata
+            fg: Color32::from_rgb(244, 242, 236),          // #F4F2EC crisp ivory ink
+            fg_muted: Color32::from_rgb(164, 166, 159),    // #A4A69F cool-warm neutral
+            fg_subtle: Color32::from_rgb(114, 117, 110),   // #72756E quiet metadata
 
-            primary_bg: Color32::from_rgb(204, 114, 72),   // #CC7248 natural matte terracotta clay (zero neon!)
-            primary_fg: Color32::from_rgb(250, 245, 240),  // #FAF5F0 crisp warm ivory
-            primary_hover: Color32::from_rgb(220, 130, 86),
+            primary_bg: Color32::from_rgb(240, 252, 106),  // #F0FC6A fresh editorial acid-lime pill!
+            primary_fg: Color32::from_rgb(18, 19, 19),     // #121313 sharp jet-black text on lime
+            primary_hover: Color32::from_rgb(246, 255, 138),
 
-            accent: Color32::from_rgb(204, 136, 88),       // #CC8858 muted copper
-            accent_surface: Color32::from_rgb(43, 32, 24),
-            accent_border: Color32::from_rgb(104, 72, 48),
-            accent_fg: Color32::from_rgb(228, 174, 132),
+            accent: Color32::from_rgb(238, 252, 102),      // #EEFC66 electric citrus lime
+            accent_surface: Color32::from_rgb(37, 45, 24),
+            accent_border: Color32::from_rgb(92, 112, 46),
+            accent_fg: Color32::from_rgb(232, 248, 106),
 
-            success: Color32::from_rgb(104, 168, 124),     // #68A87C muted sage
-            success_surface: Color32::from_rgb(27, 38, 30),
-            success_fg: Color32::from_rgb(142, 200, 158),
+            success: Color32::from_rgb(118, 204, 110),     // #76CC6E fresh botanical mint
+            success_surface: Color32::from_rgb(24, 38, 24),
+            success_fg: Color32::from_rgb(154, 224, 146),
 
-            warning: Color32::from_rgb(218, 168, 86),      // #DAA856 muted ochre
-            warning_surface: Color32::from_rgb(46, 37, 22),
-            warning_fg: Color32::from_rgb(232, 192, 118),
+            warning: Color32::from_rgb(232, 186, 78),      // #E8BA4E crisp honey
+            warning_surface: Color32::from_rgb(44, 38, 22),
+            warning_fg: Color32::from_rgb(242, 206, 112),
 
-            orange: Color32::from_rgb(212, 118, 72),
-            orange_surface: Color32::from_rgb(48, 31, 22),
-            orange_fg: Color32::from_rgb(232, 162, 122),
+            orange: Color32::from_rgb(236, 158, 84),
+            orange_surface: Color32::from_rgb(44, 32, 22),
+            orange_fg: Color32::from_rgb(244, 184, 122),
 
-            danger: Color32::from_rgb(204, 102, 88),       // #CC6658 muted clay red
-            danger_surface: Color32::from_rgb(48, 27, 24),
-            danger_fg: Color32::from_rgb(232, 150, 138),
+            danger: Color32::from_rgb(228, 102, 102),      // #E46666 clean coral red
+            danger_surface: Color32::from_rgb(46, 24, 24),
+            danger_fg: Color32::from_rgb(242, 146, 146),
 
-            purple_surface: Color32::from_rgb(44, 33, 40),
-            purple_fg: Color32::from_rgb(206, 162, 188),
+            purple_surface: Color32::from_rgb(36, 30, 44),
+            purple_fg: Color32::from_rgb(196, 174, 226),
 
-            diff_add_bg: Color32::from_rgb(27, 38, 29),
-            diff_add_fg: Color32::from_rgb(156, 212, 166),
-            diff_del_bg: Color32::from_rgb(48, 27, 24),
-            diff_del_fg: Color32::from_rgb(234, 158, 146),
-            diff_hunk_bg: Color32::from_rgb(31, 26, 22),
-            diff_hunk_fg: Color32::from_rgb(168, 146, 124),
+            diff_add_bg: Color32::from_rgb(24, 38, 24),
+            diff_add_fg: Color32::from_rgb(156, 224, 148),
+            diff_del_bg: Color32::from_rgb(46, 24, 25),
+            diff_del_fg: Color32::from_rgb(242, 154, 154),
+            diff_hunk_bg: Color32::from_rgb(27, 29, 27),
+            diff_hunk_fg: Color32::from_rgb(154, 158, 148),
         }
     }
 
-    /// 「棉纸 · Warm Cotton Paper & Burnt Clay」— Restrained Human-Crafted Warm Light Theme
+    /// 「象牙青柠 · Fresh Editorial Ivory & Citrus Lime」— Default High-End Fresh Theme (Skillry-inspired)
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            shell: Color32::from_rgb(241, 236, 228),       // #F1ECE4 natural cotton paper shell
-            canvas: Color32::from_rgb(250, 247, 242),      // #FAF7F2 calm warm ivory paper
-            tab_strip: Color32::from_rgb(245, 240, 232),   // #F5F0E8
-            card: Color32::from_rgb(247, 243, 236),        // #F7F3EC
-            card_elevated: Color32::from_rgb(238, 231, 221),
-            card_selected: Color32::from_rgb(233, 224, 211),
-            input_bg: Color32::from_rgb(243, 237, 228),
-            hover_bg: Color32::from_rgb(237, 229, 218),
+            shell: Color32::from_rgb(244, 241, 233),       // #F4F1E9 exact Skillry warm-ivory canvas!
+            canvas: Color32::from_rgb(251, 250, 246),      // #FBFAF6 exact Skillry pure cream card!
+            tab_strip: Color32::from_rgb(248, 246, 240),   // #F8F6F0 airy top bar
+            card: Color32::from_rgb(255, 255, 255),        // #FFFFFF crisp elevated white tile
+            card_elevated: Color32::from_rgb(246, 244, 236),
+            card_selected: Color32::from_rgb(255, 255, 255), // Clean white floating active row on #F4F1E9
+            input_bg: Color32::from_rgb(255, 255, 255),    // #FFFFFF crisp white pill input
+            hover_bg: Color32::from_rgb(236, 233, 223),    // #ECE9DF subtle linen hover
 
-            border: Color32::from_rgb(224, 215, 203),
-            border_strong: Color32::from_rgb(202, 189, 173),
-            divider: Color32::from_rgb(232, 224, 213),
+            border: Color32::from_rgb(225, 222, 213),      // #E1DED5 (~12% charcoal hairline!)
+            border_strong: Color32::from_rgb(204, 201, 192), // #CCC9C0 crisp interactive outline
+            divider: Color32::from_rgb(232, 229, 220),     // #E8E5DC ultra-light seam
 
-            fg: Color32::from_rgb(40, 33, 27),             // #28211B natural ink
-            fg_muted: Color32::from_rgb(112, 98, 86),
-            fg_subtle: Color32::from_rgb(152, 139, 126),
+            fg: Color32::from_rgb(18, 19, 19),             // #121313 exact Skillry editorial jet ink!
+            fg_muted: Color32::from_rgb(88, 90, 86),       // #585A56 crisp editorial slate
+            fg_subtle: Color32::from_rgb(138, 140, 134),   // #8A8C86 quiet metadata
 
-            primary_bg: Color32::from_rgb(184, 90, 48),    // #B85A30 matte burnt clay
-            primary_fg: Color32::from_rgb(252, 249, 245),
-            primary_hover: Color32::from_rgb(166, 78, 38),
+            primary_bg: Color32::from_rgb(18, 19, 19),     // #121313 jet-black full-pill CTA!
+            primary_fg: Color32::from_rgb(255, 255, 255),  // #FFFFFF pure crisp white text
+            primary_hover: Color32::from_rgb(42, 44, 42),  // #2A2C2A
 
-            accent: Color32::from_rgb(184, 102, 52),
-            accent_surface: Color32::from_rgb(247, 236, 224),
-            accent_border: Color32::from_rgb(226, 190, 158),
-            accent_fg: Color32::from_rgb(148, 76, 36),
+            accent: Color32::from_rgb(244, 255, 113),      // #F4FF71 exact Skillry electric acid-lime!
+            accent_surface: Color32::from_rgb(244, 255, 113),
+            accent_border: Color32::from_rgb(206, 218, 88),
+            accent_fg: Color32::from_rgb(36, 52, 18),      // #243412 deep botanical ink on lime
 
-            success: Color32::from_rgb(56, 128, 82),
-            success_surface: Color32::from_rgb(236, 245, 238),
-            success_fg: Color32::from_rgb(44, 104, 66),
+            success: Color32::from_rgb(64, 85, 30),        // #40551E exact Skillry deep olive green!
+            success_surface: Color32::from_rgb(236, 244, 220),
+            success_fg: Color32::from_rgb(48, 72, 22),
 
-            warning: Color32::from_rgb(176, 118, 28),
-            warning_surface: Color32::from_rgb(250, 242, 224),
-            warning_fg: Color32::from_rgb(138, 88, 16),
+            warning: Color32::from_rgb(202, 142, 24),
+            warning_surface: Color32::from_rgb(253, 246, 224),
+            warning_fg: Color32::from_rgb(144, 96, 12),
 
-            orange: Color32::from_rgb(190, 92, 42),
-            orange_surface: Color32::from_rgb(250, 237, 226),
-            orange_fg: Color32::from_rgb(152, 68, 28),
+            orange: Color32::from_rgb(64, 85, 30),         // Fresh botanical olive accent (replaces muddy orange!)
+            orange_surface: Color32::from_rgb(244, 255, 113), // Signature lime micro-surface
+            orange_fg: Color32::from_rgb(24, 34, 14),
 
-            danger: Color32::from_rgb(176, 66, 54),
-            danger_surface: Color32::from_rgb(250, 235, 232),
-            danger_fg: Color32::from_rgb(146, 48, 38),
+            danger: Color32::from_rgb(212, 62, 62),
+            danger_surface: Color32::from_rgb(253, 236, 236),
+            danger_fg: Color32::from_rgb(168, 40, 40),
 
-            purple_surface: Color32::from_rgb(244, 235, 240),
-            purple_fg: Color32::from_rgb(126, 58, 92),
+            purple_surface: Color32::from_rgb(239, 236, 248),
+            purple_fg: Color32::from_rgb(86, 66, 138),
 
-            diff_add_bg: Color32::from_rgb(236, 245, 234),
-            diff_add_fg: Color32::from_rgb(42, 102, 62),
-            diff_del_bg: Color32::from_rgb(250, 235, 231),
-            diff_del_fg: Color32::from_rgb(156, 54, 42),
-            diff_hunk_bg: Color32::from_rgb(243, 237, 228),
-            diff_hunk_fg: Color32::from_rgb(120, 102, 86),
+            diff_add_bg: Color32::from_rgb(237, 246, 224),
+            diff_add_fg: Color32::from_rgb(44, 88, 28),
+            diff_del_bg: Color32::from_rgb(252, 236, 236),
+            diff_del_fg: Color32::from_rgb(172, 46, 46),
+            diff_hunk_bg: Color32::from_rgb(244, 241, 233),
+            diff_hunk_fg: Color32::from_rgb(108, 110, 104),
         }
     }
 
@@ -198,16 +198,16 @@ impl Palette {
 pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
     let mut style = (*ctx.style()).clone();
 
-    style.spacing.item_spacing = egui::vec2(7.0, 7.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.window_margin = egui::Margin::same(14);
-    style.spacing.interact_size = egui::vec2(32.0, 26.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.window_margin = egui::Margin::same(18);
+    style.spacing.interact_size = egui::vec2(32.0, 28.0);
     style.spacing.scroll = egui::style::ScrollStyle::thin();
 
     style.text_styles = [
-        (egui::TextStyle::Heading, egui::FontId::new(16.5, FontFamily::Proportional)),
-        (egui::TextStyle::Body, egui::FontId::new(13.2, FontFamily::Proportional)),
-        (egui::TextStyle::Button, egui::FontId::new(12.5, FontFamily::Proportional)),
+        (egui::TextStyle::Heading, egui::FontId::new(17.5, FontFamily::Proportional)),
+        (egui::TextStyle::Body, egui::FontId::new(13.4, FontFamily::Proportional)),
+        (egui::TextStyle::Button, egui::FontId::new(12.4, FontFamily::Proportional)),
         (egui::TextStyle::Small, egui::FontId::new(11.2, FontFamily::Proportional)),
         (egui::TextStyle::Monospace, egui::FontId::new(12.0, FontFamily::Monospace)),
     ]
@@ -215,7 +215,7 @@ pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
 
     let mut v = if p.is_dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = p.shell;
-    v.window_fill = p.card;
+    v.window_fill = p.canvas;
     v.extreme_bg_color = p.input_bg;
     v.faint_bg_color = p.card_elevated;
     v.code_bg_color = p.card_elevated;
@@ -223,37 +223,43 @@ pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
     v.selection.bg_fill = p.accent_surface;
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
-    v.window_corner_radius = CornerRadius::same(10);
-    v.window_stroke = Stroke::new(1.0_f32, p.border_strong);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(18);
+    v.window_stroke = Stroke::new(1.0_f32, p.border);
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(18, 19, 19, if p.is_dark { 72 } else { 22 }),
+    };
+    v.menu_corner_radius = CornerRadius::same(12);
 
-    v.widgets.noninteractive.bg_fill = p.card;
-    v.widgets.noninteractive.weak_bg_fill = p.card_elevated;
+    v.widgets.noninteractive.bg_fill = p.canvas;
+    v.widgets.noninteractive.weak_bg_fill = p.shell;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(7);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(10);
 
-    v.widgets.inactive.bg_fill = p.card_elevated;
+    v.widgets.inactive.bg_fill = p.card;
     v.widgets.inactive.weak_bg_fill = p.card_elevated;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.inactive.corner_radius = CornerRadius::same(7);
+    v.widgets.inactive.corner_radius = CornerRadius::same(14);
 
     v.widgets.hovered.bg_fill = p.hover_bg;
     v.widgets.hovered.weak_bg_fill = p.hover_bg;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.hovered.corner_radius = CornerRadius::same(7);
+    v.widgets.hovered.corner_radius = CornerRadius::same(14);
 
     v.widgets.active.bg_fill = p.card_selected;
     v.widgets.active.weak_bg_fill = p.card_selected;
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.fg);
-    v.widgets.active.corner_radius = CornerRadius::same(7);
+    v.widgets.active.corner_radius = CornerRadius::same(14);
 
-    v.widgets.open.bg_fill = p.card_elevated;
+    v.widgets.open.bg_fill = p.card;
     v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
-    v.widgets.open.corner_radius = CornerRadius::same(7);
+    v.widgets.open.corner_radius = CornerRadius::same(12);
 
     style.visuals = v;
     let theme = if p.is_dark { egui::Theme::Dark } else { egui::Theme::Light };

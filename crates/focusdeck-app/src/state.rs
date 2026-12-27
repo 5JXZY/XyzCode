@@ -193,12 +193,12 @@ impl FocusDeckApp {
             .expect("tokio runtime");
         let orch = FocusOrchestrator::open(None, None).expect("open focusdeck store");
 
-        // Load persisted UI preferences from SQLite meta (env override still wins for snapshot tests)
+        // Default to Fresh Editorial Ivory Light (`skillry.dev` aesthetic) unless user explicitly toggled Dark
         let saved_dark = orch
             .store
             .get_meta("ui_dark_mode")
-            .map(|v| v != "0")
-            .unwrap_or(true);
+            .map(|v| v == "1")
+            .unwrap_or(false);
         let dark_mode = match std::env::var("FOCUSDECK_SNAPSHOT_LIGHT").ok().as_deref() {
             Some("1") => false,
             Some("0") => true,

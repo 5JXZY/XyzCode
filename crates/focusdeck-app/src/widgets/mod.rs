@@ -5,8 +5,8 @@ mod orca;
 mod text;
 
 pub use companion::{
-    companion_sidebar_habitat, paint_pet_overlays, paint_species_creature, species_colors,
-    CompanionHabitatEvent,
+    companion_sidebar_habitat, paint_pet_overlays, paint_species_creature, paint_sunlit_meadow,
+    species_colors, CompanionHabitatEvent,
 };
 pub use orca::{
     app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
@@ -178,9 +178,26 @@ pub fn hairline_divider(ui: &mut egui::Ui, p: &Palette) {
 pub fn surface_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
     Frame::NONE
         .fill(p.card)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(16))
         .stroke(Stroke::new(1.0_f32, p.border))
-        .inner_margin(Margin::symmetric(15, 13))
+        .inner_margin(Margin::symmetric(18, 15))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        });
+}
+
+/// Skillry-inspired signature Fresh Acid-Lime Editorial Banner Card (`#F4FF71` + `#121313` ink).
+pub fn lime_banner_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let fill = if p.is_dark { p.accent_surface } else { Color32::from_rgb(244, 255, 113) };
+    let stroke_col = if p.is_dark { p.accent_border } else { Color32::from_rgb(212, 224, 92) };
+    Frame::NONE
+        .fill(fill)
+        .corner_radius(CornerRadius::same(16))
+        .stroke(Stroke::new(1.0_f32, stroke_col))
+        .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
@@ -244,8 +261,8 @@ pub fn btn_primary_kbd(
         painter.layout_no_wrap(k.to_string(), egui::FontId::monospace(10.0), if enabled { p.primary_fg } else { p.fg_subtle })
     });
     let kbd_w = kbd_g.as_ref().map(|g| g.size().x + 10.0 + 6.0).unwrap_or(0.0);
-    let w = (24.0 + label_g0.size().x + kbd_w).max(60.0);
-    let h = 28.0;
+    let w = (28.0 + label_g0.size().x + kbd_w).max(66.0);
+    let h = 30.0;
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
 
@@ -258,8 +275,8 @@ pub fn btn_primary_kbd(
         } else {
             (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
         };
-        pnt.rect_filled(rect, CornerRadius::same(7), bg);
-        pnt.rect_stroke(rect, CornerRadius::same(7), stroke, egui::StrokeKind::Inside);
+        pnt.rect_filled(rect, CornerRadius::same(15), bg);
+        pnt.rect_stroke(rect, CornerRadius::same(15), stroke, egui::StrokeKind::Inside);
 
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
         let total = lg.size().x + kbd_w;
@@ -284,10 +301,10 @@ pub fn btn_primary_kbd(
 pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(label).color(p.fg).size(12.2))
-            .fill(p.card_elevated)
+            .fill(p.card)
             .stroke(Stroke::new(1.0_f32, p.border_strong))
-            .corner_radius(CornerRadius::same(7))
-            .min_size(Vec2::new(0.0, 27.0)),
+            .corner_radius(CornerRadius::same(15))
+            .min_size(Vec2::new(0.0, 29.0)),
     )
 }
 
@@ -296,9 +313,9 @@ pub fn btn_tone(ui: &mut egui::Ui, p: &Palette, label: &str, tone: Tone) -> egui
     ui.add(
         egui::Button::new(RichText::new(label).color(fg).strong().size(12.0))
             .fill(bg)
-            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.35)))
-            .corner_radius(CornerRadius::same(7))
-            .min_size(Vec2::new(0.0, 27.0)),
+            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.28)))
+            .corner_radius(CornerRadius::same(15))
+            .min_size(Vec2::new(0.0, 29.0)),
     )
 }
 
@@ -307,8 +324,8 @@ pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response 
         egui::Button::new(RichText::new(label).color(p.fg_muted).size(12.0))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(Vec2::new(0.0, 24.0)),
+            .corner_radius(CornerRadius::same(12))
+            .min_size(Vec2::new(0.0, 25.0)),
     )
 }
 
@@ -324,15 +341,15 @@ pub fn studio_text_input(
     let id = ui.make_persistent_id(hint);
     let has_focus = ui.ctx().memory(|m| m.has_focus(id));
     let stroke = if has_focus {
-        Stroke::new(1.2_f32, p.fg_muted)
+        Stroke::new(1.3_f32, p.fg)
     } else {
-        Stroke::new(1.0_f32, p.border_strong)
+        Stroke::new(1.0_f32, p.border)
     };
     Frame::NONE
         .fill(p.input_bg)
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(14))
         .stroke(stroke)
-        .inner_margin(Margin::symmetric(10, 6))
+        .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(value)
@@ -356,15 +373,15 @@ pub fn studio_multiline_input(
     let id = ui.make_persistent_id(hint);
     let has_focus = ui.ctx().memory(|m| m.has_focus(id));
     let stroke = if has_focus {
-        Stroke::new(1.2_f32, p.fg_muted)
+        Stroke::new(1.3_f32, p.fg)
     } else {
-        Stroke::new(1.0_f32, p.border_strong)
+        Stroke::new(1.0_f32, p.border)
     };
     Frame::NONE
         .fill(p.input_bg)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(14))
         .stroke(stroke)
-        .inner_margin(Margin::symmetric(10, 7))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(value)

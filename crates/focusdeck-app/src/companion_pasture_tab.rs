@@ -5,7 +5,7 @@ use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
-    paint_species_creature, studio_text_input, truncate_chars,
+    paint_species_creature, paint_sunlit_meadow, studio_text_input, truncate_chars,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::{CompanionAction, CompanionState};
@@ -84,31 +84,20 @@ impl FocusDeckApp {
             });
             ui.add_space(5.0);
 
-            // Interactive 60fps Pasture Arena (click anywhere to toss ball!)
+            // Interactive 60fps Sunlit Meadow Pasture Arena (click anywhere to toss ball!)
             Frame::NONE
                 .fill(p.card)
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(16))
                 .stroke(Stroke::new(1.0_f32, p.border))
-                .inner_margin(Margin::same(6))
+                .inner_margin(Margin::same(4))
                 .show(ui, |ui| {
                     let w = ui.available_width().max(320.0);
-                    let (arena, resp) = ui.allocate_exact_size(Vec2::new(w, 94.0), Sense::click());
+                    let (arena, resp) = ui.allocate_exact_size(Vec2::new(w, 106.0), Sense::click());
                     let pnt = ui.painter();
 
-                    // Subtle circadian ambient backdrop tint
-                    let sky_tint = match phase {
-                        CircadianPhase::Dawn => Color32::from_rgba_unmultiplied(232, 178, 126, 16),
-                        CircadianPhase::Day => Color32::from_rgba_unmultiplied(214, 206, 186, 12),
-                        CircadianPhase::Dusk => Color32::from_rgba_unmultiplied(208, 124, 86, 18),
-                        CircadianPhase::Night => Color32::from_rgba_unmultiplied(112, 134, 176, 18),
-                    };
-                    pnt.rect_filled(arena, CornerRadius::same(7), sky_tint);
-                    // Quiet wooden ground line
-                    let floor_y = arena.bottom() - 16.0;
-                    pnt.line_segment(
-                        [Pos2::new(arena.left() + 8.0, floor_y), Pos2::new(arena.right() - 8.0, floor_y)],
-                        Stroke::new(1.0_f32, p.border),
-                    );
+                    // Paint Skillry-style fresh pastel sunlit sky, rolling hills, trees & meadow lawn!
+                    paint_sunlit_meadow(pnt, arena, p.is_dark, time_secs, false);
+                    let floor_y = arena.bottom() - 14.0;
 
                     // Click anywhere in arena to toss the physics ball from click X!
                     if resp.clicked() {

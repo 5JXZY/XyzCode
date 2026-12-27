@@ -3,8 +3,10 @@
 
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
-use crate::widgets::{btn_ghost, btn_primary, btn_secondary, hairline_divider, studio_text_input};
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
+use crate::widgets::{
+    btn_ghost, btn_primary, btn_secondary, hairline_divider, lime_banner_card, studio_text_input,
+};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use focusdeck_core::companion::CompanionState;
 use focusdeck_core::pet_retention::{all_secret_recipes, HabitatDecor, PetAccessory};
 
@@ -16,43 +18,40 @@ impl FocusDeckApp {
         p: &Palette,
         st: &CompanionState,
     ) {
-        // Top quiet summary bar + Open Mystery Chest CTA
-        Frame::NONE
-            .fill(p.card)
-            .corner_radius(CornerRadius::same(8))
-            .stroke(Stroke::new(1.0_f32, p.border))
-            .inner_margin(Margin::symmetric(12, 9))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("工坊星尘 {}", st.stardust)).color(p.fg).strong().size(13.0));
-                    ui.label(
-                        RichText::new(format!(
-                            "· 待开礼盒 {} · 探险 {}%（已完成 {} 次）· 专注 {} 轮",
-                            st.pending_chests, st.adventure_progress, st.adventures_completed, st.focus_sessions_done
-                        ))
-                        .color(p.fg_muted)
-                        .size(11.4),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let lbl = if st.pending_chests > 0 {
-                            format!("开启礼盒 ({})", st.pending_chests)
-                        } else {
-                            "暂无礼盒".into()
-                        };
-                        let resp = if st.pending_chests > 0 {
-                            btn_primary(ui, p, &lbl)
-                        } else {
-                            btn_secondary(ui, p, &lbl)
-                        };
-                        if resp.clicked() {
-                            match self.orch.open_companion_chest() {
-                                Ok(msg) => self.set_toast(msg),
-                                Err(e) => self.set_toast(e),
-                            }
+        // Top Skillry-style Fresh Acid-Lime Editorial Banner + Open Mystery Chest CTA
+        lime_banner_card(ui, p, |ui| {
+            let ink = if p.is_dark { p.fg } else { Color32::from_rgb(18, 19, 19) };
+            let sub_ink = if p.is_dark { p.fg_muted } else { Color32::from_rgb(56, 68, 28) };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("工坊星尘 {}", st.stardust)).color(ink).strong().size(13.6));
+                ui.label(
+                    RichText::new(format!(
+                        "· 待开礼盒 {} · 探险 {}%（已完成 {} 次）· 专注 {} 轮",
+                        st.pending_chests, st.adventure_progress, st.adventures_completed, st.focus_sessions_done
+                    ))
+                    .color(sub_ink)
+                    .size(11.4),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let lbl = if st.pending_chests > 0 {
+                        format!("开启礼盒 ({})", st.pending_chests)
+                    } else {
+                        "暂无礼盒".into()
+                    };
+                    let resp = if st.pending_chests > 0 {
+                        btn_primary(ui, p, &lbl)
+                    } else {
+                        btn_secondary(ui, p, &lbl)
+                    };
+                    if resp.clicked() {
+                        match self.orch.open_companion_chest() {
+                            Ok(msg) => self.set_toast(msg),
+                            Err(e) => self.set_toast(e),
                         }
-                    });
+                    }
                 });
             });
+        });
 
         ui.add_space(10.0);
         egui::ScrollArea::vertical().id_salt("pet_studio_scroll").max_height(390.0).show(ui, |ui| {

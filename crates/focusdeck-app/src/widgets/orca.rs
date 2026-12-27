@@ -58,17 +58,17 @@ pub fn app_rail_icon_btn(
         } else {
             Color32::TRANSPARENT
         };
-        pnt.rect_filled(rect, CornerRadius::same(8), bg);
+        pnt.rect_filled(rect, CornerRadius::same(16), bg);
         if active {
-            // Signature Amber Atelier 2.5px warm copper vertical rail indicator!
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left() - 4.0, rect.top() + 7.0),
-                Vec2::new(2.6, rect.height() - 14.0),
+            pnt.rect_stroke(
+                rect,
+                CornerRadius::same(16),
+                Stroke::new(1.0_f32, p.border),
+                egui::StrokeKind::Inside,
             );
-            pnt.rect_filled(bar, CornerRadius::same(2), p.primary_bg);
         }
         let col = if active {
-            p.primary_bg
+            p.accent_fg
         } else if resp.hovered() {
             p.fg
         } else {
@@ -107,26 +107,26 @@ pub fn orca_bot_row(
         } else {
             Color32::TRANSPARENT
         };
-        pnt.rect_filled(rect, CornerRadius::same(8), bg);
+        pnt.rect_filled(rect, CornerRadius::same(12), bg);
         if active {
-            // Signature subtle warm terracotta left edge accent bar on active Agent row
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 1.0, rect.top() + 10.0),
-                Vec2::new(2.4, rect.height() - 20.0),
+            pnt.rect_stroke(
+                rect,
+                CornerRadius::same(12),
+                Stroke::new(1.0_f32, p.border),
+                egui::StrokeKind::Inside,
             );
-            pnt.rect_filled(bar, CornerRadius::same(2), p.primary_bg);
         }
 
-        // 28x28 frosted tinted avatar badge with delicate 1px hairline border
+        // 28x28 crisp circular/soft-rounded editorial avatar badge
         let av_rect = egui::Rect::from_min_size(
             egui::pos2(rect.left() + 8.0, rect.center().y - 14.0),
             Vec2::splat(28.0),
         );
-        pnt.rect_filled(av_rect, CornerRadius::same(7), avatar_bg);
+        pnt.rect_filled(av_rect, CornerRadius::same(14), avatar_bg);
         pnt.rect_stroke(
             av_rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0_f32, avatar_fg.gamma_multiply(0.32)),
+            CornerRadius::same(14),
+            Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );
         pnt.text(
@@ -239,20 +239,15 @@ pub fn orca_pane_tab(
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
         let bg = if active {
-            p.card_elevated
+            p.card
         } else if resp.hovered() {
             p.hover_bg
         } else {
             Color32::TRANSPARENT
         };
-        pnt.rect_filled(rect, CornerRadius::same(6), bg);
+        pnt.rect_filled(rect, CornerRadius::same(13), bg);
         if active {
-            pnt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, p.border_strong), egui::StrokeKind::Inside);
-            // Signature Amber Atelier 2px warm copper bottom highlight thread on active pane tab!
-            pnt.line_segment(
-                [egui::pos2(rect.left() + 8.0, rect.bottom() - 1.5), egui::pos2(rect.right() - 8.0, rect.bottom() - 1.5)],
-                Stroke::new(2.0_f32, p.primary_bg),
-            );
+            pnt.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
         }
         let mut x = rect.left() + 10.0;
         if let Some(dc) = dot {

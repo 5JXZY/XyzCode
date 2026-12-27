@@ -593,6 +593,110 @@ pub fn paint_pet_overlays(
     }
 }
 
+/// Paints a fresh pastel sunlit meadow backdrop (inspired by Skillry's Sunny Cat Hop / Corgi Meadow Dash).
+/// Adapts gently to real local time (Dawn / Day / Dusk / Night) while always staying crisp & cozy!
+pub fn paint_sunlit_meadow(
+    painter: &egui::Painter,
+    rect: Rect,
+    is_dark: bool,
+    time_secs: f64,
+    compact: bool,
+) {
+    // Strictly clip sky, clouds, hills, trees & grass inside `rect` so nothing ever spills outside!
+    let painter = painter.with_clip_rect(rect);
+    let t = time_secs as f32;
+    let w = rect.width();
+    let h = rect.height();
+    let horizon_y = rect.top() + h * (if compact { 0.68 } else { 0.72 });
+
+    // 1. Fresh Sky Bands (pastel sky blue -> buttercream horizon in light; calm starry pine-indigo in dark)
+    let (sky_top, sky_mid, hill_col, grass_top, grass_bot, sun_col) = if is_dark {
+        (
+            Color32::from_rgb(24, 34, 44),
+            Color32::from_rgb(32, 44, 52),
+            Color32::from_rgb(44, 62, 58),
+            Color32::from_rgb(54, 86, 62),
+            Color32::from_rgb(42, 68, 50),
+            Color32::from_rgb(242, 224, 152),
+        )
+    } else {
+        (
+            Color32::from_rgb(218, 238, 250), // #DAEEFA crisp powder sky blue
+            Color32::from_rgb(246, 245, 226), // #F6F5E2 sunlit buttercream horizon
+            Color32::from_rgb(206, 222, 214), // #CEDED6 soft rolling sage hills
+            Color32::from_rgb(204, 230, 158), // #CCE69E sunlit fresh meadow grass
+            Color32::from_rgb(184, 218, 134), // #B8DA86 lush meadow base
+            Color32::from_rgb(255, 242, 178), // #FFF2B2 warm pastel sun
+        )
+    };
+
+    painter.rect_filled(rect, CornerRadius::same(12), sky_top);
+    let mid_r = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + h * 0.34), Pos2::new(rect.right(), horizon_y + 4.0));
+    painter.rect_filled(mid_r, CornerRadius::ZERO, sky_mid);
+
+    // 2. Soft Sun / Moon + Glow
+    let sun_c = Pos2::new(rect.left() + w * (if compact { 0.80 } else { 0.22 }), rect.top() + h * 0.24);
+    painter.circle_filled(sun_c, if compact { 12.0 } else { 20.0 }, Color32::from_rgba_unmultiplied(sun_col.r(), sun_col.g(), sun_col.b(), 65));
+    painter.circle_filled(sun_c, if compact { 6.5 } else { 11.0 }, sun_col);
+
+    // 3. Drifting Fluffy Clouds (or subtle stars in dark mode)
+    let cloud_col = if is_dark {
+        Color32::from_rgba_unmultiplied(210, 226, 238, 34)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+    };
+    let drift1 = ((t * 6.0) % (w + 40.0)) - 20.0;
+    let cy1 = rect.top() + h * 0.22;
+    painter.circle_filled(Pos2::new(rect.left() + drift1, cy1), if compact { 5.5 } else { 8.5 }, cloud_col);
+    painter.circle_filled(Pos2::new(rect.left() + drift1 + 7.0, cy1 - 2.0), if compact { 6.5 } else { 10.0 }, cloud_col);
+    painter.circle_filled(Pos2::new(rect.left() + drift1 + 14.0, cy1), if compact { 5.0 } else { 7.5 }, cloud_col);
+
+    if !compact {
+        let drift2 = (((t * 4.0) + w * 0.55) % (w + 40.0)) - 20.0;
+        let cy2 = rect.top() + h * 0.30;
+        painter.circle_filled(Pos2::new(rect.left() + drift2, cy2), 7.0, cloud_col);
+        painter.circle_filled(Pos2::new(rect.left() + drift2 + 8.0, cy2 - 2.0), 8.5, cloud_col);
+        painter.circle_filled(Pos2::new(rect.left() + drift2 + 16.0, cy2), 6.5, cloud_col);
+    }
+
+    // 4. Gentle Low Rolling Distant Hills (rising softly ~16px above the meadow horizon, leaving 70% bright open sky!)
+    let hill_r1 = w * 0.32;
+    let hill_r2 = w * 0.36;
+    painter.circle_filled(Pos2::new(rect.left() + w * 0.24, horizon_y + hill_r1 - h * 0.16), hill_r1, hill_col);
+    painter.circle_filled(Pos2::new(rect.left() + w * 0.76, horizon_y + hill_r2 - h * 0.14), hill_r2, hill_col);
+
+    // 5. Cute Rounded Meadow Trees (on larger pasture canvas)
+    if !compact {
+        let tree_trunk = Color32::from_rgb(154, 122, 92);
+        let tree_leaf = if is_dark { Color32::from_rgb(74, 118, 82) } else { Color32::from_rgb(144, 192, 116) };
+        for tx_frac in [0.10_f32, 0.88_f32] {
+            let tx = rect.left() + w * tx_frac;
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(tx - 2.5, horizon_y - 16.0), Vec2::new(5.0, 18.0)),
+                CornerRadius::same(1),
+                tree_trunk,
+            );
+            painter.circle_filled(Pos2::new(tx, horizon_y - 22.0), 11.0, tree_leaf);
+            painter.circle_filled(Pos2::new(tx - 6.0, horizon_y - 17.0), 7.5, tree_leaf);
+            painter.circle_filled(Pos2::new(tx + 6.0, horizon_y - 17.0), 7.5, tree_leaf);
+        }
+        // Subtle floating collectible star sparkles (exact Skillry Sunny Cat Hop vibe!)
+        let star_col = Color32::from_rgb(246, 206, 92);
+        for (i, sx_f) in [0.34_f32, 0.64_f32].iter().enumerate() {
+            let sy = rect.top() + h * 0.44 + (t * 2.2 + i as f32 * 1.4).sin() * 3.0;
+            let sx = rect.left() + w * *sx_f;
+            painter.circle_filled(Pos2::new(sx, sy), 3.0, star_col);
+            painter.circle_stroke(Pos2::new(sx, sy), 3.0, Stroke::new(0.8_f32, Color32::from_rgb(198, 146, 44)));
+        }
+    }
+
+    // 6. Sunlit Fresh Meadow Lawn
+    let lawn_top = Rect::from_min_max(Pos2::new(rect.left(), horizon_y), Pos2::new(rect.right(), rect.bottom()));
+    painter.rect_filled(lawn_top, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, grass_top);
+    let lawn_bot = Rect::from_min_max(Pos2::new(rect.left(), horizon_y + (rect.bottom() - horizon_y) * 0.48), Pos2::new(rect.right(), rect.bottom()));
+    painter.rect_filled(lawn_bot, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, grass_bot);
+}
+
 /// Subtle pure-Rust micro-scene decors inside the Sidebar Habitat card.
 pub fn paint_habitat_decors(painter: &egui::Painter, rect: Rect, decors: &[HabitatDecor], time_secs: f64) {
     let t = time_secs as f32;
@@ -681,16 +785,17 @@ pub fn companion_sidebar_habitat(
     if !st.adopted {
         Frame::NONE
             .fill(p.card)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(14))
             .stroke(Stroke::new(1.0_f32, p.border))
-            .inner_margin(Margin::symmetric(9, 7))
+            .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                    paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
                     paint_species_creature(
                         ui.painter(),
                         rect.center(),
-                        13.5,
+                        13.0,
                         &sp,
                         0.35,
                         CompanionAction::Idle,
@@ -726,18 +831,19 @@ pub fn companion_sidebar_habitat(
 
     let card_resp = Frame::NONE
         .fill(p.card)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(14))
         .stroke(Stroke::new(1.0_f32, if evolve_flash { p.primary_bg } else { p.border }))
-        .inner_margin(Margin::symmetric(9, 7))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let (rect, pet_resp) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::click());
+                    let (rect, pet_resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+                    paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
                     paint_species_creature(
                         ui.painter(),
                         rect.center(),
-                        16.5,
+                        16.0,
                         &sp,
                         prog,
                         action,

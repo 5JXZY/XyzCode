@@ -102,11 +102,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         pane_w: f32,
         pane_h: f32,
     ) {
-        // 36px Orca Pane Tab Strip (`常驻管家主线` | `>_ 终端` | `拍板台`)
+        // 36px Airy Pane Tab Strip
         Frame::NONE
             .fill(p.tab_strip)
-            .corner_radius(CornerRadius { nw: 10, ne: if self.split_diff_open { 0 } else { 10 }, sw: 0, se: 0 })
-            .inner_margin(Margin::symmetric(10, 5))
+            .corner_radius(CornerRadius { nw: 18, ne: if self.split_diff_open { 0 } else { 18 }, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
                     ui.horizontal_centered(|ui| {
@@ -602,17 +602,17 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     ui.add_space(4.0);
                 }
 
-                // AMBER ATELIER SIGNATURE COMPOSER BOX (warm copper focus glow!)
+                // Skillry-inspired Crisp Elevated Pill Composer
                 let comp_id = ui.make_persistent_id("orca_composer_input");
                 let focused = ctx.memory(|m| m.has_focus(comp_id));
                 Frame::NONE
                     .fill(p.card)
-                    .corner_radius(CornerRadius::same(13))
+                    .corner_radius(CornerRadius::same(16))
                     .stroke(Stroke::new(
                         if focused { 1.4_f32 } else { 1.0_f32 },
-                        if focused { p.primary_bg } else { p.border_strong },
+                        if focused { p.fg } else { p.border_strong },
                     ))
-                    .inner_margin(Margin::symmetric(13, 10))
+                    .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
