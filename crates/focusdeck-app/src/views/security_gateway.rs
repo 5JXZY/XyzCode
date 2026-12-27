@@ -389,7 +389,7 @@ impl FocusDeckApp {
                         let rep = self.rules_report.clone();
                         let port_alloc = self.orch.current_worktree_port_allocation();
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("仓库原生规则引擎 & Worktree 环境 (P0-2/3)").color(p.fg).strong().size(13.6));
+                            ui.label(RichText::new("仓库原生规则引擎 (P0-2)").color(p.fg).strong().size(13.6));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "↻ 重扫").clicked() {
                                     self.rules_report = self.orch.evaluate_workspace_rules(&[]);

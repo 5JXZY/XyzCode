@@ -12,6 +12,25 @@ use focusdeck_core::git::{create_github_pr, create_named_worktree};
 use focusdeck_core::oracle::{format_eta_range, OracleRiskLevel};
 use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode, COORDINATOR_SESSION_ID};
 
+/// Unified Apple/Linear floating sheet frame with concentric 14px corners & ambient backdrop shadow.
+fn modal_sheet_frame(p: &Palette) -> Frame {
+    Frame::NONE
+        .fill(p.canvas)
+        .corner_radius(CornerRadius::same(14))
+        .shadow(egui::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: if p.is_dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 150)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 34)
+            },
+        })
+        .stroke(Stroke::new(1.0_f32, p.border_strong))
+        .inner_margin(Margin::same(16))
+}
+
 impl FocusDeckApp {
     pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -24,6 +43,7 @@ impl FocusDeckApp {
             .resizable(true)
             .default_width(540.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_sheet_frame(p))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("+ 派发后台隔离 Worker 任务").color(p.fg).strong().size(15.0));
@@ -232,6 +252,7 @@ impl FocusDeckApp {
             .resizable(false)
             .default_width(450.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_sheet_frame(p))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("+ 新建隔离 Git Worktree 分支").color(p.fg).strong().size(14.8));
@@ -309,9 +330,19 @@ impl FocusDeckApp {
             .frame(
                 Frame::NONE
                     .fill(p.card)
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(CornerRadius::same(14))
+                    .shadow(egui::Shadow {
+                        offset: [0, 14],
+                        blur: 36,
+                        spread: 0,
+                        color: if p.is_dark {
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 170)
+                        } else {
+                            Color32::from_rgba_unmultiplied(15, 23, 42, 42)
+                        },
+                    })
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
-                    .inner_margin(Margin::same(12)),
+                    .inner_margin(Margin::same(14)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -401,47 +432,67 @@ impl FocusDeckApp {
                 if !filtered.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                     triggered = Some(filtered[self.cmd_palette_idx].0);
                 }
+                let nav_moved = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp));
 
-                for (idx, (id, label, tag)) in filtered.iter().enumerate() {
-                    let is_sel = idx == self.cmd_palette_idx;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-                    if resp.hovered() {
-                        self.cmd_palette_idx = idx;
-                    }
-                    if ui.is_rect_visible(rect) {
-                        let pnt = ui.painter();
-                        if is_sel || resp.hovered() {
-                            pnt.rect_filled(rect, CornerRadius::same(7), p.card_selected);
+                egui::ScrollArea::vertical()
+                    .id_salt("xyzcode_cmd_palette_scroll")
+                    .max_height(396.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (idx, (id, label, tag)) in filtered.iter().enumerate() {
+                            let is_sel = idx == self.cmd_palette_idx;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                            if is_sel && nav_moved {
+                                resp.scroll_to_me(None);
+                            }
+                            if resp.hovered() {
+                                self.cmd_palette_idx = idx;
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if ui.is_rect_visible(rect) {
+                                let pnt = ui.painter();
+                                if is_sel || resp.hovered() {
+                                    pnt.rect_filled(rect, CornerRadius::same(7), p.card_selected);
+                                }
+                                pnt.text(
+                                    egui::pos2(rect.left() + 10.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    *label,
+                                    egui::FontId::proportional(12.4),
+                                    p.fg,
+                                );
+                                let tag_g = pnt.layout_no_wrap(
+                                    (*tag).to_string(),
+                                    egui::FontId::monospace(10.0),
+                                    if is_sel { p.fg } else { p.fg_subtle },
+                                );
+                                let cap_w = tag_g.size().x + 10.0;
+                                let cap_rect = egui::Rect::from_min_size(
+                                    egui::pos2(rect.right() - cap_w - 8.0, rect.center().y - 9.0),
+                                    Vec2::new(cap_w, 18.0),
+                                );
+                                pnt.rect_filled(cap_rect, CornerRadius::same(5), p.input_bg);
+                                pnt.rect_stroke(cap_rect, CornerRadius::same(5), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+                                pnt.galley(
+                                    egui::pos2(cap_rect.center().x - tag_g.size().x / 2.0, cap_rect.center().y - tag_g.size().y / 2.0),
+                                    tag_g,
+                                    if is_sel { p.fg } else { p.fg_subtle },
+                                );
+                            }
+                            if resp.clicked() {
+                                triggered = Some(*id);
+                            }
                         }
-                        pnt.text(
-                            egui::pos2(rect.left() + 10.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            *label,
-                            egui::FontId::proportional(12.4),
-                            p.fg,
-                        );
-                        let tag_g = pnt.layout_no_wrap(
-                            (*tag).to_string(),
-                            egui::FontId::monospace(10.0),
-                            if is_sel { p.fg } else { p.fg_subtle },
-                        );
-                        let cap_w = tag_g.size().x + 10.0;
-                        let cap_rect = egui::Rect::from_min_size(
-                            egui::pos2(rect.right() - cap_w - 8.0, rect.center().y - 9.0),
-                            Vec2::new(cap_w, 18.0),
-                        );
-                        pnt.rect_filled(cap_rect, CornerRadius::same(4), p.input_bg);
-                        pnt.rect_stroke(cap_rect, CornerRadius::same(4), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
-                        pnt.galley(
-                            egui::pos2(cap_rect.center().x - tag_g.size().x / 2.0, cap_rect.center().y - tag_g.size().y / 2.0),
-                            tag_g,
-                            if is_sel { p.fg } else { p.fg_subtle },
-                        );
-                    }
-                    if resp.clicked() {
-                        triggered = Some(*id);
-                    }
-                }
+                    });
+                ui.add_space(6.0);
+                hairline_divider(ui, p);
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("↑↓ 选择 · Enter 执行 · Esc 关闭").color(p.fg_subtle).size(10.6));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(format!("共 {} 条指令", filtered.len())).color(p.fg_subtle).size(10.6));
+                    });
+                });
 
                 if let Some(cmd) = triggered {
                     self.show_cmd_palette = false;
@@ -586,11 +637,24 @@ impl FocusDeckApp {
                 return;
             }
             egui::Window::new("零 Token 工作日报")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(580.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(modal_sheet_frame(p))
                 .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("零 Token 工作日报").color(p.fg).strong().size(15.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "×").on_hover_text("关闭 (Esc)").clicked() {
+                                self.digest_modal = None;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(8.0);
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         rich_markdown_block(ui, p, &md);
                     });
@@ -618,6 +682,7 @@ impl FocusDeckApp {
                 .resizable(true)
                 .default_width(580.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(modal_sheet_frame(p))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("一键 PR 摘要与提交 (P0-3)").color(p.fg).strong().size(15.0));
@@ -683,6 +748,7 @@ impl FocusDeckApp {
                 .resizable(true)
                 .default_width(600.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(modal_sheet_frame(p))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("纯 Rust RepoMap 代码骨架索引 (P2-8)").color(p.fg).strong().size(15.0));
@@ -733,13 +799,7 @@ impl FocusDeckApp {
                 .resizable(true)
                 .default_width(680.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .frame(
-                    Frame::NONE
-                        .fill(p.canvas)
-                        .corner_radius(CornerRadius::same(14))
-                        .stroke(Stroke::new(1.0_f32, p.border_strong))
-                        .inner_margin(Margin::same(16)),
-                )
+                .frame(modal_sheet_frame(p))
                 .show(ctx, |ui| {
                     let row_w = ui.available_width();
                     ui.horizontal(|ui| {
