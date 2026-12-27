@@ -6,7 +6,8 @@ use super::{btn_ghost, truncate_chars};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::{CompanionAction, CompanionState, EvolutionStage};
-use focusdeck_core::pet_dex::{Appendage, BodyShape, HeadFeature, PetSpecies};
+use focusdeck_core::pet_dex::{get_species_by_id, Appendage, BodyShape, HeadFeature, PetSpecies};
+use focusdeck_core::pet_retention::{HabitatDecor, PetAccessory};
 use std::f32::consts::TAU;
 
 pub fn species_colors(sp: &PetSpecies) -> (Color32, Color32) {
@@ -487,6 +488,164 @@ pub fn paint_species_creature(
     }
 }
 
+/// Draws wearable accessories (Scarf / Goggles / Headphones / LeafSprout / TinyCrown / StarCape) + Shiny sparkles.
+pub fn paint_pet_overlays(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    accessory: Option<PetAccessory>,
+    is_shiny: bool,
+    time_secs: f64,
+) {
+    let t = time_secs as f32;
+    if let Some(acc) = accessory {
+        match acc {
+            PetAccessory::Scarf => {
+                let r = Rect::from_center_size(
+                    Pos2::new(center.x, center.y + radius * 0.44),
+                    Vec2::new(radius * 1.16, radius * 0.24),
+                );
+                painter.rect_filled(r, CornerRadius::same(3), Color32::from_rgb(194, 96, 68));
+                let tail = Rect::from_min_size(
+                    Pos2::new(center.x + radius * 0.24, center.y + radius * 0.48),
+                    Vec2::new(radius * 0.22, radius * 0.36),
+                );
+                painter.rect_filled(tail, CornerRadius::same(2), Color32::from_rgb(212, 120, 86));
+            }
+            PetAccessory::Goggles => {
+                let gy = center.y - radius * 0.48;
+                let col = Color32::from_rgb(214, 174, 112);
+                painter.line_segment(
+                    [Pos2::new(center.x - radius * 0.56, gy), Pos2::new(center.x + radius * 0.56, gy)],
+                    Stroke::new(1.5_f32, col),
+                );
+                for sign in [-1.0_f32, 1.0_f32] {
+                    painter.circle_filled(Pos2::new(center.x + sign * radius * 0.26, gy), radius * 0.19, Color32::from_rgb(92, 150, 176));
+                    painter.circle_stroke(Pos2::new(center.x + sign * radius * 0.26, gy), radius * 0.19, Stroke::new(1.4_f32, col));
+                }
+            }
+            PetAccessory::Headphones => {
+                let col = Color32::from_rgb(198, 134, 88);
+                let arc: Vec<Pos2> = (0..=12)
+                    .map(|i| {
+                        let a = std::f32::consts::PI + (i as f32 / 12.0) * std::f32::consts::PI;
+                        Pos2::new(center.x + a.cos() * radius * 0.68, center.y - radius * 0.08 + a.sin() * radius * 0.68)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(arc, Stroke::new(2.0_f32, col)));
+                for sign in [-1.0_f32, 1.0_f32] {
+                    let cup = Rect::from_center_size(
+                        Pos2::new(center.x + sign * radius * 0.68, center.y - radius * 0.02),
+                        Vec2::new(radius * 0.20, radius * 0.40),
+                    );
+                    painter.rect_filled(cup, CornerRadius::same(3), col);
+                }
+            }
+            PetAccessory::LeafSprout => {
+                let top = Pos2::new(center.x, center.y - radius * 0.64);
+                let tip = Pos2::new(center.x, center.y - radius * 0.94);
+                painter.line_segment([top, tip], Stroke::new(1.6_f32, Color32::from_rgb(112, 176, 118)));
+                painter.circle_filled(Pos2::new(tip.x - radius * 0.14, tip.y - radius * 0.04), radius * 0.12, Color32::from_rgb(122, 188, 126));
+                painter.circle_filled(Pos2::new(tip.x + radius * 0.14, tip.y - radius * 0.04), radius * 0.12, Color32::from_rgb(142, 202, 138));
+            }
+            PetAccessory::TinyCrown => {
+                let y0 = center.y - radius * 0.60;
+                let pts = vec![
+                    Pos2::new(center.x - radius * 0.28, y0),
+                    Pos2::new(center.x - radius * 0.30, y0 - radius * 0.28),
+                    Pos2::new(center.x - radius * 0.10, y0 - radius * 0.12),
+                    Pos2::new(center.x, y0 - radius * 0.34),
+                    Pos2::new(center.x + radius * 0.10, y0 - radius * 0.12),
+                    Pos2::new(center.x + radius * 0.30, y0 - radius * 0.28),
+                    Pos2::new(center.x + radius * 0.28, y0),
+                ];
+                painter.add(egui::Shape::convex_polygon(pts, Color32::from_rgb(226, 184, 96), Stroke::NONE));
+            }
+            PetAccessory::StarCape => {
+                let cape = vec![
+                    Pos2::new(center.x - radius * 0.56, center.y + radius * 0.22),
+                    Pos2::new(center.x + radius * 0.56, center.y + radius * 0.22),
+                    Pos2::new(center.x + radius * 0.72, center.y + radius * 0.78),
+                    Pos2::new(center.x - radius * 0.72, center.y + radius * 0.78),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    cape,
+                    Color32::from_rgba_unmultiplied(154, 124, 194, 135),
+                    Stroke::new(1.0_f32, Color32::from_rgb(232, 206, 136)),
+                ));
+            }
+        }
+    }
+
+    if is_shiny {
+        for i in 0..3 {
+            let phase = (t * 2.2 + i as f32 * 2.1).sin();
+            if phase > -0.2 {
+                let ang = i as f32 * (TAU / 3.0) + 0.5;
+                let sx = center.x + ang.cos() * radius * 0.88;
+                let sy = center.y + ang.sin() * radius * 0.72;
+                let sz = 2.0 + phase.max(0.0) * 2.0;
+                let col = Color32::from_rgba_unmultiplied(244, 214, 134, 210);
+                painter.line_segment([Pos2::new(sx - sz, sy), Pos2::new(sx + sz, sy)], Stroke::new(1.2_f32, col));
+                painter.line_segment([Pos2::new(sx, sy - sz), Pos2::new(sx, sy + sz)], Stroke::new(1.2_f32, col));
+            }
+        }
+    }
+}
+
+/// Subtle pure-Rust micro-scene decors inside the Sidebar Habitat card.
+pub fn paint_habitat_decors(painter: &egui::Painter, rect: Rect, decors: &[HabitatDecor], time_secs: f64) {
+    let t = time_secs as f32;
+    for &d in decors {
+        match d {
+            HabitatDecor::WarmLamp => {
+                let lx = rect.right() - 16.0;
+                let ly = rect.top() + 14.0;
+                painter.circle_filled(Pos2::new(lx, ly), 12.0, Color32::from_rgba_unmultiplied(238, 192, 114, 22));
+                painter.circle_filled(Pos2::new(lx, ly), 3.0, Color32::from_rgba_unmultiplied(240, 202, 130, 150));
+            }
+            HabitatDecor::RainWindow => {
+                for i in 0..5 {
+                    let rx = rect.left() + 14.0 + i as f32 * 38.0;
+                    let ry = rect.top() + ((t * 22.0 + i as f32 * 19.0) % (rect.height() - 10.0));
+                    painter.line_segment(
+                        [Pos2::new(rx, ry), Pos2::new(rx - 2.0, ry + 5.0)],
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(134, 168, 196, 68)),
+                    );
+                }
+            }
+            HabitatDecor::StarryWindow => {
+                for i in 0..4 {
+                    let sx = rect.left() + 26.0 + i as f32 * 44.0;
+                    let sy = rect.top() + 10.0 + ((i * 7) % 16) as f32;
+                    let alpha = (90.0 + 70.0 * (t * 2.0 + i as f32).sin()) as u8;
+                    painter.circle_filled(Pos2::new(sx, sy), 1.3, Color32::from_rgba_unmultiplied(236, 212, 146, alpha));
+                }
+            }
+            HabitatDecor::PottedPlant => {
+                let px = rect.left() + 10.0;
+                let py = rect.bottom() - 8.0;
+                painter.rect_filled(Rect::from_center_size(Pos2::new(px, py), Vec2::new(8.0, 6.0)), CornerRadius::same(1), Color32::from_rgba_unmultiplied(186, 118, 86, 140));
+                painter.circle_filled(Pos2::new(px, py - 5.0), 4.0, Color32::from_rgba_unmultiplied(110, 166, 118, 145));
+            }
+            HabitatDecor::SteamingCoffee => {
+                let cx = rect.right() - 12.0;
+                let cy = rect.bottom() - 8.0;
+                painter.rect_filled(Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(7.0, 6.0)), CornerRadius::same(1), Color32::from_rgba_unmultiplied(206, 194, 180, 120));
+                let drift = (t * 2.4).sin() * 1.5;
+                painter.line_segment(
+                    [Pos2::new(cx + drift, cy - 5.0), Pos2::new(cx - drift, cy - 11.0)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(220, 212, 200, 95)),
+                );
+            }
+            HabitatDecor::MiniKeyboard => {
+                let kr = Rect::from_min_size(Pos2::new(rect.left() + 56.0, rect.bottom() - 6.0), Vec2::new(26.0, 3.5));
+                painter.rect_filled(kr, CornerRadius::same(1), Color32::from_rgba_unmultiplied(166, 158, 148, 85));
+            }
+        }
+    }
+}
+
 pub enum CompanionHabitatEvent {
     None,
     PetClicked,
@@ -494,9 +653,11 @@ pub enum CompanionHabitatEvent {
     Minimize,
     OpenAdopt,
     HatchNow,
+    OpenChest,
+    ToggleFocusTimer,
 }
 
-/// Calm, clean Sidebar Habitat Card (no pill spam, clear hatch button when ready!).
+/// Calm, clean Sidebar Habitat Card with Habitat Decors, Accessories, Multi-Worker Squad, Focus Timer & Mystery Chest!
 #[allow(clippy::too_many_arguments)]
 pub fn companion_sidebar_habitat(
     ui: &mut egui::Ui,
@@ -508,6 +669,7 @@ pub fn companion_sidebar_habitat(
     show_heart: bool,
     evolve_flash: bool,
     active_workers: usize,
+    focus_remaining_secs: Option<u64>,
 ) -> CompanionHabitatEvent {
     let mut evt = CompanionHabitatEvent::None;
     let time_secs = ui.input(|i| i.time);
@@ -554,8 +716,15 @@ pub fn companion_sidebar_habitat(
 
     let stage = st.stage();
     let prog = st.stage_progress();
+    let is_shiny = st.shiny_species.contains(&sp.id);
+    // Auto-wear Headphones while Focus Companion Timer is running!
+    let shown_acc = if focus_remaining_secs.is_some() {
+        Some(PetAccessory::Headphones)
+    } else {
+        st.equipped_accessory
+    };
 
-    Frame::NONE
+    let card_resp = Frame::NONE
         .fill(p.card)
         .corner_radius(CornerRadius::same(8))
         .stroke(Stroke::new(1.0_f32, if evolve_flash { p.primary_bg } else { p.border }))
@@ -578,6 +747,7 @@ pub fn companion_sidebar_habitat(
                         show_heart,
                         evolve_flash,
                     );
+                    paint_pet_overlays(ui.painter(), rect.center(), 16.5, shown_acc, is_shiny, time_secs);
                     if pet_resp.on_hover_text("轻点互动 (+2 XP)").clicked() {
                         evt = CompanionHabitatEvent::PetClicked;
                     }
@@ -585,25 +755,42 @@ pub fn companion_sidebar_habitat(
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.horizontal(|ui| {
-                            let name_lbl = truncate_chars(&sp.name, 7);
+                            let name_lbl = truncate_chars(&sp.name, 6);
                             if ui
-                                .add(egui::Label::new(RichText::new(name_lbl).color(p.fg).strong().size(11.6)).sense(Sense::click()))
-                                .on_hover_text("打开 240 种宠物图鉴与进化殿堂")
+                                .add(egui::Label::new(RichText::new(name_lbl).color(p.fg).strong().size(11.4)).sense(Sense::click()))
+                                .on_hover_text("打开 240 种宠物图鉴、工坊与联展")
                                 .clicked()
                             {
                                 evt = CompanionHabitatEvent::OpenHall;
                             }
-                            ui.label(RichText::new(format!("· {}", stage.label())).color(p.fg_subtle).size(10.2));
+                            if is_shiny {
+                                ui.label(RichText::new("✦").color(p.warning_fg).size(10.0));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "−").on_hover_text("收起到左下角").clicked() {
                                     evt = CompanionHabitatEvent::Minimize;
+                                }
+                                let f_lbl = if let Some(rem) = focus_remaining_secs {
+                                    format!("{:02}:{:02}", rem / 60, rem % 60)
+                                } else {
+                                    "专注".into()
+                                };
+                                if btn_ghost(ui, p, &f_lbl)
+                                    .on_hover_text(if focus_remaining_secs.is_some() {
+                                        "宠物陪读专注中（免打扰），点击取消"
+                                    } else {
+                                        "开启 25 分钟宠物陪读专注钟（完成后 2× XP + 礼盒）"
+                                    })
+                                    .clicked()
+                                {
+                                    evt = CompanionHabitatEvent::ToggleFocusTimer;
                                 }
                             });
                         });
 
                         let bar_w = ui.available_width().max(60.0);
                         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 3.5), Sense::hover());
-                        ui.painter().rect_filled(bar_rect, CornerRadius::same(2), p.input_bg);
+                        ui.painter().rect_filled(bar_rect, CornerRadius::same(2), p.border);
                         let fill_w = (bar_w * prog.clamp(0.05, 1.0)).min(bar_w);
                         ui.painter().rect_filled(Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 3.5)), CornerRadius::same(2), primary);
 
@@ -616,14 +803,21 @@ pub fn companion_sidebar_habitat(
                             } else {
                                 format!("{}/{}", st.xp, hi)
                             };
-                            ui.label(RichText::new(meta).monospace().color(p.fg_subtle).size(9.8));
+                            ui.label(RichText::new(meta).monospace().color(p.fg_subtle).size(9.6));
                             if let Some(gain) = xp_pop {
-                                ui.label(RichText::new(format!("+{}", gain)).monospace().color(p.success_fg).size(9.8));
+                                ui.label(RichText::new(format!("+{}", gain)).monospace().color(p.success_fg).size(9.6));
                             }
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if stage == EvolutionStage::Egg {
-                                    if btn_ghost(ui, p, "孵化").on_hover_text("打开孵化器或立即破壳孵化").clicked() {
+                                    if btn_ghost(ui, p, "孵化").on_hover_text("立即破壳孵化").clicked() {
                                         evt = CompanionHabitatEvent::HatchNow;
+                                    }
+                                } else if st.pending_chests > 0 {
+                                    if btn_ghost(ui, p, &format!("礼盒{}", st.pending_chests))
+                                        .on_hover_text("点击开启工坊盲盒礼盒（掉落软装/配饰/星尘）")
+                                        .clicked()
+                                    {
+                                        evt = CompanionHabitatEvent::OpenChest;
                                     }
                                 } else if btn_ghost(ui, p, "图鉴").clicked() {
                                     evt = CompanionHabitatEvent::OpenHall;
@@ -633,15 +827,59 @@ pub fn companion_sidebar_habitat(
                     });
                 });
 
-                let line = bubble.unwrap_or_else(|| action.status_text());
-                ui.add_space(4.0);
+                // Multi-Session Worker Pet Squad strip (appears calmly ONLY when background workers run!)
+                if active_workers > 0 {
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        let squad_n = active_workers.min(3);
+                        for i in 0..squad_n {
+                            let sid = st
+                                .unlocked_species
+                                .get(i % st.unlocked_species.len().max(1))
+                                .copied()
+                                .unwrap_or(sp.id);
+                            let helper = get_species_by_id(sid);
+                            let (hr, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                            paint_species_creature(
+                                ui.painter(),
+                                hr.center(),
+                                7.5,
+                                &helper,
+                                0.5,
+                                CompanionAction::Coding,
+                                time_secs + i as f64 * 0.4,
+                                0,
+                                false,
+                                false,
+                                false,
+                            );
+                        }
+                        ui.label(
+                            RichText::new(format!("{} 只小跟班协作中", active_workers))
+                                .color(p.fg_subtle)
+                                .size(9.6),
+                        );
+                    });
+                }
+
+                let line = bubble.unwrap_or_else(|| {
+                    if focus_remaining_secs.is_some() {
+                        "专注陪读中，已静音杂讯"
+                    } else {
+                        action.status_text()
+                    }
+                });
+                ui.add_space(3.0);
                 ui.label(
-                    RichText::new(truncate_chars(line, 36))
+                    RichText::new(truncate_chars(line, 34))
                         .color(if bubble.is_some() { p.fg } else { p.fg_subtle })
-                        .size(10.2),
+                        .size(10.0),
                 );
             });
         });
+
+    // Subtle micro-scene habitat decorations layered cleanly inside the habitat frame
+    paint_habitat_decors(ui.painter(), card_resp.response.rect, &st.equipped_decors, time_secs);
 
     evt
 }

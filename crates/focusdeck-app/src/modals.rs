@@ -1,6 +1,6 @@
 //! Floating Modals: Dispatch Worker, New Git Worktree, `Ctrl+P` Spotlight Command Palette & Digest.
 
-use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
+use crate::state::{CompanionHallTab, FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider, rich_markdown_block,
@@ -223,6 +223,8 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
                     ("open_pet", "打开宠物伙伴与孵化巢", "PET"),
                     ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
+                    ("open_pet_studio", "打开工坊软装、随身配饰与盲盒礼盒", "DECOR"),
+                    ("open_pet_recipes", "打开 12 条奇遇配方与离线联展分享", "JOGRESS"),
                     ("hatch_pet", "破壳孵化当前数码蛋", "HATCH"),
                 ];
 
@@ -310,7 +312,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                         "open_providers" => self.tab = MainTab::Providers,
                         "open_bank" => self.tab = MainTab::Bank,
                         "open_pet" => {
-                            self.dex_view_open = false;
+                            self.companion_hall_tab = CompanionHallTab::Partner;
                             if self.orch.companion_state().adopted {
                                 self.show_companion_hall = true;
                             } else {
@@ -318,12 +320,20 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                             }
                         }
                         "open_pet_dex" => {
-                            self.dex_view_open = true;
+                            self.companion_hall_tab = CompanionHallTab::Dex240;
+                            self.show_companion_hall = true;
+                        }
+                        "open_pet_studio" => {
+                            self.companion_hall_tab = CompanionHallTab::StudioDecor;
+                            self.show_companion_hall = true;
+                        }
+                        "open_pet_recipes" => {
+                            self.companion_hall_tab = CompanionHallTab::RecipesJogress;
                             self.show_companion_hall = true;
                         }
                         "hatch_pet" => match self.orch.hatch_companion_egg(true) {
                             Ok(sp) => {
-                                self.dex_view_open = false;
+                                self.companion_hall_tab = CompanionHallTab::Partner;
                                 self.show_companion_hall = true;
                                 self.set_toast(format!("破壳成功！诞生了 #{:03}「{}」", sp.id, sp.name));
                             }

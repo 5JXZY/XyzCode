@@ -5,7 +5,8 @@ mod orca;
 mod text;
 
 pub use companion::{
-    companion_sidebar_habitat, paint_species_creature, species_colors, CompanionHabitatEvent,
+    companion_sidebar_habitat, paint_pet_overlays, paint_species_creature, species_colors,
+    CompanionHabitatEvent,
 };
 pub use orca::{
     app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,

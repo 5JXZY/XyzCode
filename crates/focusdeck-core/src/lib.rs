@@ -10,6 +10,7 @@ pub mod notify;
 pub mod oracle;
 pub mod orchestrator;
 pub mod pet_dex;
+pub mod pet_retention;
 pub mod professions;
 pub mod store;
 pub mod tools;
@@ -1414,5 +1415,80 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         assert_eq!(branches.len(), 4);
 
         let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_pet_retention_recipes_chests_decor_focus_jogress_and_svg_card() {
+        use crate::pet_dex::PetFamily;
+        use crate::pet_retention::{
+            all_secret_recipes, check_warm_return, decode_jogress_code, HabitatDecor, PetAccessory,
+        };
+
+        assert_eq!(all_secret_recipes().len(), 12);
+
+        let state1 = std::env::temp_dir().join(format!("focusdeck-ret1-{}", Uuid::new_v4()));
+        let state2 = std::env::temp_dir().join(format!("focusdeck-ret2-{}", Uuid::new_v4()));
+        let orch1 = FocusOrchestrator::open(Some(state1.clone()), None).unwrap();
+        let orch2 = FocusOrchestrator::open(Some(state2.clone()), None).unwrap();
+
+        // 1. Adopt + Hatch -> awards stardust, chest & rolls nature
+        let _ = orch1.adopt_egg_family(PetFamily::Ember, String::new()).unwrap();
+        let _ = orch1.hatch_companion_egg(true).unwrap();
+        let st1 = orch1.companion_state();
+        assert!(st1.stardust >= 65);
+        assert!(st1.pending_chests >= 2);
+
+        // 2. Open Mystery Chest & Buy/Toggle Habitat Decor + Pet Accessory
+        let chest_msg = orch1.open_companion_chest().unwrap();
+        assert!(chest_msg.contains("礼盒"));
+        let _ = orch1.buy_or_toggle_decor(HabitatDecor::PottedPlant).unwrap();
+        assert!(orch1.companion_state().equipped_decors.contains(&HabitatDecor::PottedPlant));
+        let _ = orch1.buy_or_toggle_accessory(PetAccessory::LeafSprout).unwrap();
+        assert_eq!(orch1.companion_state().equipped_accessory, Some(PetAccessory::LeafSprout));
+
+        // 3. Complete 2x 25m Focus Companion Sessions -> finishes passive adventure (50+50=100%),
+        //    collects souvenir + postcard, and unlocks `pomodoro_zen` & `explorer_gift` secret recipes + Shiny!
+        let _ = orch1.complete_companion_focus_session(25);
+        let _ = orch1.complete_companion_focus_session(25);
+        let after_focus = orch1.companion_state();
+        assert_eq!(after_focus.focus_sessions_done, 2);
+        assert!(after_focus.adventures_completed >= 1);
+        assert!(!after_focus.souvenirs.is_empty());
+        assert!(!after_focus.postcards.is_empty());
+        assert!(after_focus.unlocked_recipes.iter().any(|r| r == "pomodoro_zen"));
+        assert!(after_focus.unlocked_recipes.iter().any(|r| r == "explorer_gift"));
+        assert!(!after_focus.shiny_species.is_empty());
+
+        // 4. Offline 16-char Jogress Code roundtrip + tamper rejection + cross-family resonance
+        let _ = orch2.adopt_egg_family(PetFamily::Tide, String::new()).unwrap();
+        let _ = orch2.hatch_companion_egg(true).unwrap();
+        let friend_code = orch2.companion_jogress_code();
+        assert!(friend_code.starts_with("FD-"));
+        assert_eq!(friend_code.len(), 17);
+        let parsed = decode_jogress_code(&friend_code).unwrap();
+        assert_eq!(parsed.family, PetFamily::Tide);
+        assert!(decode_jogress_code("FD-FFFF-FFFF-FFFF").is_err(), "Tampered checksum must fail");
+
+        let jog_msg = orch1.apply_companion_jogress_code(&friend_code).unwrap();
+        assert!(jog_msg.contains("潮汐"));
+        assert!(orch1.companion_state().unlocked_recipes.iter().any(|r| r == "jogress_bond"));
+
+        // 5. Non-punitive 48h warm return (never dies, grants reunion chest!)
+        let mut stale = orch1.companion_state();
+        stale.updated_at = (chrono::Utc::now() - chrono::Duration::hours(72)).to_rfc3339();
+        let reunion = check_warm_return(&mut stale).unwrap();
+        assert!(reunion.contains("好久不见"));
+        assert_eq!(stale.warm_reunions, 1);
+
+        // 6. Export Pure-Rust SVG Profile Card & Markdown badge
+        let svg_path = orch1.export_companion_card_svg(None).unwrap();
+        let svg_text = fs::read_to_string(&svg_path).unwrap();
+        assert!(svg_text.contains("<svg"));
+        assert!(svg_text.contains(&orch1.companion_jogress_code()));
+        let md = orch1.companion_profile_markdown();
+        assert!(md.contains("FocusDeck 宠物档案"));
+
+        let _ = fs::remove_dir_all(&state1);
+        let _ = fs::remove_dir_all(&state2);
     }
 }

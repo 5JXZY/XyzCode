@@ -1,11 +1,12 @@
 //! Digital Egg Adoption Incubator (10 Starter Families) + Evolution Hall & Complete 240-Species Illustrated Dex.
 
-use crate::state::FocusDeckApp;
+use crate::state::{CompanionHallTab, FocusDeckApp};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_species_creature,
-    species_colors, studio_text_input, studio_toggle_row, truncate_chars,
+    btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
+    paint_species_creature, species_colors, studio_text_input, studio_toggle_row, truncate_chars,
 };
+use focusdeck_core::pet_retention::PetAccessory;
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::{CompanionAction, EvolutionStage};
 use focusdeck_core::pet_dex::{
@@ -134,7 +135,7 @@ impl FocusDeckApp {
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
-        let (live_action, live_bubble, show_heart, evolve_flash) = self
+        let (live_action, live_bubble, show_heart, evolve_flash, focus_rem) = self
             .orch
             .companion_rt
             .lock()
@@ -145,32 +146,48 @@ impl FocusDeckApp {
                     rt.current_bubble().map(String::from),
                     rt.heart_pop_until.map(|t| now < t).unwrap_or(false),
                     rt.evolve_flash_until.map(|t| now < t).unwrap_or(false),
+                    rt.focus_remaining_secs(),
                 )
             })
-            .unwrap_or((CompanionAction::Idle, None, false, false));
+            .unwrap_or((CompanionAction::Idle, None, false, false, None));
 
         let mut open = self.show_companion_hall;
-        egui::Window::new(format!("数码宠物与 240 图鉴 ({}/{})", st.unlocked_species.len(), TOTAL_SPECIES_COUNT))
+        egui::Window::new(format!(
+            "数码宠物 · 图鉴 {}/{} · 星尘 {}",
+            st.unlocked_species.len(),
+            TOTAL_SPECIES_COUNT,
+            st.stardust
+        ))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(720.0)
-            .default_height(580.0)
+            .default_width(740.0)
+            .default_height(590.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                // Clean 2-tab switch: Current Partner vs Full 240-Species Illustrated Dex
+                // Clean 4-tab bar: Partner | 240 Dex | Studio & Chests | Recipes & Jogress
                 ui.horizontal(|ui| {
-                    if (if !self.dex_view_open { btn_primary(ui, p, "当前伙伴与孵化") } else { btn_ghost(ui, p, "当前伙伴与孵化") }).clicked() {
-                        self.dex_view_open = false;
-                    }
-                    if (if self.dex_view_open {
-                        btn_primary(ui, p, &format!("全 240 种宠物图鉴 ({}/{})", st.unlocked_species.len(), TOTAL_SPECIES_COUNT))
-                    } else {
-                        btn_ghost(ui, p, &format!("全 240 种宠物图鉴 ({}/{})", st.unlocked_species.len(), TOTAL_SPECIES_COUNT))
-                    })
-                    .clicked()
-                    {
-                        self.dex_view_open = true;
+                    let tabs = [
+                        (CompanionHallTab::Partner, "伙伴与孵化".to_string()),
+                        (CompanionHallTab::Dex240, format!("240 图鉴 ({})", st.unlocked_species.len())),
+                        (
+                            CompanionHallTab::StudioDecor,
+                            if st.pending_chests > 0 {
+                                format!("工坊与礼盒 ({})", st.pending_chests)
+                            } else {
+                                "工坊与软装".into()
+                            },
+                        ),
+                        (
+                            CompanionHallTab::RecipesJogress,
+                            format!("奇遇与联展 ({}/12)", st.unlocked_recipes.len()),
+                        ),
+                    ];
+                    for (t_id, t_lbl) in tabs {
+                        let active = self.companion_hall_tab == t_id;
+                        if (if active { btn_primary(ui, p, &t_lbl) } else { btn_ghost(ui, p, &t_lbl) }).clicked() {
+                            self.companion_hall_tab = t_id;
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_ghost(ui, p, "更换数码蛋").clicked() {
@@ -183,7 +200,16 @@ impl FocusDeckApp {
                 hairline_divider(ui, p);
                 ui.add_space(10.0);
 
-                if self.dex_view_open {
+                if self.companion_hall_tab == CompanionHallTab::StudioDecor {
+                    self.render_companion_studio_tab(ui, p, &st);
+                    return;
+                }
+                if self.companion_hall_tab == CompanionHallTab::RecipesJogress {
+                    self.render_companion_recipes_jogress_tab(ui, ctx, p, &st);
+                    return;
+                }
+
+                if self.companion_hall_tab == CompanionHallTab::Dex240 {
                     // ========================================================
                     // FULL 240-SPECIES ILLUSTRATED PET ENCYCLOPEDIA (图鉴)
                     // ========================================================
@@ -363,7 +389,7 @@ impl FocusDeckApp {
                                     {
                                         match self.orch.adopt_egg_family(sel_sp.family, sel_sp.family.egg_title().into()) {
                                             Ok(next_st) => {
-                                                self.dex_view_open = false;
+                                                self.companion_hall_tab = CompanionHallTab::Partner;
                                                 self.set_toast(format!("已切换至「{}」({}系)，已收录图鉴全部保留", next_st.display_name(), sel_sp.family.label()));
                                             }
                                             Err(e) => self.set_toast(format!("切换失败: {}", e)),
@@ -399,6 +425,19 @@ impl FocusDeckApp {
                                 show_heart,
                                 evolve_flash,
                             );
+                            let shown_acc = if focus_rem.is_some() {
+                                Some(PetAccessory::Headphones)
+                            } else {
+                                st.equipped_accessory
+                            };
+                            paint_pet_overlays(
+                                ui.painter(),
+                                rect.center(),
+                                38.0,
+                                shown_acc,
+                                st.shiny_species.contains(&sp.id),
+                                time_secs,
+                            );
                             if resp.on_hover_text("轻点互动 (+2 XP)").clicked() {
                                 let msg = self.orch.pet_companion();
                                 self.set_toast(msg);
@@ -408,28 +447,33 @@ impl FocusDeckApp {
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("#{:03} {}", sp.id, sp.name)).color(p.fg).strong().size(17.0));
-                            ui.label(RichText::new(format!("· {} · {}", stage.label(), sp.title)).color(p.fg_muted).size(12.0));
+                            let shiny_mark = if st.shiny_species.contains(&sp.id) { " ✦" } else { "" };
+                            ui.label(RichText::new(format!("#{:03} {}{}", sp.id, sp.name, shiny_mark)).color(p.fg).strong().size(17.0));
+                            ui.label(
+                                RichText::new(format!("· {} · {} · {}", stage.label(), st.nature.label(), sp.title))
+                                    .color(p.fg_muted)
+                                    .size(11.8),
+                            );
                         });
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
-                                "第 {} 代 · {} XP · 拍板 {} · 挡险 {} · 软压 {}",
-                                st.generation, st.xp, st.tasks_accepted, st.guardrails_blocked, st.compactions_done
+                                "第 {} 代 · {} XP · 星尘 {} · 探险 {}% · 专注 {} 轮 · 奇遇 {}/12",
+                                st.generation, st.xp, st.stardust, st.adventure_progress, st.focus_sessions_done, st.unlocked_recipes.len()
                             ))
                             .color(p.fg_subtle)
-                            .size(11.2),
+                            .size(11.0),
                         );
                         ui.add_space(6.0);
                         if let Some(b) = live_bubble {
-                            ui.label(RichText::new(format!("「{}」", b)).color(p.fg).size(11.8));
-                            ui.add_space(6.0);
+                            ui.label(RichText::new(format!("「{}」", b)).color(p.fg).size(11.6));
+                            ui.add_space(5.0);
                         }
                         ui.horizontal_wrapped(|ui| {
                             if stage == EvolutionStage::Egg {
                                 if btn_primary(ui, p, "破壳孵化为宠物").clicked() {
                                     match self.orch.hatch_companion_egg(true) {
-                                        Ok(hatched_sp) => self.set_toast(format!("破壳成功！诞生了 #{}「{}」", hatched_sp.id, hatched_sp.name)),
+                                        Ok(hatched_sp) => self.set_toast(format!("破壳成功！诞生了 #{:03}「{}」", hatched_sp.id, hatched_sp.name)),
                                         Err(e) => self.set_toast(e),
                                     }
                                 }
@@ -437,14 +481,31 @@ impl FocusDeckApp {
                                 let msg = self.orch.pet_companion();
                                 self.set_toast(msg);
                             }
-                            if btn_secondary(ui, p, "动作：敲代码").clicked() {
+                            let focus_lbl = if let Some(rem) = focus_rem {
+                                format!("专注中 {:02}:{:02}", rem / 60, rem % 60)
+                            } else {
+                                "开启 25m 陪读钟".into()
+                            };
+                            if btn_secondary(ui, p, &focus_lbl).clicked() {
+                                if focus_rem.is_some() {
+                                    self.orch.cancel_companion_focus_timer();
+                                    self.set_toast("已取消专注陪读钟");
+                                } else {
+                                    self.orch.start_companion_focus_timer(25);
+                                    self.set_toast("宠物已戴上耳机，开始 25 分钟免打扰陪读");
+                                }
+                            }
+                            if st.pending_chests > 0 && btn_secondary(ui, p, &format!("开礼盒 ({})", st.pending_chests)).clicked() {
+                                match self.orch.open_companion_chest() {
+                                    Ok(msg) => self.set_toast(msg),
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                            if btn_ghost(ui, p, "敲代码").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Coding, 5);
                             }
-                            if btn_secondary(ui, p, "动作：举盾").clicked() {
+                            if btn_ghost(ui, p, "举盾").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Guarding, 5);
-                            }
-                            if btn_secondary(ui, p, "动作：庆祝").clicked() {
-                                self.orch.set_companion_live_action(CompanionAction::Celebrating, 5);
                             }
                         });
                     });

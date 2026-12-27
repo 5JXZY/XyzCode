@@ -6,6 +6,9 @@
 //! - Bunny L0/L1/L2 Attention-Aware Gentle Nudges (never interrupts deep typing flow!)
 
 use crate::pet_dex::{get_species_by_id, resolve_species, PetFamily, PetSpecies};
+use crate::pet_retention::{
+    advance_adventure, evaluate_secret_recipes, HabitatDecor, PetAccessory, PetNature,
+};
 use chrono::{Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -263,6 +266,42 @@ pub struct CompanionState {
     pub generation: u32,
     pub hall_of_fame: Vec<String>,
     pub diary: Vec<String>,
+    #[serde(default)]
+    pub nature: PetNature,
+    #[serde(default)]
+    pub stardust: u32,
+    #[serde(default)]
+    pub pending_chests: u32,
+    #[serde(default)]
+    pub unlocked_decors: Vec<HabitatDecor>,
+    #[serde(default)]
+    pub equipped_decors: Vec<HabitatDecor>,
+    #[serde(default)]
+    pub unlocked_accessories: Vec<PetAccessory>,
+    #[serde(default)]
+    pub equipped_accessory: Option<PetAccessory>,
+    #[serde(default)]
+    pub shiny_species: Vec<u16>,
+    #[serde(default)]
+    pub unlocked_recipes: Vec<String>,
+    #[serde(default)]
+    pub adventure_progress: u8,
+    #[serde(default)]
+    pub adventures_completed: u32,
+    #[serde(default)]
+    pub souvenirs: Vec<String>,
+    #[serde(default)]
+    pub postcards: Vec<String>,
+    #[serde(default)]
+    pub focus_sessions_done: u32,
+    #[serde(default)]
+    pub jogress_count: u32,
+    #[serde(default)]
+    pub bank_uses_count: u32,
+    #[serde(default)]
+    pub oracle_combos_count: u32,
+    #[serde(default)]
+    pub warm_reunions: u32,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -299,6 +338,24 @@ impl Default for CompanionState {
             generation: 1,
             hall_of_fame: vec![],
             diary: vec!["一枚温热的数码蛋静静等待破壳孵化。".into()],
+            nature: PetNature::Craftsman,
+            stardust: 40,
+            pending_chests: 1,
+            unlocked_decors: vec![HabitatDecor::WarmLamp],
+            equipped_decors: vec![HabitatDecor::WarmLamp],
+            unlocked_accessories: vec![],
+            equipped_accessory: None,
+            shiny_species: vec![],
+            unlocked_recipes: vec![],
+            adventure_progress: 0,
+            adventures_completed: 0,
+            souvenirs: vec![],
+            postcards: vec![],
+            focus_sessions_done: 0,
+            jogress_count: 0,
+            bank_uses_count: 0,
+            oracle_combos_count: 0,
+            warm_reunions: 0,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -347,16 +404,20 @@ impl CompanionState {
             self.xp = 100;
         }
         self.hatched = true;
+        self.nature = PetNature::roll_for_hatch(self.family, Local::now().hour());
         let sp = resolve_species(self.family, EvolutionStage::Hatchling, &self.genes);
         self.species_id = sp.id;
         self.unlock_species(sp.id);
+        self.stardust = self.stardust.saturating_add(25);
+        self.pending_chests = self.pending_chests.saturating_add(1);
         if self.nickname.ends_with('蛋') || self.nickname.trim().is_empty() {
             self.nickname = sp.name.clone();
         }
         self.push_diary(format!(
-            "破壳孵化成功！诞生了 #{}「{}」({} · {})",
-            sp.id, sp.name, sp.title, self.stage().label()
+            "破壳孵化成功！诞生了 #{:03}「{}」({} · {} · {})",
+            sp.id, sp.name, sp.title, self.stage().label(), self.nature.label()
         ));
+        let _ = evaluate_secret_recipes(self, Local::now().hour());
         self.updated_at = Utc::now().to_rfc3339();
         Ok(sp)
     }
@@ -398,6 +459,17 @@ impl CompanionState {
         self.xp = self.xp.saturating_add(delta_xp);
         self.interactions += 1;
         self.genes.add(gene, delta_xp.max(1));
+        // Passive Stardust + Code-World Adventure progression (zero-interruption retention loop)
+        let dust_gain = ((delta_xp / 4).max(1)).min(20) as u32;
+        self.stardust = self.stardust.saturating_add(dust_gain);
+        let adv_step = match action {
+            CompanionAction::Celebrating => 25,
+            CompanionAction::Coding | CompanionAction::RunningShell => 12,
+            CompanionAction::Guarding | CompanionAction::Compacting => 15,
+            CompanionAction::Exploring => 18,
+            _ => 4,
+        };
+        let _ = advance_adventure(self, adv_step);
         match action {
             CompanionAction::Celebrating => self.tasks_accepted += 1,
             CompanionAction::Guarding => self.guardrails_blocked += 1,
@@ -413,14 +485,18 @@ impl CompanionState {
             if next_stage >= EvolutionStage::Hatchling {
                 self.hatched = true;
             }
+            if just_hatched {
+                self.nature = PetNature::roll_for_hatch(self.family, Local::now().hour());
+            }
             let sp = resolve_species(self.family, next_stage, &self.genes);
             self.species_id = sp.id;
             self.unlock_species(sp.id);
+            self.pending_chests = self.pending_chests.saturating_add(1);
             if just_hatched && (self.nickname.ends_with('蛋') || self.nickname.trim().is_empty()) {
                 self.nickname = sp.name.clone();
             }
             let msg = if just_hatched {
-                format!("破壳诞生！#{:03}「{}」({} · {})", sp.id, sp.name, next_stage.label(), sp.title)
+                format!("破壳诞生！#{:03}「{}」({} · {})", sp.id, sp.name, next_stage.label(), self.nature.label())
             } else {
                 format!(
                     "{} 进化为 #{:03}「{}」({} · {})",
@@ -432,8 +508,11 @@ impl CompanionState {
                 )
             };
             self.push_diary(msg.clone());
+            let _ = evaluate_secret_recipes(self, Local::now().hour());
             return (true, msg);
         }
+
+        let _ = evaluate_secret_recipes(self, Local::now().hour());
 
         if let Some(d) = detail {
             if matches!(action, CompanionAction::Guarding | CompanionAction::Celebrating) {
@@ -554,6 +633,9 @@ pub struct CompanionRuntime {
     pub evolve_flash_until: Option<Instant>,
     pub session_started: Instant,
     pub last_nudge_at: Instant,
+    /// Zero-token Focus Companion Pomodoro timer (auto-equips headphones & silences L1 nudges while active)
+    pub focus_timer_end: Option<Instant>,
+    pub focus_timer_mins: u32,
 }
 
 impl Default for CompanionRuntime {
@@ -569,11 +651,22 @@ impl Default for CompanionRuntime {
             evolve_flash_until: None,
             session_started: now,
             last_nudge_at: now,
+            focus_timer_end: None,
+            focus_timer_mins: 25,
         }
     }
 }
 
 impl CompanionRuntime {
+    pub fn focus_remaining_secs(&self) -> Option<u64> {
+        let end = self.focus_timer_end?;
+        let now = Instant::now();
+        if now >= end {
+            Some(0)
+        } else {
+            Some(end.duration_since(now).as_secs())
+        }
+    }
     pub fn trigger_action(
         &mut self,
         action: CompanionAction,
@@ -624,7 +717,7 @@ impl CompanionRuntime {
         unread_l2_count: usize,
         waterline_ratio: f64,
     ) -> Option<String> {
-        if state.muted || !state.adopted || is_busy {
+        if state.muted || !state.adopted || is_busy || self.focus_timer_end.is_some() {
             return None;
         }
         let now = Instant::now();

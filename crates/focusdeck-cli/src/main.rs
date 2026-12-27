@@ -357,6 +357,39 @@ async fn main() -> Result<()> {
                         println!("[{}] {} ...", fam.label(), names.join("  "));
                     }
                 }
+                "chest" => match orch.open_companion_chest() {
+                    Ok(msg) => println!("{}", msg),
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        std::process::exit(1);
+                    }
+                },
+                "code" => {
+                    println!("离线联展共鸣码: {}", orch.companion_jogress_code());
+                }
+                "jogress" => {
+                    let Some(code) = args.get(2) else {
+                        eprintln!("用法: focusdeck pet jogress <FD-XXXX-XXXX-XXXX>");
+                        std::process::exit(1);
+                    };
+                    match orch.apply_companion_jogress_code(code) {
+                        Ok(msg) => println!("{}", msg),
+                        Err(e) => {
+                            eprintln!("联展失败: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "card" => match orch.export_companion_card_svg(args.get(2).map(std::path::Path::new)) {
+                    Ok(path) => {
+                        println!("已导出宠物档案卡 (SVG): {}", path.display());
+                        println!("\n{}", orch.companion_profile_markdown());
+                    }
+                    Err(e) => {
+                        eprintln!("导出失败: {}", e);
+                        std::process::exit(1);
+                    }
+                },
                 _ => {
                     let st = orch.companion_state();
                     let stage = st.stage();
@@ -364,11 +397,12 @@ async fn main() -> Result<()> {
                     let (lo, hi) = stage.threshold_range();
                     println!("=== FocusDeck 宠物伴侣 ===");
                     println!(
-                        "物种: #{:03} {} ({} · {} · 第{}代) | 阶段: {} ({}/{} XP) | 图鉴: {}/240",
+                        "物种: #{:03} {} ({} · {} · {} · 第{}代) | 阶段: {} ({}/{} XP) | 图鉴: {}/240",
                         sp.id,
                         sp.name,
                         st.family.label(),
                         if st.hatched { "已孵化" } else { "蛋壳孵化中" },
+                        st.nature.label(),
                         st.generation,
                         stage.label(),
                         st.xp,
@@ -376,14 +410,15 @@ async fn main() -> Result<()> {
                         st.unlocked_species.len()
                     );
                     println!(
-                        "培养倾向: 编码 {} | 守卫 {} | 统御 {} | 探索 {} -> {}",
-                        st.genes.coding,
-                        st.genes.guard,
-                        st.genes.command,
-                        st.genes.explore,
-                        st.genes.dominant_branch()
+                        "工坊星尘: {} | 待开礼盒: {} | 奇遇: {}/12 | 探险: {}% ({}次) | 专注钟: {}轮",
+                        st.stardust,
+                        st.pending_chests,
+                        st.unlocked_recipes.len(),
+                        st.adventure_progress,
+                        st.adventures_completed,
+                        st.focus_sessions_done
                     );
-                    println!("称号: {}", sp.title);
+                    println!("联展码: {}", orch.companion_jogress_code());
                     if let Some(last) = st.diary.first() {
                         println!("最近记录: {}", last);
                     }

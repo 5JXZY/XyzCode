@@ -45,6 +45,14 @@ pub(crate) enum LeftPaneMode {
     Terminal,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompanionHallTab {
+    Partner,
+    Dex240,
+    StudioDecor,
+    RecipesJogress,
+}
+
 pub(crate) struct FocusDeckApp {
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) orch: Arc<FocusOrchestrator>,
@@ -131,12 +139,13 @@ pub(crate) struct FocusDeckApp {
     pub(crate) show_companion_hall: bool,
     pub(crate) adopt_egg_family: PetFamily,
     pub(crate) adopt_egg_nickname: String,
-    pub(crate) dex_view_open: bool,
+    pub(crate) companion_hall_tab: CompanionHallTab,
     pub(crate) dex_search: String,
     pub(crate) dex_filter_stage: Option<EvolutionStage>,
     pub(crate) dex_filter_family: Option<PetFamily>,
     pub(crate) dex_selected_species: Option<u16>,
     pub(crate) ascend_next_family: PetFamily,
+    pub(crate) jogress_code_input: String,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -227,9 +236,20 @@ impl FocusDeckApp {
         let snap_adopt = std::env::var("FOCUSDECK_SNAPSHOT_ADOPT").ok().as_deref() == Some("1");
         let snap_hall = std::env::var("FOCUSDECK_SNAPSHOT_HALL").ok().as_deref() == Some("1");
         let snap_dex = std::env::var("FOCUSDECK_SNAPSHOT_DEX").ok().as_deref() == Some("1");
+        let snap_studio = std::env::var("FOCUSDECK_SNAPSHOT_STUDIO").ok().as_deref() == Some("1");
+        let snap_recipes = std::env::var("FOCUSDECK_SNAPSHOT_RECIPES").ok().as_deref() == Some("1");
         let show_companion_adopt = snap_adopt
             || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
-        let show_companion_hall = snap_hall || snap_dex;
+        let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes;
+        let companion_hall_tab = if snap_dex {
+            CompanionHallTab::Dex240
+        } else if snap_studio {
+            CompanionHallTab::StudioDecor
+        } else if snap_recipes {
+            CompanionHallTab::RecipesJogress
+        } else {
+            CompanionHallTab::Partner
+        };
         let left_pane_mode = if std::env::var("FOCUSDECK_SNAPSHOT_TERM").ok().as_deref() == Some("1") {
             LeftPaneMode::Terminal
         } else {
@@ -308,12 +328,13 @@ impl FocusDeckApp {
             show_companion_hall,
             adopt_egg_family: comp_st.family,
             adopt_egg_nickname: comp_st.nickname,
-            dex_view_open: snap_dex,
+            companion_hall_tab,
             dex_search: String::new(),
             dex_filter_stage: None,
             dex_filter_family: None,
             dex_selected_species: Some(comp_st.species_id.max(1)),
             ascend_next_family: PetFamily::Frost,
+            jogress_code_input: String::new(),
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

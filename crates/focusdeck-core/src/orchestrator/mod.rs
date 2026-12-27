@@ -21,6 +21,11 @@ use crate::oracle::{
     OracleCalibration, SpeculativeMove, TaskPrediction,
 };
 use crate::pet_dex::{resolve_species, PetFamily, PetSpecies};
+use crate::pet_retention::{
+    advance_adventure, apply_jogress_code, check_warm_return, encode_jogress_code,
+    evaluate_secret_recipes, export_profile_svg, open_mystery_chest, render_profile_markdown,
+    HabitatDecor, PetAccessory,
+};
 use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
@@ -29,7 +34,7 @@ use crate::types::{
     ProviderConfig, ProviderKind, ReasoningEffort, COORDINATOR_SESSION_ID,
 };
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -108,7 +113,7 @@ impl FocusOrchestrator {
         }
 
         let drivers = discover_cli_drivers();
-        Ok(Arc::new(Self {
+        let orch = Arc::new(Self {
             state_dir: dir,
             store,
             coordinator_busy: AtomicBool::new(false),
@@ -118,7 +123,16 @@ impl FocusOrchestrator {
             terminal_history: Mutex::new(Vec::new()),
             cli_drivers: Mutex::new(drivers),
             companion_rt: Mutex::new(CompanionRuntime::default()),
-        }))
+        });
+        // Non-punitive 48h warm return greeting + reunion chest (Finch principle: never dies!)
+        let mut comp_st = orch.companion_state();
+        if let Some(reunion_line) = check_warm_return(&mut comp_st) {
+            let _ = orch.save_companion_state(&comp_st);
+            if let Ok(mut rt) = orch.companion_rt.lock() {
+                rt.trigger_action(CompanionAction::Celebrating, Some(reunion_line), 0, false, 12);
+            }
+        }
+        Ok(orch)
     }
 
     // ========================================================================
@@ -300,6 +314,154 @@ impl FocusOrchestrator {
         Ok(st)
     }
 
+    // ---- High-Retention Pet Systems: Chests, Decor, Accessories, Focus Timer, Jogress, Card ----
+
+    pub fn open_companion_chest(&self) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = open_mystery_chest(&mut st)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, false, 8);
+        }
+        Ok(msg)
+    }
+
+    pub fn buy_or_toggle_decor(&self, decor: HabitatDecor) -> Result<String, String> {
+        let mut st = self.companion_state();
+        if st.unlocked_decors.contains(&decor) {
+            if let Some(pos) = st.equipped_decors.iter().position(|d| *d == decor) {
+                st.equipped_decors.remove(pos);
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已收起窝棚软装「{}」", decor.label()));
+            } else {
+                st.equipped_decors.push(decor);
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已摆上窝棚软装「{}」", decor.label()));
+            }
+        }
+        let cost = decor.cost();
+        if st.stardust < cost {
+            return Err(format!("星尘不足：解锁「{}」需要 {} 星尘（当前 {}）", decor.label(), cost, st.stardust));
+        }
+        st.stardust -= cost;
+        st.unlocked_decors.push(decor);
+        st.equipped_decors.push(decor);
+        st.push_diary(format!("用 {} 星尘解锁并摆上了「{}」", cost, decor.label()));
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(format!("已解锁并摆上「{}」(-{} 星尘)", decor.label(), cost))
+    }
+
+    pub fn buy_or_toggle_accessory(&self, acc: PetAccessory) -> Result<String, String> {
+        let mut st = self.companion_state();
+        if st.unlocked_accessories.contains(&acc) {
+            if st.equipped_accessory == Some(acc) {
+                st.equipped_accessory = None;
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已取下配饰「{}」", acc.label()));
+            } else {
+                st.equipped_accessory = Some(acc);
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已为伙伴戴上「{}」", acc.label()));
+            }
+        }
+        let cost = acc.cost();
+        if st.stardust < cost {
+            return Err(format!("星尘不足：解锁「{}」需要 {} 星尘（当前 {}）", acc.label(), cost, st.stardust));
+        }
+        st.stardust -= cost;
+        st.unlocked_accessories.push(acc);
+        st.equipped_accessory = Some(acc);
+        st.push_diary(format!("用 {} 星尘解锁并戴上了「{}」", cost, acc.label()));
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(format!("已解锁并戴上「{}」(-{} 星尘)", acc.label(), cost))
+    }
+
+    pub fn start_companion_focus_timer(&self, minutes: u32) {
+        let mins = minutes.clamp(1, 90);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.focus_timer_mins = mins;
+            rt.focus_timer_end = Some(std::time::Instant::now() + std::time::Duration::from_secs(mins as u64 * 60));
+            rt.trigger_action(
+                CompanionAction::Thinking,
+                Some(format!("戴上耳机陪你专注 {} 分钟，期间静默免打扰", mins)),
+                0,
+                false,
+                6,
+            );
+        }
+    }
+
+    pub fn cancel_companion_focus_timer(&self) {
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.focus_timer_end = None;
+        }
+    }
+
+    /// Checks whether an active Focus Timer just hit 0; if so, awards rewards automatically.
+    pub fn poll_companion_focus_timer(&self) -> Option<String> {
+        let done_mins = {
+            let mut rt = self.companion_rt.lock().ok()?;
+            if rt.focus_remaining_secs() == Some(0) {
+                rt.focus_timer_end = None;
+                Some(rt.focus_timer_mins)
+            } else {
+                None
+            }
+        };
+        done_mins.map(|m| self.complete_companion_focus_session(m))
+    }
+
+    pub fn complete_companion_focus_session(&self, minutes: u32) -> String {
+        let mut st = self.companion_state();
+        st.focus_sessions_done = st.focus_sessions_done.saturating_add(1);
+        let xp_bonus = (minutes as u64).max(10) * 2;
+        st.stardust = st.stardust.saturating_add(30);
+        st.pending_chests = st.pending_chests.saturating_add(1);
+        let _ = advance_adventure(&mut st, 50);
+        let (evolved, _) = st.award_merit(
+            CompanionAction::Celebrating,
+            xp_bonus,
+            GeneAxis::Guard,
+            Some(&format!("完成 {} 分钟宠物陪读专注钟", minutes)),
+        );
+        let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+        let _ = self.save_companion_state(&st);
+        let msg = format!(
+            "{} 分钟专注陪读完成！获 +{} XP、+30 星尘与 1 个工坊礼盒，起身喝口水歇 2 分钟吧",
+            minutes, xp_bonus
+        );
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.focus_timer_end = None;
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), xp_bonus, evolved, 10);
+        }
+        msg
+    }
+
+    pub fn companion_jogress_code(&self) -> String {
+        encode_jogress_code(&self.companion_state())
+    }
+
+    pub fn apply_companion_jogress_code(&self, code: &str) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = apply_jogress_code(&mut st, code)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, true, 10);
+        }
+        Ok(msg)
+    }
+
+    pub fn companion_profile_markdown(&self) -> String {
+        render_profile_markdown(&self.companion_state())
+    }
+
+    pub fn export_companion_card_svg(&self, custom_path: Option<&Path>) -> Result<PathBuf, String> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("focusdeck-pet-card.svg"));
+        export_profile_svg(&self.companion_state(), &path)
+    }
+
     // ========================================================================
     // Context Bank: Cross-Session Reusable Assets, L0 Distiller & Habit Engine
     // ========================================================================
@@ -397,6 +559,12 @@ impl FocusOrchestrator {
 
     pub fn withdraw_bank_entry(&self, id: &str) -> Option<BankEntry> {
         let entry = self.store.bump_bank_use(id)?;
+        let mut st = self.companion_state();
+        if st.adopted {
+            st.bank_uses_count = st.bank_uses_count.saturating_add(1);
+            let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+            let _ = self.save_companion_state(&st);
+        }
         self.record_companion_merit(CompanionAction::Exploring, 3, GeneAxis::Explore, None);
         Some(entry)
     }
@@ -627,6 +795,12 @@ impl FocusOrchestrator {
                     m.updated_at = Utc::now().to_rfc3339();
                     let cloned = m.clone();
                     let _ = self.store.save_speculative_move(&cloned);
+                    let mut st = self.companion_state();
+                    if st.adopted {
+                        st.oracle_combos_count = st.oracle_combos_count.saturating_add(1);
+                        let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+                        let _ = self.save_companion_state(&st);
+                    }
                     self.record_companion_merit(
                         CompanionAction::Celebrating,
                         15,

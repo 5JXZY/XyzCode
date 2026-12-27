@@ -516,10 +516,13 @@ impl FocusDeckApp {
                             }
                         });
 
-                    // Bottom: Digital Egg Companion Habitat + Orca Used/ROI + F4 FS-Direct Status Strip
+                    // Bottom: Digital Egg Companion Habitat + Focus Timer Polling + Orca Used/ROI
+                    if let Some(done_msg) = self.orch.poll_companion_focus_timer() {
+                        self.set_toast(done_msg);
+                    }
                     let tel = self.orch.get_decoupled_telemetry();
                     let wl = self.orch.context_waterline();
-                    let (comp_act, comp_bubble, comp_xp_pop, comp_heart, comp_flash) = self
+                    let (comp_act, comp_bubble, comp_xp_pop, comp_heart, comp_flash, focus_rem) = self
                         .orch
                         .companion_rt
                         .lock()
@@ -537,9 +540,10 @@ impl FocusDeckApp {
                                 rt.last_xp_pop.and_then(|(g, t)| if now < t { Some(g) } else { None }),
                                 rt.heart_pop_until.map(|t| now < t).unwrap_or(false),
                                 rt.evolve_flash_until.map(|t| now < t).unwrap_or(false),
+                                rt.focus_remaining_secs(),
                             )
                         })
-                        .unwrap_or((CompanionAction::Idle, None, None, false, false));
+                        .unwrap_or((CompanionAction::Idle, None, None, false, false, None));
 
                     ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
                         ui.horizontal(|ui| {
@@ -570,6 +574,7 @@ impl FocusDeckApp {
                                 comp_heart,
                                 comp_flash,
                                 active_workers,
+                                focus_rem,
                             ) {
                                 CompanionHabitatEvent::None => {}
                                 CompanionHabitatEvent::PetClicked => {
@@ -594,6 +599,21 @@ impl FocusDeckApp {
                                             self.set_toast(format!("破壳孵化成功！诞生了 #{}「{}」", sp.id, sp.name));
                                         }
                                         Err(e) => self.set_toast(e),
+                                    }
+                                }
+                                CompanionHabitatEvent::OpenChest => {
+                                    match self.orch.open_companion_chest() {
+                                        Ok(msg) => self.set_toast(msg),
+                                        Err(e) => self.set_toast(e),
+                                    }
+                                }
+                                CompanionHabitatEvent::ToggleFocusTimer => {
+                                    if focus_rem.is_some() {
+                                        self.orch.cancel_companion_focus_timer();
+                                        self.set_toast("已结束宠物陪读专注钟");
+                                    } else {
+                                        self.orch.start_companion_focus_timer(25);
+                                        self.set_toast("已开启 25 分钟宠物陪读专注钟（自动戴上耳机、静音杂讯）");
                                     }
                                 }
                             }

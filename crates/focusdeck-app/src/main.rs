@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod companion_modal;
+mod companion_studio_tab;
 mod modals;
 mod state;
 mod theme;
@@ -24,7 +25,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 880.0])
         .with_min_inner_size([1040.0, 680.0])
-        .with_title("FocusDeck Studio — Amber Atelier 暖光工坊 (100% Pure Rust)");
+        .with_title("FocusDeck Studio");
     if let Some(icon) = load_embedded_window_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }
