@@ -1056,6 +1056,9 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         ("/digest", "零 Token 日报"),
                         ("/evolve", "L5 自进化"),
                         ("/mode", "切换 K≥3/K=1"),
+                        ("/steps", "调整步数上限"),
+                        ("/theme", "切换明暗主题"),
+                        ("/gateway", "安全与 MCP 网关"),
                         ("/term", "切到块状终端"),
                     ];
                     ui.horizontal_wrapped(|ui| {

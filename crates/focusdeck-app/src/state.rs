@@ -725,6 +725,21 @@ impl FocusDeckApp {
                 self.show_dispatch_modal = true;
                 true
             }
+            "/steps" => {
+                let n = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or_else(|| match self.orch.max_agent_steps() {
+                        0..=15 => 25,
+                        16..=25 => 40,
+                        26..=40 => 60,
+                        _ => 15,
+                    })
+                    .clamp(5, 60);
+                let _ = self.orch.set_max_agent_steps(n);
+                self.set_toast(format!("每轮最大自主工具步数已设置为：{} 步", n));
+                true
+            }
             _ => false,
         }
     }

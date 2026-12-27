@@ -182,45 +182,62 @@ pub fn run_browser_inspect(cwd: &Path, args: &Value) -> ToolRunOutcome {
 
     let tmp_profile = std::env::temp_dir().join(format!("focusdeck-chrome-{}", &Uuid::new_v4().to_string()[..8]));
     let _ = std::fs::create_dir_all(&tmp_profile);
+    let user_data_arg = format!("--user-data-dir={}", tmp_profile.display());
 
-    // 1. Dump JS-rendered DOM with 20s hard timeout
-    let dom_html = run_chromium_cmd(
-        &chrome_bin,
-        &[
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--virtual-time-budget=3000",
-            &format!("--user-data-dir={}", tmp_profile.display()),
-            "--dump-dom",
-            &url,
-        ],
-        20,
-    );
+    // 1. Dump JS-rendered DOM with rock-solid zero-hang headless flags + 1 cold-start retry
+    let dom_args = [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--mute-audio",
+        "--virtual-time-budget=2500",
+        &user_data_arg,
+        "--dump-dom",
+        &url,
+    ];
+    let mut dom_html = run_chromium_cmd(&chrome_bin, &dom_args, 25);
+    if dom_html.is_err() {
+        dom_html = run_chromium_cmd(&chrome_bin, &dom_args, 25);
+    }
 
     let mut attached = Vec::new();
     let mut shot_note = String::new();
-    if take_screenshot {
+    if take_screenshot && dom_html.is_ok() {
         let shot_dir = cwd.join(".focusdeck-captures");
         let _ = std::fs::create_dir_all(&shot_dir);
         let shot_path = shot_dir.join(format!("web_{}.png", &Uuid::new_v4().to_string()[..8]));
         let tmp_profile_shot = std::env::temp_dir().join(format!("focusdeck-chrome-shot-{}", &Uuid::new_v4().to_string()[..8]));
         let _ = std::fs::create_dir_all(&tmp_profile_shot);
+        let shot_user_data = format!("--user-data-dir={}", tmp_profile_shot.display());
+        let shot_arg = format!("--screenshot={}", shot_path.display());
         let _ = run_chromium_cmd(
             &chrome_bin,
             &[
                 "--headless=new",
                 "--disable-gpu",
+                "--no-sandbox",
                 "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--disable-default-apps",
+                "--mute-audio",
                 "--window-size=1280,800",
-                "--virtual-time-budget=3000",
-                &format!("--user-data-dir={}", tmp_profile_shot.display()),
-                &format!("--screenshot={}", shot_path.display()),
+                "--virtual-time-budget=2500",
+                &shot_user_data,
+                &shot_arg,
                 &url,
             ],
-            20,
+            25,
         );
         let _ = std::fs::remove_dir_all(&tmp_profile_shot);
         if let Ok(att) = load_image_attachment(&shot_path, Some(&format!("browser:{}", url))) {

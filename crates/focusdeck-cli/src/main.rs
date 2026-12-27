@@ -99,6 +99,9 @@ async fn main() -> Result<()> {
                             "turn": reply.turn,
                             "content": reply.content,
                             "reasoning_summary": reply.reasoning_summary,
+                            "plan_steps": reply.plan_steps,
+                            "artifacts": reply.artifacts,
+                            "turn_metrics": reply.turn_metrics,
                             "tool_calls": reply.tool_calls.len(),
                             "changed_files": diffs.iter().map(|d| d.path.clone()).collect::<Vec<_>>()
                         });

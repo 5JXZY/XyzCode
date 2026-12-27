@@ -254,7 +254,7 @@ pub fn adopt_arena_winner(
     let _ = save_arena_races(store, &races);
 
     Ok(format!(
-        "🏆 已采纳 {} 槽位胜者「{}」并计入排行榜{}",
+        "已采纳 {} 槽位胜者「{}」并计入排行榜{}",
         winner_slot.to_uppercase(),
         win_lbl,
         if notes.is_empty() {

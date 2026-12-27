@@ -14,6 +14,10 @@ use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode, COORDI
 
 impl FocusDeckApp {
     pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_dispatch_modal = false;
+            return;
+        }
         egui::Window::new("dispatch_worker_sheet")
             .title_bar(false)
             .collapsible(false)
@@ -218,6 +222,10 @@ impl FocusDeckApp {
     }
 
     pub(crate) fn render_worktree_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_worktree_modal = false;
+            return;
+        }
         egui::Window::new("new_worktree_sheet")
             .title_bar(false)
             .collapsible(false)
@@ -573,6 +581,10 @@ impl FocusDeckApp {
 
     pub(crate) fn render_digest_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some(md) = self.digest_modal.clone() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.digest_modal = None;
+                return;
+            }
             egui::Window::new("零 Token 工作日报")
                 .collapsible(false)
                 .resizable(true)
@@ -599,7 +611,7 @@ impl FocusDeckApp {
     /// P0-3: Structured AI Diff Review & 1-Click PR Markdown / `gh pr create` Sheet.
     pub(crate) fn render_pr_draft_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some(mut draft) = self.pr_draft_modal.clone() {
-            let mut close = false;
+            let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Window::new("pr_draft_sheet")
                 .title_bar(false)
                 .collapsible(false)
@@ -664,7 +676,7 @@ impl FocusDeckApp {
     /// P2-8: Pure-Rust Zero-Dep Architectural RepoMap Preview Sheet.
     pub(crate) fn render_repo_map_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some(rmap) = self.repo_map_modal.clone() {
-            let mut close = false;
+            let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Window::new("repo_map_sheet")
                 .title_bar(false)
                 .collapsible(false)
