@@ -848,8 +848,8 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     }
                                 }
                                 ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                                     if orca_icon_action(ui, p, NavIcon::Copy, "复制", None).clicked() {
                                         ctx.copy_text(m.content.clone());
                                         self.set_toast("已复制到剪贴板");
@@ -1162,7 +1162,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             pill_badge(
                                 ui,
                                 p,
-                                &format!("🖼 {} ({}x{})", truncate_chars(&img.label, 14), img.width, img.height),
+                                &format!("[图] {} ({}x{})", truncate_chars(&img.label, 14), img.width, img.height),
                                 Tone::Purple,
                             );
                             if btn_ghost(ui, p, "×").clicked() {
@@ -1285,11 +1285,20 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
 
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                if btn_ghost(ui, p, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                ui.spacing_mut().button_padding = Vec2::new(3.0, 2.0);
+                                let mini_btn = |ui: &mut egui::Ui, label: &str| {
+                                    ui.add(
+                                        egui::Button::new(RichText::new(label).color(p.fg_muted).size(10.8))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(5)),
+                                    )
+                                };
+                                if mini_btn(ui, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
                                     self.show_dispatch_modal = true;
                                 }
-                                if btn_ghost(ui, p, "图")
+                                if mini_btn(ui, "图")
                                     .on_hover_text("附加本地图片供多模态视觉模型识图（PNG/JPEG/WebP）")
                                     .clicked()
                                 {
@@ -1306,7 +1315,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                         }
                                     }
                                 }
-                                if btn_ghost(ui, p, "贴图")
+                                if mini_btn(ui, "贴图")
                                     .on_hover_text("一键粘贴系统剪贴板中的截图进入多模态视觉上下文")
                                     .clicked()
                                 {
@@ -1318,7 +1327,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                         Err(e) => self.set_toast(e),
                                     }
                                 }
-                                if btn_ghost(ui, p, "屏")
+                                if mini_btn(ui, "屏")
                                     .on_hover_text("一键截取当前桌面画面并附加到视觉识图上下文")
                                     .clicked()
                                 {
@@ -1480,11 +1489,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                         .find(|x| x.is_default)
                                         .or_else(|| all_provs.first());
                                     let active_model = active_prov
-                                        .map(|x| truncate_chars(&x.default_model, 14))
+                                        .map(|x| truncate_chars(&x.default_model, 11))
                                         .unwrap_or_else(|| "BYOK".into());
                                     let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
                                     egui::ComboBox::from_id_salt("orca_model_combo")
-                                        .width(86.0)
+                                        .width(68.0)
                                         .selected_text(
                                             RichText::new(if self.selected_cli.is_empty() {
                                                 active_model

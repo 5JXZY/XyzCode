@@ -51,15 +51,16 @@ fn parse_ordered_prefix(trimmed: &str) -> Option<(&str, &str)> {
 }
 
 /// Extracts workspace `(rel_path, optional_line)` references mentioned inside an AI message
-/// (supports `path/to/file.rs:42`, `path/to/file.rs#L42`, and plain `path/to/file.rs`).
+/// (supports `path/to/file.rs:42`, `path\to\file.rs:42`, `path/to/file.rs#L42`, and plain `path/to/file.rs`).
 pub fn extract_file_line_refs(content: &str, known_files: &[String], max_refs: usize) -> Vec<(String, Option<usize>)> {
+    let normalized = content.replace('\\', "/");
     let mut out = Vec::new();
     for f in known_files {
         if f.len() < 4 || out.len() >= max_refs {
             continue;
         }
-        if let Some(pos) = content.find(f.as_str()) {
-            let after = &content[pos + f.len()..];
+        if let Some(pos) = normalized.find(f.as_str()) {
+            let after = &normalized[pos + f.len()..];
             let line_no = if let Some(rest) = after.strip_prefix(':').or_else(|| after.strip_prefix("#L")) {
                 let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                 digits.parse::<usize>().ok().filter(|&n| n > 0)
@@ -436,12 +437,14 @@ fn build_inline_job_sized(
     while !rest.is_empty() {
         let next_bold = rest.find("**");
         let next_code = rest.find('`');
-        match (next_bold, next_code) {
-            (Some(b), c) if c.map(|ci| b < ci).unwrap_or(true) => {
-                if b > 0 {
-                    append_plain_sized(&mut job, &rest[..b], base_col, size);
+        let next_strike = rest.find("~~");
+        let min_pos = [next_bold, next_code, next_strike].into_iter().flatten().min();
+        if let Some(pos) = min_pos {
+            if Some(pos) == next_bold {
+                if pos > 0 {
+                    append_plain_sized(&mut job, &rest[..pos], base_col, size);
                 }
-                let after = &rest[b + 2..];
+                let after = &rest[pos + 2..];
                 if let Some(end) = after.find("**") {
                     job.append(
                         &after[..end],
@@ -454,15 +457,14 @@ fn build_inline_job_sized(
                     );
                     rest = &after[end + 2..];
                 } else {
-                    append_plain_sized(&mut job, &rest[b..], base_col, size);
+                    append_plain_sized(&mut job, &rest[pos..], base_col, size);
                     break;
                 }
-            }
-            (_, Some(c)) => {
-                if c > 0 {
-                    append_plain_sized(&mut job, &rest[..c], base_col, size);
+            } else if Some(pos) == next_code {
+                if pos > 0 {
+                    append_plain_sized(&mut job, &rest[..pos], base_col, size);
                 }
-                let after = &rest[c + 1..];
+                let after = &rest[pos + 1..];
                 if let Some(end) = after.find('`') {
                     job.append(
                         &format!(" {} ", &after[..end]),
@@ -476,14 +478,34 @@ fn build_inline_job_sized(
                     );
                     rest = &after[end + 1..];
                 } else {
-                    append_plain_sized(&mut job, &rest[c..], base_col, size);
+                    append_plain_sized(&mut job, &rest[pos..], base_col, size);
+                    break;
+                }
+            } else {
+                if pos > 0 {
+                    append_plain_sized(&mut job, &rest[..pos], base_col, size);
+                }
+                let after = &rest[pos + 2..];
+                if let Some(end) = after.find("~~") {
+                    job.append(
+                        &after[..end],
+                        0.0,
+                        egui::TextFormat {
+                            font_id: egui::FontId::proportional(size),
+                            color: p.fg_subtle,
+                            strikethrough: Stroke::new(1.0_f32, p.fg_subtle),
+                            ..Default::default()
+                        },
+                    );
+                    rest = &after[end + 2..];
+                } else {
+                    append_plain_sized(&mut job, &rest[pos..], base_col, size);
                     break;
                 }
             }
-            _ => {
-                append_plain_sized(&mut job, rest, base_col, size);
-                break;
-            }
+        } else {
+            append_plain_sized(&mut job, rest, base_col, size);
+            break;
         }
     }
     job

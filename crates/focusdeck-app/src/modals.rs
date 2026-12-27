@@ -714,30 +714,47 @@ impl FocusDeckApp {
     /// v2.2 AGY Output: Structured Markdown Artifact Document Reader Sheet (`create_artifact`).
     pub(crate) fn render_artifact_reader_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some((title, rel_path, md)) = self.artifact_reader_modal.clone() {
-            let mut close = false;
+            let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Window::new("agy_artifact_reader")
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(680.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(
+                    Frame::NONE
+                        .fill(p.canvas)
+                        .corner_radius(CornerRadius::same(14))
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .inner_margin(Margin::same(16)),
+                )
                 .show(ctx, |ui| {
+                    let row_w = ui.available_width();
                     ui.horizontal(|ui| {
-                        pill_badge(ui, p, "Artifact", Tone::Brand);
-                        ui.label(RichText::new(&title).color(p.fg).strong().size(15.2));
-                        ui.label(RichText::new(&rel_path).monospace().color(p.fg_subtle).size(11.0));
+                        pill_badge(ui, p, "文档产物", Tone::Brand);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new((row_w - 118.0).max(120.0), 24.0),
+                            egui::Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&title).color(p.fg).strong().size(15.0))
+                                        .truncate(),
+                                );
+                            },
+                        );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if btn_ghost(ui, p, "×").clicked() {
+                            if btn_ghost(ui, p, "×").on_hover_text("关闭 (Esc)").clicked() {
                                 close = true;
                             }
                         });
                     });
+                    ui.label(RichText::new(&rel_path).monospace().color(p.fg_subtle).size(10.8));
                     ui.add_space(6.0);
                     hairline_divider(ui, p);
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical()
                         .id_salt("agy_artifact_reader_scroll")
-                        .max_height(460.0)
+                        .max_height(450.0)
                         .show(ui, |ui| {
                             rich_markdown_block(ui, p, &md);
                         });

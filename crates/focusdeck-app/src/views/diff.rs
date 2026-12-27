@@ -45,6 +45,13 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                             if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
                                 self.refresh_workspace_views();
                             }
+                            if !self.diff_cache.2.is_empty()
+                                && btn_ghost(ui, p, "生成 PR")
+                                    .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
+                                    .clicked()
+                            {
+                                self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                            }
                         });
                     });
                 });
@@ -64,29 +71,25 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(
-                        RichText::new(format!("{} files vs {}", self.diff_cache.2.len(), branch))
+                        RichText::new(format!("{} files · {}", self.diff_cache.2.len(), truncate_chars(branch, 12)))
                             .color(p.fg_muted)
-                            .size(11.5),
+                            .size(11.3),
                     );
                     if sum_add > 0 || sum_del > 0 {
                         ui.label(RichText::new(format!("+{}", sum_add)).monospace().color(p.success_fg).size(11.0));
                         ui.label(RichText::new(format!("-{}", sum_del)).monospace().color(p.danger_fg).size(11.0));
                     }
-                    if !self.diff_cache.2.is_empty() {
-                        if btn_ghost(ui, p, if all_collapsed { "Expand All" } else { "Collapse All" }).clicked() {
-                            if all_collapsed {
-                                self.collapsed_diff_files.clear();
-                            } else {
-                                for f in &self.diff_cache.2 {
-                                    self.collapsed_diff_files.insert(f.path.clone());
-                                }
-                            }
-                        }
-                        if btn_ghost(ui, p, "生成 PR")
-                            .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
+                    if !self.diff_cache.2.is_empty()
+                        && btn_ghost(ui, p, if all_collapsed { "展开" } else { "折叠" })
+                            .on_hover_text(if all_collapsed { "展开全部变更文件" } else { "折叠全部变更文件" })
                             .clicked()
-                        {
-                            self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                    {
+                        if all_collapsed {
+                            self.collapsed_diff_files.clear();
+                        } else {
+                            for f in &self.diff_cache.2 {
+                                self.collapsed_diff_files.insert(f.path.clone());
+                            }
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -94,15 +97,15 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                             .fill(p.input_bg)
                             .corner_radius(CornerRadius::same(6))
                             .stroke(Stroke::new(1.0_f32, p.border))
-                            .inner_margin(Margin::symmetric(8, 3))
+                            .inner_margin(Margin::symmetric(7, 3))
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.diff_filter)
-                                        .hint_text(RichText::new("过滤文件...").color(p.fg_subtle).size(11.2))
-                                        .font(egui::FontId::proportional(11.4))
+                                        .hint_text(RichText::new("过滤文件...").color(p.fg_subtle).size(11.0))
+                                        .font(egui::FontId::proportional(11.2))
                                         .text_color(p.fg)
                                         .frame(false)
-                                        .desired_width(104.0),
+                                        .desired_width(78.0),
                                 );
                             });
                     });

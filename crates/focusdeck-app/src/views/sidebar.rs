@@ -349,7 +349,7 @@ impl FocusDeckApp {
                                 "模型与驱动",
                                 &prov_sub,
                                 &providers.len().to_string(),
-                                if providers.is_empty() { Some(p.warning) } else { Some(p.success) },
+                                if providers.is_empty() { None } else { Some(p.success) },
                                 self.tab == MainTab::Providers,
                             ) {
                                 self.tab = MainTab::Providers;

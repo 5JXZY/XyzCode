@@ -639,6 +639,29 @@ where
         }));
 
         for tc in calls {
+            if is_cancelled() {
+                return ByokResult {
+                    ok: true,
+                    content: if final_text.is_empty() {
+                        "已手动停止生成。".into()
+                    } else {
+                        format!("{}\n\n[已由用户手动停止生成]", final_text)
+                    },
+                    reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                    cancelled: true,
+                    tool_calls: tool_records,
+                    plan_steps,
+                    artifacts,
+                    turn_metrics: build_metrics(&usage, false),
+                    dispatches,
+                    usage,
+                    blocked_high_stakes: None,
+                    budget_fuse_tripped: false,
+                    max_raw_tool_chars,
+                    aci_chars_saved,
+                    error: None,
+                };
+            }
             let parsed_args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
             let t0 = Instant::now();
             on_heartbeat(&format!("执行工具 {}", tc.name));
@@ -714,16 +737,18 @@ where
                 let summary = parsed_args.get("summary").and_then(|v| v.as_str()).unwrap_or("点击阅读完整 Markdown 文档").trim();
                 let content = parsed_args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let raw_name = parsed_args.get("filename").and_then(|v| v.as_str()).unwrap_or("");
-                let slug: String = if !raw_name.trim().is_empty() {
-                    raw_name
-                        .trim()
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                        .collect()
+                let stripped = raw_name.trim().trim_end_matches(".md").trim_end_matches(".MD");
+                let cleaned: String = stripped
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    .collect();
+                let trimmed = cleaned.trim_matches(|c| c == '-' || c == '_');
+                let base = if trimmed.is_empty() {
+                    format!("artifact_{}", &Uuid::new_v4().to_string()[..8])
                 } else {
-                    format!("artifact_{}.md", &Uuid::new_v4().to_string()[..8])
+                    trimmed.chars().take(64).collect()
                 };
-                let fname = if slug.ends_with(".md") { slug } else { format!("{}.md", slug) };
+                let fname = format!("{}.md", base);
                 let art_dir = req.cwd.join(".focusdeck-artifacts");
                 let _ = std::fs::create_dir_all(&art_dir);
                 let out_path = art_dir.join(&fname);
@@ -772,7 +797,7 @@ where
                 };
                 let title_copy = d.title.clone();
                 dispatches.push(d);
-                tool_records.push(ToolCallRecord {
+                let rec = ToolCallRecord {
                     id: tc.id.clone(),
                     name: tc.name.clone(),
                     args_summary: title_copy.clone(),
@@ -781,7 +806,9 @@ where
                     duration_ms: t0.elapsed().as_millis() as u64,
                     raw_output_chars: 0,
                     compressed_chars: 0,
-                });
+                };
+                sync_live_tool(&rec);
+                tool_records.push(rec);
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": tc.id,
@@ -827,7 +854,7 @@ where
                 } else {
                     format!("未找到能力包 `{}`", pid)
                 };
-                tool_records.push(ToolCallRecord {
+                let rec = ToolCallRecord {
                     id: tc.id.clone(),
                     name: tc.name.clone(),
                     args_summary: pid.to_string(),
@@ -836,7 +863,9 @@ where
                     duration_ms: t0.elapsed().as_millis() as u64,
                     raw_output_chars: reply.len(),
                     compressed_chars: reply.len(),
-                });
+                };
+                sync_live_tool(&rec);
+                tool_records.push(rec);
                 messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": reply }));
                 continue;
             }
@@ -854,7 +883,7 @@ where
                     Ok(txt) => (true, txt),
                     Err(e) => (false, format!("MCP 调用失败: {}", e)),
                 };
-                tool_records.push(ToolCallRecord {
+                let rec = ToolCallRecord {
                     id: tc.id.clone(),
                     name: format!("mcp:{}/{}", sid, tname),
                     args_summary: tname.to_string(),
@@ -863,7 +892,9 @@ where
                     duration_ms: t0.elapsed().as_millis() as u64,
                     raw_output_chars: content.len(),
                     compressed_chars: content.len(),
-                });
+                };
+                sync_live_tool(&rec);
+                tool_records.push(rec);
                 messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": content }));
                 continue;
             }
@@ -875,7 +906,7 @@ where
                 let rel_p = match confine_path(&req.cwd, raw_p) {
                     Ok((_, rel)) => rel,
                     Err(err_msg) => {
-                        tool_records.push(ToolCallRecord {
+                        let rec = ToolCallRecord {
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             args_summary: raw_p.to_string(),
@@ -884,7 +915,9 @@ where
                             duration_ms: 0,
                             raw_output_chars: 0,
                             compressed_chars: 0,
-                        });
+                        };
+                        sync_live_tool(&rec);
+                        tool_records.push(rec);
                         messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": err_msg }));
                         continue;
                     }
@@ -896,7 +929,7 @@ where
                         req.write_globs.join(", "),
                         rel_p
                     );
-                    tool_records.push(ToolCallRecord {
+                    let rec = ToolCallRecord {
                         id: tc.id.clone(),
                         name: tc.name.clone(),
                         args_summary: rel_p,
@@ -905,7 +938,9 @@ where
                         duration_ms: 0,
                         raw_output_chars: 0,
                         compressed_chars: 0,
-                    });
+                    };
+                    sync_live_tool(&rec);
+                    tool_records.push(rec);
                     messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": msg }));
                     continue;
                 }
@@ -918,7 +953,7 @@ where
                         set.remove(pid);
                     }
                 }
-                tool_records.push(ToolCallRecord {
+                let rec = ToolCallRecord {
                     id: tc.id.clone(),
                     name: tc.name.clone(),
                     args_summary: pid.to_string(),
@@ -927,7 +962,9 @@ where
                     duration_ms: t0.elapsed().as_millis() as u64,
                     raw_output_chars: 0,
                     compressed_chars: 0,
-                });
+                };
+                sync_live_tool(&rec);
+                tool_records.push(rec);
                 messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": format!("已卸载能力包 `{}`，已释放上下文空间。", pid) }));
                 continue;
             }
@@ -937,7 +974,7 @@ where
                 if let Some(ref paused) = req.desktop_paused {
                     if paused.load(Ordering::SeqCst) {
                         let msg = "用户已点击「暂停桌面接管」，已安全中止本次桌面工具调用。";
-                        tool_records.push(ToolCallRecord {
+                        let rec = ToolCallRecord {
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             args_summary: "desktop_paused".into(),
@@ -946,7 +983,9 @@ where
                             duration_ms: 0,
                             raw_output_chars: 0,
                             compressed_chars: 0,
-                        });
+                        };
+                        sync_live_tool(&rec);
+                        tool_records.push(rec);
                         messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": msg }));
                         continue;
                     }
@@ -1106,9 +1145,20 @@ where
         }
     }
 
+    let limit_content = if final_text.is_empty() {
+        format!(
+            "> [!NOTE] 已达当前步数上限（{} 步），点击下方「▸ 继续」可无缝接着推进剩余步骤。",
+            max_steps
+        )
+    } else {
+        format!(
+            "{}\n\n> [!NOTE] 已达当前步数上限（{} 步），点击下方「▸ 继续」可无缝接着推进剩余步骤。",
+            final_text, max_steps
+        )
+    };
     ByokResult {
         ok: true,
-        content: if final_text.is_empty() { "已达本轮工具步数上限，点击「▸ 继续」可接着推进。".into() } else { final_text },
+        content: limit_content,
         reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
         cancelled: false,
         tool_calls: tool_records,

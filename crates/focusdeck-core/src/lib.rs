@@ -2671,4 +2671,122 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         let _ = fs::remove_dir_all(&ws);
         let _ = fs::remove_dir_all(&state);
     }
+
+    #[test]
+    fn test_v22_ssd_artifact_sanitization_live_tool_sync_and_step_limit() {
+        use crate::agent::{run_byok_agent, ByokRequest};
+        use crate::types::{ProviderConfig, ProviderKind};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if raw.len() >= he + content_len { break; }
+                    }
+                }
+                // Tool #0: malicious path traversal + non-ASCII artifact filename;
+                // Tool #1: write_file blocked by Architect write_globs (`*.md` only) -> must sync live_tool_calls!
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_evil_art\",\"type\":\"function\",\"function\":{\"name\":\"create_artifact\",\"arguments\":\"{\\\"title\\\":\\\"中文报告\\\",\\\"filename\\\":\\\"../../../中文....md\\\",\\\"summary\\\":\\\"安全测试\\\",\\\"content\\\":\\\"# Safe\\\"}\"}}]}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_glob_blk\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"src/hack.rs\\\",\\\"content\\\":\\\"fn x(){}\\\"}\"}}]}}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let ws = make_temp_dir("xyz_v22_ssd_ws");
+        let live_tools = Arc::new(Mutex::new(Vec::new()));
+        let req = ByokRequest {
+            provider: ProviderConfig {
+                id: "p_ssd".into(),
+                kind: ProviderKind::DeepSeek,
+                name: "SSD Mock".into(),
+                base_url: format!("http://{}/v1", addr),
+                api_key: "sk-ssd".into(),
+                default_model: "deepseek-chat".into(),
+                fast_model: "deepseek-chat".into(),
+                is_default: true,
+                enabled: true,
+                created_at: Utc::now().to_rfc3339(),
+                updated_at: Utc::now().to_rfc3339(),
+            },
+            model: "deepseek-chat".into(),
+            reasoning_effort: None,
+            cwd: ws.clone(),
+            system_prompt: "test".into(),
+            history: vec![("user".into(), "go".into())],
+            user_images: vec![],
+            read_only: false,
+            allow_shell: false,
+            allow_dispatch: false,
+            enforce_guardrails: true,
+            protect_existing_tests: true,
+            max_steps: 1, // Deliberately trigger step_limit after 1 tool round
+            token_cap_tau: 0,
+            steer_queue: None,
+            vault: None,
+            mounted_packs: None,
+            desktop_active: None,
+            desktop_paused: None,
+            write_globs: vec!["*.md".into()],
+            mcp_store: None,
+            cancel_flag: None,
+            reasoning_sink: None,
+            live_tool_calls: Some(Arc::clone(&live_tools)),
+            live_steps: None,
+        };
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let res = rt.block_on(run_byok_agent(req, |_| {}, |_| {}));
+
+        // 1. Artifact filename sanitized safely into `.focusdeck-artifacts/artifact_xxxxxxxx.md` (no `..`, no dotfile)
+        assert_eq!(res.artifacts.len(), 1);
+        let art_path = &res.artifacts[0].path;
+        assert!(art_path.starts_with(".focusdeck-artifacts/artifact_"));
+        assert!(art_path.ends_with(".md"));
+        assert!(!art_path.contains(".."));
+        assert!(ws.join(art_path).exists());
+
+        // 2. Every live_tool_calls entry transitioned out of "running" (including write_globs block!)
+        let lt = live_tools.lock().unwrap();
+        assert_eq!(lt.len(), 2);
+        assert_eq!(lt[0].status, "done");
+        assert_eq!(lt[1].status, "blocked");
+        assert!(lt.iter().all(|x| x.status != "running"));
+
+        // 3. Step limit flag + explicit continuation note present
+        assert!(res.turn_metrics.hit_step_limit);
+        assert!(res.content.contains("已达当前步数上限"));
+
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&ws);
+    }
 }

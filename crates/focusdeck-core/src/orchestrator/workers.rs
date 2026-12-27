@@ -401,7 +401,7 @@ impl FocusOrchestrator {
                 allow_dispatch: false,
                 enforce_guardrails: g.enforce_high_stakes,
                 protect_existing_tests: g.protect_existing_tests,
-                max_steps: 12,
+                max_steps: g.max_agent_steps.clamp(12, 60),
                 token_cap_tau: task.token_cap_tau,
                 steer_queue: None,
                 vault: Some(Arc::clone(&self.secrets_vault)),
