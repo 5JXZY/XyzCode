@@ -1,10 +1,22 @@
-# XyzCode (v2.1.0 · 100% Pure Rust Native AI Focus Workbench)
+# XyzCode (v2.2.0 · 100% Pure Rust Native AI Focus Workbench)
 
-> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.93 MB` + `xyzcode.exe ~4.79 MB`），集 **AGY 级思考过程折叠块与可展开工具卡、一键中止流、429/502 自动退避重试、出站 MCP Client、零迁移项目规则引擎、并行 Worktree 生产闭环、Hunk 级 Diff 手术刀、自定义硬权限 Mode + Boomerang 接力、Warp 级 Block 块状终端、多模型赛马 Arena、纯 Rust RepoMap、安全保险箱与 240 形态典藏电子宠物** 于一体。
+> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.99 MB` + `xyzcode.exe ~4.83 MB`），集 **AGY 级全套输出体验（实时工具执行流 · 执行清单 `update_steps` · 结构化文档产物 `create_artifact` 与独立阅读器 · 思考过程折叠抽屉 · 代码块一键复制 · GitHub Callout · 表格与 `file:line` 行号直跳 · 15–60 步上限与单轮 Token/缓存/耗时指标）、出站 MCP Client、零迁移项目规则引擎、并行 Worktree 生产闭环、Hunk 级 Diff 手术刀、自定义硬权限 Mode + Boomerang 接力、Warp 级 Block 块状终端、多模型赛马 Arena、纯 Rust RepoMap、安全保险箱与 240 形态典藏电子宠物** 于一体。
 
 ---
 
-## v2.1.0 竞品 797 条真实 Issues/PR 集中加固 & AGY 级输出体验升级
+## v2.2.0 AGY 级输出体验全套对齐包（全面拉齐 Antigravity 输出形态）
+- **实时工具调用流 + 实时步骤执行清单 (`update_steps`)**：模型执行多步工具期间实时展示运行中工具（旋转指示器 / 入参 / 耗时）与 **`执行清单 · N / M 完成`** 进度卡片（`✓` 已完成 / `▶` 进行中 / `○` 待执行 / `✗` 失败），完成回复后自动持久化入库。
+- **结构化文档产物卡片 + 独立阅读器 (`create_artifact`)**：模型调用 `create_artifact` 写入 `.focusdeck-artifacts/<slug>.md` 后，对话中自动渲染精美 **「文档产物」** 卡片，支持一键 **`打开阅读`**（独立模态框富文本渲染、复制 Markdown）与 **`定位`**（资源管理器精准选中文件）。
+- **AGY 级富文本 Markdown 引擎 (`widgets/text.rs`)**：
+  - **可一键复制的代码块**：语言顶栏胶囊 + 语法着色 + 行号 + 横向滚动 + **`复制代码`** 按钮；
+  - **GitHub Callout 警示块**：原生左竖条着色卡片支持 `> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`；
+  - **结构化排版全覆盖**：原生表格（支持单元格内联代码与加粗）、Blockquote 引用块、分割线 `---`、任务清单复选框 `- [x]` / `- [ ]`、有序列表 `1.`、可点击 `[文本](https://...)` 超链接；
+  - **`file:line` / `file#Lline` 精准行号直跳**：自动提取回答中的源码路径与行号，点击胶囊在右侧检查器直接高亮定位 `>>> 行号 | 代码`。
+- **单轮成本指标与极速续控**：每条回复底部展示 **真实 `τ` 成本 / 缓存命中率 % / 响应耗时**，内置一键 **`↻ 重答`**、达步数上限一键 **`▸ 继续`**，Composer 新增 **`15 / 25 / 40 / 60 步▾`** 深度任务步数上限切换器。
+
+---
+
+## v2.1.0 竞品 797 条真实 Issues/PR 集中加固
 - **AGY 级输出与交互**：可折叠 **`▸ 思考过程`** 抽屉（完整捕获 `reasoning_content`）、**可点开的工具调用详情微卡片**（入参/输出/耗时/ACI 省量）、流式生成 **一键 `■ 停止` 实时中止**、**原生 Markdown 表格渲染 + 围栏防截断加固**、回答中提及的仓库文件一键点击在右侧预览。
 - **稳定性与防误报防线**：HTTP `429/502/503/504` 与网络抖动 **3 次指数退避重试**（重试前重置缓冲杜绝拼接旧回复）；`/new-part` 换段默认清爽隐藏前序历史并提供一键展开；**防假绿灯**（明确区分“已跑 N 条单测”与“仅契约机检”）；过期 L2 卡片点忽略绝不误杀活跃 Worker；L2 长摘要独立滚动固定底部拍板按钮；聊天草稿 SQLite 自动防丢持久化。
 - **安全与跨平台细节**：远程 MCP URL Query String 凭据自动脱敏（`?api_key=***`）；剪贴板一键 **`贴图`**（Windows 原生读图送多模态）；非文本/图像文件友好预览与一键送 AI 识图；Windows 中文安全 **`explorer.exe /select`** 目录定位；Windows 8.3 短路径新建文件向上溯源规范化。
@@ -64,7 +76,7 @@
 ## 快速构建与常用命令
 
 ```powershell
-# 运行全部 40 项核心单元测试与回环 E2E 测试
+# 运行全部 41 项核心单元测试与回环 E2E 测试
 cargo test --workspace
 
 # 编译单文件原生 Release 二进制（0 非 Rust 源码文件）

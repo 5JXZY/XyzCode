@@ -13,7 +13,8 @@ use crate::tools::{
 };
 use crate::worktree_env::allocate_worktree_port_slot;
 use crate::types::{
-    compute_weighted_tau, CliDriverInfo, ProviderConfig, ProviderKind, TokenLedger, ToolCallRecord,
+    compute_weighted_tau, ArtifactRef, CliDriverInfo, PlanStep, ProviderConfig, ProviderKind,
+    TokenLedger, ToolCallRecord, TurnMetrics,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -172,6 +173,10 @@ pub struct ByokRequest {
     pub cancel_flag: Option<Arc<AtomicBool>>,
     /// v2.1: Optional live reasoning stream sink (`delta/reasoning_content`) for AGY Thinking Drawer!
     pub reasoning_sink: Option<Arc<Mutex<String>>>,
+    /// v2.2 AGY Output: Live streaming tool-call feed (running -> done in real time!).
+    pub live_tool_calls: Option<Arc<Mutex<Vec<ToolCallRecord>>>>,
+    /// v2.2 AGY Output: Live execution checklist updated by `update_steps`.
+    pub live_steps: Option<Arc<Mutex<Vec<PlanStep>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +193,9 @@ pub struct ByokResult {
     pub reasoning_summary: Option<String>,
     pub cancelled: bool,
     pub tool_calls: Vec<ToolCallRecord>,
+    pub plan_steps: Vec<PlanStep>,
+    pub artifacts: Vec<ArtifactRef>,
+    pub turn_metrics: TurnMetrics,
     pub dispatches: Vec<DispatchToolCall>,
     pub usage: TokenLedger,
     pub blocked_high_stakes: Option<String>,
@@ -222,6 +230,9 @@ where
                 reasoning_summary: None,
                 cancelled: false,
                 tool_calls: vec![],
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: TurnMetrics::default(),
                 dispatches: vec![],
                 usage: TokenLedger::default(),
                 blocked_high_stakes: None,
@@ -251,13 +262,25 @@ where
         }
     }
 
+    let turn_started = Instant::now();
     let mut tool_records = Vec::new();
+    let mut plan_steps: Vec<PlanStep> = Vec::new();
+    let mut artifacts: Vec<ArtifactRef> = Vec::new();
     let mut dispatches = Vec::new();
     let mut usage = TokenLedger::default();
     let mut final_text = String::new();
     let mut final_reasoning = String::new();
     let mut max_raw_tool_chars = 0usize;
     let mut aci_chars_saved = 0u64;
+
+    let build_metrics = |u: &TokenLedger, hit_limit: bool| TurnMetrics {
+        weighted_tau: u.weighted_tau,
+        prompt_tokens: u.uncached_input + u.cache_read,
+        cached_tokens: u.cache_read,
+        completion_tokens: u.output,
+        duration_ms: turn_started.elapsed().as_millis() as u64,
+        hit_step_limit: hit_limit,
+    };
 
     let endpoint = format!("{}/chat/completions", req.provider.base_url.trim_end_matches('/'));
     let is_cancelled = || {
@@ -267,7 +290,8 @@ where
             .unwrap_or(false)
     };
 
-    for step in 0..req.max_steps.clamp(1, 30) {
+    let max_steps = req.max_steps.clamp(1, 60);
+    for step in 0..max_steps {
         if is_cancelled() {
             return ByokResult {
                 ok: true,
@@ -279,6 +303,9 @@ where
                 reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                 cancelled: true,
                 tool_calls: tool_records,
+                plan_steps,
+                artifacts,
+                turn_metrics: build_metrics(&usage, false),
                 dispatches,
                 usage,
                 blocked_high_stakes: None,
@@ -373,6 +400,9 @@ where
                 reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                 cancelled: true,
                 tool_calls: tool_records,
+                plan_steps,
+                artifacts,
+                turn_metrics: build_metrics(&usage, false),
                 dispatches,
                 usage,
                 blocked_high_stakes: None,
@@ -390,6 +420,9 @@ where
                 reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                 cancelled: false,
                 tool_calls: tool_records,
+                plan_steps,
+                artifacts,
+                turn_metrics: build_metrics(&usage, false),
                 dispatches,
                 usage,
                 blocked_high_stakes: None,
@@ -540,6 +573,9 @@ where
                 reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                 cancelled: true,
                 tool_calls: tool_records,
+                plan_steps,
+                artifacts,
+                turn_metrics: build_metrics(&usage, false),
                 dispatches,
                 usage,
                 blocked_high_stakes: None,
@@ -558,6 +594,9 @@ where
                 reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                 cancelled: false,
                 tool_calls: tool_records,
+                plan_steps,
+                artifacts,
+                turn_metrics: build_metrics(&usage, false),
                 dispatches,
                 usage,
                 blocked_high_stakes: None,
@@ -576,6 +615,9 @@ where
                 reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                 cancelled: false,
                 tool_calls: tool_records,
+                plan_steps,
+                artifacts,
+                turn_metrics: build_metrics(&usage, false),
                 dispatches,
                 usage,
                 blocked_high_stakes: None,
@@ -600,6 +642,118 @@ where
             let parsed_args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
             let t0 = Instant::now();
             on_heartbeat(&format!("执行工具 {}", tc.name));
+
+            // v2.2 AGY Output: push live "running" tool card so user watches every tool call in real time!
+            let live_slot_id = tc.id.clone();
+            if let Some(ref ltc) = req.live_tool_calls {
+                if let Ok(mut list) = ltc.lock() {
+                    list.push(ToolCallRecord {
+                        id: live_slot_id.clone(),
+                        name: tc.name.clone(),
+                        args_summary: parsed_args.to_string().chars().take(120).collect(),
+                        result_summary: "执行中…".into(),
+                        status: "running".into(),
+                        duration_ms: 0,
+                        raw_output_chars: 0,
+                        compressed_chars: 0,
+                    });
+                }
+            }
+            let sync_live_tool = |rec: &ToolCallRecord| {
+                if let Some(ref ltc) = req.live_tool_calls {
+                    if let Ok(mut list) = ltc.lock() {
+                        if let Some(slot) = list.iter_mut().rev().find(|x| x.id == rec.id) {
+                            *slot = rec.clone();
+                        } else {
+                            list.push(rec.clone());
+                        }
+                    }
+                }
+            };
+
+            // v2.2 AGY Output: `update_steps` live execution checklist tool!
+            if tc.name == "update_steps" {
+                let mut next_steps = Vec::new();
+                if let Some(arr) = parsed_args.get("steps").and_then(|v| v.as_array()) {
+                    for s in arr.iter().take(12) {
+                        let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let status = s.get("status").and_then(|v| v.as_str()).unwrap_or("pending").trim();
+                        if !title.is_empty() {
+                            next_steps.push(PlanStep {
+                                title: title.to_string(),
+                                status: status.to_string(),
+                            });
+                        }
+                    }
+                }
+                plan_steps = next_steps.clone();
+                if let Some(ref ls) = req.live_steps {
+                    if let Ok(mut s) = ls.lock() {
+                        *s = next_steps;
+                    }
+                }
+                let rec = ToolCallRecord {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    args_summary: format!("{} 个执行步骤", plan_steps.len()),
+                    result_summary: "已更新实时进度清单".into(),
+                    status: "done".into(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    raw_output_chars: 0,
+                    compressed_chars: 0,
+                };
+                sync_live_tool(&rec);
+                tool_records.push(rec);
+                messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": "OK: 已向用户更新进度清单。" }));
+                continue;
+            }
+
+            // v2.2 AGY Output: `create_artifact` structured Markdown document card tool!
+            if tc.name == "create_artifact" {
+                let title = parsed_args.get("title").and_then(|v| v.as_str()).unwrap_or("文档产物").trim();
+                let summary = parsed_args.get("summary").and_then(|v| v.as_str()).unwrap_or("点击阅读完整 Markdown 文档").trim();
+                let content = parsed_args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let raw_name = parsed_args.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+                let slug: String = if !raw_name.trim().is_empty() {
+                    raw_name
+                        .trim()
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                        .collect()
+                } else {
+                    format!("artifact_{}.md", &Uuid::new_v4().to_string()[..8])
+                };
+                let fname = if slug.ends_with(".md") { slug } else { format!("{}.md", slug) };
+                let art_dir = req.cwd.join(".focusdeck-artifacts");
+                let _ = std::fs::create_dir_all(&art_dir);
+                let out_path = art_dir.join(&fname);
+                let reply = match std::fs::write(&out_path, content) {
+                    Ok(_) => {
+                        let rel = format!(".focusdeck-artifacts/{}", fname);
+                        artifacts.push(ArtifactRef {
+                            title: title.to_string(),
+                            path: rel.clone(),
+                            summary: summary.chars().take(160).collect(),
+                        });
+                        format!("已生成结构化文档产物「{}」({})，已在对话中渲染 Artifact 卡片。", title, rel)
+                    }
+                    Err(e) => format!("写入文档产物失败: {}", e),
+                };
+                let rec = ToolCallRecord {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    args_summary: title.to_string(),
+                    result_summary: reply.clone(),
+                    status: "done".into(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    raw_output_chars: content.len(),
+                    compressed_chars: content.len(),
+                };
+                sync_live_tool(&rec);
+                tool_records.push(rec);
+                messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": reply }));
+                continue;
+            }
 
             if tc.name == "dispatch_background_task" && req.allow_dispatch {
                 let d = DispatchToolCall {
@@ -870,7 +1024,7 @@ where
             } else {
                 "error"
             };
-            tool_records.push(ToolCallRecord {
+            let rec = ToolCallRecord {
                 id: tc.id.clone(),
                 name: tc.name.clone(),
                 args_summary: parsed_args.to_string().chars().take(160).collect(),
@@ -883,7 +1037,9 @@ where
                 duration_ms: t0.elapsed().as_millis() as u64,
                 raw_output_chars: out.raw_chars,
                 compressed_chars: out.compressed_chars,
-            });
+            };
+            sync_live_tool(&rec);
+            tool_records.push(rec);
 
             if let Some(blocked) = out.blocked_high_stakes {
                 return ByokResult {
@@ -892,6 +1048,9 @@ where
                     reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
                     cancelled: false,
                     tool_calls: tool_records,
+                    plan_steps,
+                    artifacts,
+                    turn_metrics: build_metrics(&usage, false),
                     dispatches,
                     usage,
                     blocked_high_stakes: Some(blocked),
@@ -949,10 +1108,13 @@ where
 
     ByokResult {
         ok: true,
-        content: if final_text.is_empty() { "已达本轮工具步数上限。".into() } else { final_text },
+        content: if final_text.is_empty() { "已达本轮工具步数上限，点击「▸ 继续」可接着推进。".into() } else { final_text },
         reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
         cancelled: false,
         tool_calls: tool_records,
+        plan_steps,
+        artifacts,
+        turn_metrics: build_metrics(&usage, true),
         dispatches,
         usage,
         blocked_high_stakes: None,

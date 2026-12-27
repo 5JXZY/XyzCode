@@ -1,8 +1,12 @@
-//! Rich Markdown rendering (hardened code fences, native tables, headings), UTF-8 safe truncation
-//! & extension-aware Pure-Rust Diff syntax highlighting.
+//! AGY-Grade Rich Markdown Renderer:
+//! - Hardened fenced code blocks with language header bar + 1-click `复制` button + syntax highlighting
+//! - GitHub Callout Alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`)
+//! - Blockquotes (`> ...`), Horizontal Rules (`---`), Native Tables (`| A | B |`)
+//! - Task Checkboxes (`- [x]` / `- [ ]`), Ordered Lists (`1.`), Headings (`#`/`##`/`###`)
+//! - Inline `**bold**`, `` `code` ``, `[label](https://...)` clickable links + `file:line` extractor!
 
 use crate::theme::Palette;
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 
 fn is_table_separator(line: &str) -> bool {
     let t = line.trim();
@@ -11,12 +15,10 @@ fn is_table_separator(line: &str) -> bool {
     }
     let cells: Vec<&str> = t.trim_matches('|').split('|').collect();
     !cells.is_empty()
-        && cells
-            .iter()
-            .all(|c| {
-                let s = c.trim();
-                !s.is_empty() && s.chars().all(|ch| matches!(ch, '-' | ':' | ' ')) && s.contains('-')
-            })
+        && cells.iter().all(|c| {
+            let s = c.trim();
+            !s.is_empty() && s.chars().all(|ch| matches!(ch, '-' | ':' | ' ')) && s.contains('-')
+        })
 }
 
 fn split_table_cells(line: &str) -> Vec<String> {
@@ -27,10 +29,50 @@ fn split_table_cells(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// Hardened Pure-Rust Markdown renderer:
-/// - Orca `#86897` & `#86875` defense: trims trailing tabs/spaces on closing fences & auto-closes truncated fences!
-/// - Native Markdown Tables (`| A | B |` + `|---|---|`)
-/// - Headings (`#` / `##` / `###`), bullets, inline `**bold**` & `` `code` ``
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let non_ws: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    non_ws.len() >= 3
+        && (non_ws.chars().all(|c| c == '-')
+            || non_ws.chars().all(|c| c == '*')
+            || non_ws.chars().all(|c| c == '_'))
+}
+
+fn parse_ordered_prefix(trimmed: &str) -> Option<(&str, &str)> {
+    let dot = trimmed.find(". ")?;
+    let num = &trimmed[..dot];
+    if !num.is_empty() && num.len() <= 3 && num.chars().all(|c| c.is_ascii_digit()) {
+        Some((num, &trimmed[dot + 2..]))
+    } else {
+        None
+    }
+}
+
+/// Extracts workspace `(rel_path, optional_line)` references mentioned inside an AI message
+/// (supports `path/to/file.rs:42`, `path/to/file.rs#L42`, and plain `path/to/file.rs`).
+pub fn extract_file_line_refs(content: &str, known_files: &[String], max_refs: usize) -> Vec<(String, Option<usize>)> {
+    let mut out = Vec::new();
+    for f in known_files {
+        if f.len() < 4 || out.len() >= max_refs {
+            continue;
+        }
+        if let Some(pos) = content.find(f.as_str()) {
+            let after = &content[pos + f.len()..];
+            let line_no = if let Some(rest) = after.strip_prefix(':').or_else(|| after.strip_prefix("#L")) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse::<usize>().ok().filter(|&n| n > 0)
+            } else {
+                None
+            };
+            out.push((f.clone(), line_no));
+        }
+    }
+    out
+}
+
+/// AGY-Grade Pure-Rust Rich Markdown renderer.
 pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0usize;
@@ -44,10 +86,25 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             continue;
         }
 
-        // 1. Fenced code block (handles trailing tabs/whitespace on closing ``` AND unclosed truncated fences!)
+        // 1. Horizontal Rule (`---`, `***`, `___`)
+        if is_horizontal_rule(trimmed) {
+            ui.add_space(4.0);
+            let w = ui.available_width().max(40.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+            ui.painter().line_segment(
+                [egui::pos2(r.left(), r.center().y), egui::pos2(r.right(), r.center().y)],
+                Stroke::new(1.0_f32, p.divider),
+            );
+            ui.add_space(5.0);
+            i += 1;
+            continue;
+        }
+
+        // 2. Fenced Code Block with sleek AGY Header (Language Pill + 1-Click Copy Button!)
         if let Some(after_fence) = trimmed.strip_prefix("```") {
-            let lang = after_fence.trim().split_whitespace().next().unwrap_or("txt");
+            let lang = after_fence.trim().split_whitespace().next().unwrap_or("text");
             let mut code_lines = Vec::new();
+            let block_idx = i;
             i += 1;
             while i < lines.len() {
                 let close_check = lines[i].trim_end_matches(|c: char| c.is_whitespace());
@@ -58,28 +115,136 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                 code_lines.push(lines[i]);
                 i += 1;
             }
+            let full_code = code_lines.join("\n");
             let fake_path = format!("snippet.{}", if lang.is_empty() { "txt" } else { lang });
             Frame::NONE
                 .fill(p.card_elevated)
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(9))
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    if !lang.is_empty() && lang != "txt" {
-                        ui.label(RichText::new(lang).monospace().color(p.fg_subtle).size(10.0));
-                        ui.add_space(2.0);
-                    }
-                    for cl in code_lines {
-                        let job = syntax_highlight_code_job(p, &fake_path, cl, p.fg);
-                        ui.add(egui::Label::new(job).wrap());
-                    }
+                    // Top header bar: Language badge + 1-click Copy Code button
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(lang.to_ascii_uppercase())
+                                .monospace()
+                                .color(p.fg_subtle)
+                                .strong()
+                                .size(9.8),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("复制代码").color(p.fg_muted).size(10.2))
+                                        .fill(p.card)
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .corner_radius(CornerRadius::same(5)),
+                                )
+                                .on_hover_text("一键复制整段代码到剪贴板")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(full_code.clone());
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::horizontal()
+                        .id_salt(format!("md_code_h_{}_{}", block_idx, code_lines.len()))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            for (ln, cl) in code_lines.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if code_lines.len() >= 3 {
+                                        ui.label(
+                                            RichText::new(format!("{:>2}", ln + 1))
+                                                .monospace()
+                                                .color(p.fg_subtle)
+                                                .size(10.2),
+                                        );
+                                    }
+                                    let job = syntax_highlight_code_job(p, &fake_path, cl, p.fg);
+                                    ui.add(egui::Label::new(job));
+                                });
+                            }
+                        });
                 });
-            ui.add_space(5.0);
+            ui.add_space(6.0);
             continue;
         }
 
-        // 2. Native Markdown Table (`| col1 | col2 |` followed by `|---|---|`)
+        // 3. GitHub Callout Alerts (`> [!TIP]`, `[!NOTE]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) & Blockquotes
+        if trimmed.starts_with('>') {
+            let mut quote_lines = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('>') {
+                let stripped = lines[i].trim().trim_start_matches('>').trim_start();
+                quote_lines.push(stripped);
+                i += 1;
+            }
+            let first = quote_lines.first().copied().unwrap_or("");
+            let alert_meta = if let Some(rest) = first.strip_prefix("[!TIP]") {
+                Some(("TIP", p.success, p.success_surface, p.success_fg, rest.trim()))
+            } else if let Some(rest) = first.strip_prefix("[!NOTE]") {
+                Some(("NOTE", p.accent, p.accent_surface, p.accent_fg, rest.trim()))
+            } else if let Some(rest) = first.strip_prefix("[!IMPORTANT]") {
+                Some(("IMPORTANT", p.purple_fg, p.purple_surface, p.purple_fg, rest.trim()))
+            } else if let Some(rest) = first.strip_prefix("[!WARNING]") {
+                Some(("WARNING", p.warning, p.warning_surface, p.warning_fg, rest.trim()))
+            } else if let Some(rest) = first.strip_prefix("[!CAUTION]") {
+                Some(("CAUTION", p.danger, p.danger_surface, p.danger_fg, rest.trim()))
+            } else {
+                None
+            };
+
+            if let Some((tag, bar_col, bg_col, fg_col, first_rest)) = alert_meta {
+                let card = Frame::NONE
+                    .fill(bg_col)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin { left: 12, right: 10, top: 7, bottom: 7 })
+                    .show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 4.0).max(80.0));
+                        ui.label(RichText::new(tag).color(fg_col).strong().size(10.6));
+                        if !first_rest.is_empty() {
+                            render_inline_rich_line(ui, p, first_rest, fg_col);
+                        }
+                        for ql in quote_lines.iter().skip(1) {
+                            if !ql.is_empty() {
+                                render_inline_rich_line(ui, p, ql, p.fg);
+                            }
+                        }
+                    });
+                let r = card.response.rect;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(r.min, Vec2::new(3.0, r.height())),
+                    CornerRadius::same(2),
+                    bar_col,
+                );
+                ui.add_space(5.0);
+                continue;
+            } else {
+                let card = Frame::NONE
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(Margin { left: 11, right: 4, top: 2, bottom: 2 })
+                    .show(ui, |ui| {
+                        for ql in &quote_lines {
+                            if !ql.is_empty() {
+                                render_inline_rich_line(ui, p, ql, p.fg_muted);
+                            }
+                        }
+                    });
+                let r = card.response.rect;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(r.min, Vec2::new(2.5, r.height())),
+                    CornerRadius::same(1),
+                    p.border_strong,
+                );
+                ui.add_space(4.0);
+                continue;
+            }
+        }
+
+        // 4. Native Markdown Table (`| col1 | col2 |` followed by `|---|---|`)
         if trimmed.contains('|') && i + 1 < lines.len() && is_table_separator(lines[i + 1]) {
             let header = split_table_cells(trimmed);
             i += 2;
@@ -99,29 +264,42 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .inner_margin(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
-                    egui::Grid::new(ui.make_persistent_id(format!("md_tbl_{}_{}", i, col_n)))
-                        .num_columns(col_n)
-                        .striped(true)
-                        .spacing([12.0, 5.0])
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::horizontal()
+                        .id_salt(format!("md_tbl_scroll_{}_{}", i, col_n))
                         .show(ui, |ui| {
-                            for h in &header {
-                                ui.label(RichText::new(h).color(p.fg).strong().size(11.6));
-                            }
-                            ui.end_row();
-                            for row in &rows {
-                                for c_idx in 0..col_n {
-                                    let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
-                                    ui.label(RichText::new(cell).color(p.fg_muted).size(11.4));
-                                }
-                                ui.end_row();
-                            }
+                            egui::Grid::new(ui.make_persistent_id(format!("md_tbl_{}_{}", i, col_n)))
+                                .num_columns(col_n)
+                                .striped(true)
+                                .spacing([14.0, 5.0])
+                                .show(ui, |ui| {
+                                    for h in &header {
+                                        ui.label(RichText::new(h).color(p.fg).strong().size(11.6));
+                                    }
+                                    ui.end_row();
+                                    for row in &rows {
+                                        for c_idx in 0..col_n {
+                                            let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
+                                            ui.add(
+                                                egui::Label::new(build_inline_job_sized(
+                                                    p,
+                                                    cell,
+                                                    p.fg_muted,
+                                                    11.4,
+                                                ))
+                                                .extend(),
+                                            );
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
                         });
                 });
             ui.add_space(5.0);
             continue;
         }
 
-        // 3. Markdown Headings (`#` / `##` / `###`)
+        // 5. Markdown Headings (`#` / `##` / `###`)
         if let Some(h3) = trimmed.strip_prefix("### ") {
             ui.add_space(3.0);
             ui.label(RichText::new(h3).color(p.fg).strong().size(13.6));
@@ -144,7 +322,44 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             continue;
         }
 
-        // 4. Bullets & Inline Rich Text
+        // 6. Task List Checkboxes (`- [x] ` / `- [ ] `)
+        if let Some(rest) = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] ")) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(4.0);
+                ui.label(RichText::new("✓").color(p.success_fg).strong().size(12.5));
+                render_inline_rich_line(ui, p, rest, p.fg);
+            });
+            ui.add_space(2.0);
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(4.0);
+                ui.label(RichText::new("○").color(p.fg_subtle).size(12.5));
+                render_inline_rich_line(ui, p, rest, p.fg);
+            });
+            ui.add_space(2.0);
+            i += 1;
+            continue;
+        }
+
+        // 7. Ordered Lists (`1. `, `2. `)
+        if let Some((num, rest)) = parse_ordered_prefix(trimmed) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("{}.", num)).color(p.fg_muted).strong().size(12.4));
+                render_inline_rich_line(ui, p, rest, p.fg);
+            });
+            ui.add_space(2.0);
+            i += 1;
+            continue;
+        }
+
+        // 8. Bullets & Inline Rich Text
         let (is_bullet, content) = if let Some(rest) = trimmed.strip_prefix("• ") {
             (true, rest)
         } else if let Some(rest) = trimmed.strip_prefix("- ") {
@@ -155,83 +370,131 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             (false, trimmed)
         };
 
-        let mut job = egui::text::LayoutJob::default();
-        let mut rest = content;
-        while !rest.is_empty() {
-            let next_bold = rest.find("**");
-            let next_code = rest.find('`');
-            match (next_bold, next_code) {
-                (Some(b), c) if c.map(|ci| b < ci).unwrap_or(true) => {
-                    if b > 0 {
-                        append_plain(&mut job, &rest[..b], p.fg);
-                    }
-                    let after = &rest[b + 2..];
-                    if let Some(end) = after.find("**") {
-                        job.append(
-                            &after[..end],
-                            0.0,
-                            egui::TextFormat {
-                                font_id: egui::FontId::proportional(13.2),
-                                color: p.fg,
-                                ..Default::default()
-                            },
-                        );
-                        rest = &after[end + 2..];
-                    } else {
-                        append_plain(&mut job, &rest[b..], p.fg);
-                        break;
-                    }
-                }
-                (_, Some(c)) => {
-                    if c > 0 {
-                        append_plain(&mut job, &rest[..c], p.fg);
-                    }
-                    let after = &rest[c + 1..];
-                    if let Some(end) = after.find('`') {
-                        job.append(
-                            &format!(" {} ", &after[..end]),
-                            0.0,
-                            egui::TextFormat {
-                                font_id: egui::FontId::monospace(11.8),
-                                color: p.fg,
-                                background: p.card_elevated,
-                                ..Default::default()
-                            },
-                        );
-                        rest = &after[end + 1..];
-                    } else {
-                        append_plain(&mut job, &rest[c..], p.fg);
-                        break;
-                    }
-                }
-                _ => {
-                    append_plain(&mut job, rest, p.fg);
-                    break;
-                }
-            }
-        }
-
         if is_bullet {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 ui.add_space(4.0);
                 ui.label(RichText::new("•").color(p.fg_muted).size(13.5));
-                ui.add(egui::Label::new(job).wrap());
+                render_inline_rich_line(ui, p, content, p.fg);
             });
             ui.add_space(2.0);
         } else {
-            ui.add(egui::Label::new(job).wrap());
+            render_inline_rich_line(ui, p, content, p.fg);
         }
         i += 1;
     }
 }
 
-fn append_plain(job: &mut egui::text::LayoutJob, s: &str, color: Color32) {
+fn render_inline_rich_line(ui: &mut egui::Ui, p: &Palette, content: &str, base_col: Color32) {
+    // Support clickable `[title](https://...)` markdown hyperlinks cleanly
+    if content.contains("](http") {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let mut rest = content;
+            while let Some(open_b) = rest.find('[') {
+                if let Some(mid) = rest[open_b..].find("](") {
+                    let mid_abs = open_b + mid;
+                    if let Some(close_p) = rest[mid_abs + 2..].find(')') {
+                        let close_abs = mid_abs + 2 + close_p;
+                        let url = &rest[mid_abs + 2..close_abs];
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            let before = &rest[..open_b];
+                            if !before.is_empty() {
+                                ui.add(egui::Label::new(build_inline_job(p, before, base_col)).wrap());
+                            }
+                            let lbl = &rest[open_b + 1..mid_abs];
+                            ui.hyperlink_to(RichText::new(lbl).color(p.accent_fg).size(13.0), url);
+                            rest = &rest[close_abs + 1..];
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            if !rest.is_empty() {
+                ui.add(egui::Label::new(build_inline_job(p, rest, base_col)).wrap());
+            }
+        });
+        return;
+    }
+
+    ui.add(egui::Label::new(build_inline_job(p, content, base_col)).wrap());
+}
+
+fn build_inline_job(p: &Palette, content: &str, base_col: Color32) -> egui::text::LayoutJob {
+    build_inline_job_sized(p, content, base_col, 13.0)
+}
+
+fn build_inline_job_sized(
+    p: &Palette,
+    content: &str,
+    base_col: Color32,
+    size: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut rest = content;
+    while !rest.is_empty() {
+        let next_bold = rest.find("**");
+        let next_code = rest.find('`');
+        match (next_bold, next_code) {
+            (Some(b), c) if c.map(|ci| b < ci).unwrap_or(true) => {
+                if b > 0 {
+                    append_plain_sized(&mut job, &rest[..b], base_col, size);
+                }
+                let after = &rest[b + 2..];
+                if let Some(end) = after.find("**") {
+                    job.append(
+                        &after[..end],
+                        0.0,
+                        egui::TextFormat {
+                            font_id: egui::FontId::proportional(size + 0.2),
+                            color: p.fg,
+                            ..Default::default()
+                        },
+                    );
+                    rest = &after[end + 2..];
+                } else {
+                    append_plain_sized(&mut job, &rest[b..], base_col, size);
+                    break;
+                }
+            }
+            (_, Some(c)) => {
+                if c > 0 {
+                    append_plain_sized(&mut job, &rest[..c], base_col, size);
+                }
+                let after = &rest[c + 1..];
+                if let Some(end) = after.find('`') {
+                    job.append(
+                        &format!(" {} ", &after[..end]),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: egui::FontId::monospace((size - 1.2).max(10.0)),
+                            color: p.fg,
+                            background: p.card_elevated,
+                            ..Default::default()
+                        },
+                    );
+                    rest = &after[end + 1..];
+                } else {
+                    append_plain_sized(&mut job, &rest[c..], base_col, size);
+                    break;
+                }
+            }
+            _ => {
+                append_plain_sized(&mut job, rest, base_col, size);
+                break;
+            }
+        }
+    }
+    job
+}
+
+fn append_plain_sized(job: &mut egui::text::LayoutJob, s: &str, color: Color32, size: f32) {
     job.append(
         s,
         0.0,
         egui::TextFormat {
-            font_id: egui::FontId::proportional(13.2),
+            font_id: egui::FontId::proportional(size),
             color,
             ..Default::default()
         },

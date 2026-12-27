@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v2.1.0 · MITNC-1.0)");
+            println!("XyzCode (Pure Rust v2.2.0 · MITNC-1.0)");
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -902,7 +902,7 @@ async fn main() -> Result<()> {
             println!("{}", rm.markdown);
         }
         _ => {
-            println!("XyzCode CLI (100% Pure Rust v2.1.0)");
+            println!("XyzCode CLI (100% Pure Rust v2.2.0)");
             println!("子命令: status | doctor | run [--json] <prompt> | selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }

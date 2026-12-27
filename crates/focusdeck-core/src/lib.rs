@@ -227,6 +227,9 @@ mod tests {
                     dispatched_task_ids: vec![],
                     model_label: None,
                     reasoning_summary: None,
+                    plan_steps: vec![],
+                    artifacts: vec![],
+                    turn_metrics: None,
                     compacted: false,
                     created_at: Utc::now().to_rfc3339(),
                 })
@@ -278,6 +281,9 @@ mod tests {
                 dispatched_task_ids: vec![],
                 model_label: None,
                 reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             })
@@ -878,6 +884,9 @@ mod tests {
             dispatched_task_ids: vec![],
             model_label: None,
             reasoning_summary: None,
+            plan_steps: vec![],
+            artifacts: vec![],
+            turn_metrics: None,
             compacted: false,
             created_at: now.clone(),
         };
@@ -2387,8 +2396,28 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
             for _ in 0..2 {
                 let Ok((mut stream, _)) = listener.accept() else { break };
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if raw.len() >= he + content_len { break; }
+                    }
+                }
                 let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     let body = r#"{"error":"upstream 502 bad gateway"}"#;
@@ -2535,6 +2564,111 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
             orch.stop_gateway();
         });
 
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_v22_agy_output_update_steps_create_artifact_live_tools_and_metrics() {
+        use crate::types::{InteractionMode, ProviderKind};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let turn_idx = Arc::new(AtomicUsize::new(0));
+        let turn_srv = Arc::clone(&turn_idx);
+
+        // Local mock SSE server calling BOTH `update_steps` and `create_artifact`, then emitting final reply
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if raw.len() >= he + content_len { break; }
+                    }
+                }
+                let step = turn_srv.fetch_add(1, Ordering::SeqCst);
+                let sse = if step == 0 {
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Decomposing into 2 steps and writing artifact.\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_steps_1\",\"type\":\"function\",\"function\":{\"name\":\"update_steps\",\"arguments\":\"{\\\"steps\\\":[{\\\"title\\\":\\\"分析架构\\\",\\\"status\\\":\\\"done\\\"},{\\\"title\\\":\\\"生成文档\\\",\\\"status\\\":\\\"done\\\"}]}\"}}]}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_art_1\",\"type\":\"function\",\"function\":{\"name\":\"create_artifact\",\"arguments\":\"{\\\"title\\\":\\\"AGY架构报告\\\",\\\"filename\\\":\\\"agy-report.md\\\",\\\"summary\\\":\\\"全链路验收报告\\\",\\\"content\\\":\\\"# AGY 验收\\\\n> [!TIP] 全部绿灯\\\"}\"}}]}}]}\n\n",
+                        "data: {\"usage\":{\"prompt_tokens\":300,\"prompt_cache_hit_tokens\":240,\"completion_tokens\":60}}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                } else {
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"已生成 AGY 架构报告并完成全部步骤。\"}}]}\n\n",
+                        "data: {\"usage\":{\"prompt_tokens\":420,\"prompt_cache_hit_tokens\":360,\"completion_tokens\":25}}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let state = make_temp_dir("xyz_v22_agy_state");
+        let ws = make_temp_dir("xyz_v22_agy_ws");
+        let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+        orch.set_mode(InteractionMode::Direct).unwrap();
+        orch.set_max_agent_steps(40).unwrap();
+        assert_eq!(orch.max_agent_steps(), 40);
+
+        orch.save_provider(
+            ProviderKind::DeepSeek,
+            "AGY Mock".into(),
+            format!("http://{}/v1", addr),
+            "sk-agy-mock".into(),
+            "deepseek-reasoner".into(),
+            "deepseek-chat".into(),
+            true,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let reply = orch.send_chat("请拆解步骤并输出架构报告", None, None).await.unwrap();
+            assert_eq!(reply.plan_steps.len(), 2);
+            assert_eq!(reply.plan_steps[0].title, "分析架构");
+            assert_eq!(reply.artifacts.len(), 1);
+            assert_eq!(reply.artifacts[0].title, "AGY架构报告");
+            assert!(ws.join(&reply.artifacts[0].path).exists());
+            let metrics = reply.turn_metrics.expect("turn_metrics captured");
+            assert!(metrics.cache_hit_pct() >= 70);
+            assert!(!metrics.hit_step_limit);
+            assert!(reply.reasoning_summary.unwrap_or_default().contains("Decomposing"));
+            assert_eq!(orch.last_user_prompt().as_deref(), Some("请拆解步骤并输出架构报告"));
+        });
+
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&ws);
         let _ = fs::remove_dir_all(&state);
     }
 }

@@ -710,4 +710,60 @@ impl FocusDeckApp {
             }
         }
     }
+
+    /// v2.2 AGY Output: Structured Markdown Artifact Document Reader Sheet (`create_artifact`).
+    pub(crate) fn render_artifact_reader_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if let Some((title, rel_path, md)) = self.artifact_reader_modal.clone() {
+            let mut close = false;
+            egui::Window::new("agy_artifact_reader")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(680.0)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        pill_badge(ui, p, "Artifact", Tone::Brand);
+                        ui.label(RichText::new(&title).color(p.fg).strong().size(15.2));
+                        ui.label(RichText::new(&rel_path).monospace().color(p.fg_subtle).size(11.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "×").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("agy_artifact_reader_scroll")
+                        .max_height(460.0)
+                        .show(ui, |ui| {
+                            rich_markdown_block(ui, p, &md);
+                        });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if btn_primary(ui, p, "复制 Markdown").clicked() {
+                            ctx.copy_text(md.clone());
+                            self.set_toast("已复制文档 Markdown 到剪贴板");
+                        }
+                        if btn_secondary(ui, p, "在资源管理器中定位").clicked() {
+                            let full = self.orch.workspace_dir().join(&rel_path);
+                            match focusdeck_core::tools::desktop::reveal_in_file_manager(&full) {
+                                Ok(m) => self.set_toast(m),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "关闭").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                });
+            if close {
+                self.artifact_reader_modal = None;
+            }
+        }
+    }
 }

@@ -327,6 +327,47 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "update_steps",
+                "description": "向用户展示实时多步骤执行进度清单（AGY 级 Live Checklist）。复杂任务分 3~8 步并在推进时实时更新状态。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "steps": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": { "type": "string" },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "done", "failed"] }
+                                },
+                                "required": ["title", "status"]
+                            }
+                        }
+                    },
+                    "required": ["steps"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "create_artifact",
+                "description": "生成结构化 Markdown 文档产物（架构方案、分析报告、验收说明等），在对话中以可点击阅读的 Artifact 卡片呈现，避免长文本刷屏。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "filename": { "type": "string" },
+                        "summary": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["title", "content"]
+                }
+            }
+        }),
     ];
 
     if allow_shell {

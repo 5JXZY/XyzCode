@@ -4,20 +4,20 @@ use crate::state::{FocusDeckApp, InspectorTab, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_accent, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, btn_stable_busy,
-    hairline_divider, orca_icon_action, orca_pane_tab, orca_send_circle_btn, orca_user_bubble,
-    orca_worker_update_card, pill_badge, rich_markdown_block, studio_text_input, truncate_chars,
-    NavIcon, Tone,
+    extract_file_line_refs, hairline_divider, orca_icon_action, orca_pane_tab,
+    orca_send_circle_btn, orca_user_bubble, orca_worker_update_card, paint_orca_spinner,
+    pill_badge, rich_markdown_block, studio_text_input, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::oracle::{MoveCondition, MoveStatus};
 use focusdeck_core::professions::get_profession;
 use focusdeck_core::tools::{
-    desktop::{paste_clipboard_image_attachment, run_desktop_screenshot},
+    desktop::{paste_clipboard_image_attachment, reveal_in_file_manager, run_desktop_screenshot},
     load_image_attachment,
 };
 use focusdeck_core::types::{
-    provider_presets, ComputeProfile, ComputeSpec, InteractionMode, Task, TaskStatus,
+    provider_presets, ComputeProfile, ComputeSpec, InteractionMode, PlanStep, Task, TaskStatus,
     COORDINATOR_SESSION_ID,
 };
 
@@ -647,28 +647,112 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     }
                                 }
 
+                                // AGY-Style Persisted Plan Steps Checklist Card (when agent invoked `update_steps`)
+                                if !m.plan_steps.is_empty() {
+                                    render_plan_steps_card(ui, p, &m.plan_steps, false);
+                                    ui.add_space(6.0);
+                                }
+
                                 rich_markdown_block(ui, p, &m.content);
 
-                                // Clickable File Preview Chips for workspace files mentioned inside assistant reply
-                                let mentioned_files: Vec<String> = self
-                                    .flat_files
-                                    .iter()
-                                    .filter(|f| f.len() >= 5 && m.content.contains(f.as_str()))
-                                    .take(4)
-                                    .cloned()
-                                    .collect();
-                                if !mentioned_files.is_empty() {
+                                // AGY-Style Structured Artifact Cards (`create_artifact` -> 1-click Document Reader!)
+                                if !m.artifacts.is_empty() {
+                                    ui.add_space(6.0);
+                                    for art in &m.artifacts {
+                                        Frame::NONE
+                                            .fill(p.card)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .stroke(Stroke::new(1.0_f32, p.accent_border))
+                                            .inner_margin(Margin::symmetric(11, 8))
+                                            .show(ui, |ui| {
+                                                let total_w = ui.available_width();
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(total_w);
+                                                    ui.horizontal(|ui| {
+                                                        pill_badge(ui, p, "文档产物", Tone::Brand);
+                                                        let title_w = (total_w - 204.0).max(80.0);
+                                                        ui.allocate_ui_with_layout(
+                                                            Vec2::new(title_w, 22.0),
+                                                            egui::Layout::left_to_right(Align::Center),
+                                                            |ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(&art.title)
+                                                                            .color(p.fg)
+                                                                            .strong()
+                                                                            .size(12.2),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            },
+                                                        );
+                                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                            if btn_ghost(ui, p, "定位").clicked() {
+                                                                let full = self.orch.workspace_dir().join(&art.path);
+                                                                match reveal_in_file_manager(&full) {
+                                                                    Ok(msg) => self.set_toast(msg),
+                                                                    Err(e) => self.set_toast(e),
+                                                                }
+                                                            }
+                                                            if btn_accent(ui, p, "打开阅读").clicked() {
+                                                                let full = self.orch.workspace_dir().join(&art.path);
+                                                                let md = std::fs::read_to_string(&full)
+                                                                    .unwrap_or_else(|e| format!("无法读取文档 `{}`: {}", art.path, e));
+                                                                self.artifact_reader_modal = Some((art.title.clone(), art.path.clone(), md));
+                                                            }
+                                                        });
+                                                    });
+                                                    if !art.summary.is_empty() {
+                                                        ui.add_space(3.0);
+                                                        ui.label(
+                                                            RichText::new(&art.summary)
+                                                                .color(p.fg_muted)
+                                                                .size(10.8),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        ui.add_space(4.0);
+                                    }
+                                }
+
+                                // Clickable File:Line Jump Chips for workspace files mentioned inside assistant reply
+                                let mentioned_refs = extract_file_line_refs(&m.content, &self.flat_files, 4);
+                                if !mentioned_refs.is_empty() {
                                     ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                                        for mf in mentioned_files {
+                                        for (mf, line_opt) in mentioned_refs {
                                             let short = mf.rsplit('/').next().unwrap_or(&mf);
-                                            if btn_ghost(ui, p, &format!("↗ {}", short))
-                                                .on_hover_text(format!("点击在右侧检查器直接预览 {}", mf))
+                                            let chip_lbl = match line_opt {
+                                                Some(ln) => format!("↗ {}:{}", short, ln),
+                                                None => format!("↗ {}", short),
+                                            };
+                                            if btn_ghost(ui, p, &chip_lbl)
+                                                .on_hover_text(format!("点击在右侧检查器预览 {}", mf))
                                                 .clicked()
                                             {
                                                 if let Ok(txt) = std::fs::read_to_string(self.orch.workspace_dir().join(&mf)) {
-                                                    self.preview_file = Some((mf, txt.chars().take(6000).collect()));
+                                                    let snippet = if let Some(target_ln) = line_opt {
+                                                        let start = target_ln.saturating_sub(12).max(1);
+                                                        txt.lines()
+                                                            .enumerate()
+                                                            .skip(start - 1)
+                                                            .take(60)
+                                                            .map(|(i, l)| {
+                                                                let ln = i + 1;
+                                                                if ln == target_ln {
+                                                                    format!(">>> {:>4} | {}", ln, l)
+                                                                } else {
+                                                                    format!("    {:>4} | {}", ln, l)
+                                                                }
+                                                            })
+                                                            .collect::<Vec<_>>()
+                                                            .join("\n")
+                                                    } else {
+                                                        txt.chars().take(6000).collect()
+                                                    };
+                                                    self.preview_file = Some((mf, snippet));
                                                     self.inspector_open = true;
                                                     self.inspector_tab = InspectorTab::FilesAndCkpt;
                                                 }
@@ -723,6 +807,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                                         }
                                                     }
                                                     ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 6.0;
                                                         ui.label(
                                                             RichText::new(format!("  {}ms · {}", tc.duration_ms, tc.status))
                                                                 .monospace()
@@ -730,6 +815,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                                                 .size(10.2),
                                                         );
                                                         if saved > 0 {
+                                                            ui.label(RichText::new("·").color(p.fg_subtle).size(10.2));
                                                             ui.label(
                                                                 RichText::new(format!("ACI -{} chars", saved))
                                                                     .monospace()
@@ -795,14 +881,45 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                             Err(e) => self.set_toast(format!("存入银行失败: {}", e)),
                                         }
                                     }
+                                    if !is_busy && btn_ghost(ui, p, "↻ 重答")
+                                        .on_hover_text("基于上一条用户指令重新生成本轮回答")
+                                        .clicked()
+                                    {
+                                        if let Some(prev_q) = self.orch.last_user_prompt() {
+                                            self.send_chat_async(prev_q, ctx);
+                                        }
+                                    }
+                                    let hit_limit = m.turn_metrics.as_ref().map(|tm| tm.hit_step_limit).unwrap_or(false)
+                                        || m.content.contains("手动停止生成")
+                                        || m.content.contains("步数上限");
+                                    if !is_busy && hit_limit && btn_accent(ui, p, "▸ 继续")
+                                        .on_hover_text("从当前进度无缝继续执行剩余步骤")
+                                        .clicked()
+                                    {
+                                        self.send_chat_async("请从刚才中止/达到步数上限的位置无缝继续完成剩余任务。".into(), ctx);
+                                    }
+                                    let metrics_note = if let Some(ref tm) = m.turn_metrics {
+                                        let sec = tm.duration_ms as f64 / 1000.0;
+                                        let k_tau = tm.weighted_tau as f64 / 1000.0;
+                                        if tm.cached_tokens > 0 {
+                                            format!(" · {:.1}k τ (缓存 {}%) · {:.1}s", k_tau, tm.cache_hit_pct(), sec)
+                                        } else if tm.weighted_tau > 0 {
+                                            format!(" · {:.1}k τ · {:.1}s", k_tau, sec)
+                                        } else {
+                                            format!(" · {:.1}s", sec)
+                                        }
+                                    } else {
+                                        String::new()
+                                    };
                                     ui.label(
                                         RichText::new(format!(
-                                            "{} · Turn #{}",
+                                            "{} · Turn #{}{}",
                                             m.model_label.as_deref().unwrap_or("Pure Rust"),
-                                            m.turn
+                                            m.turn,
+                                            metrics_note
                                         ))
                                         .color(p.fg_subtle)
-                                        .size(10.8),
+                                        .size(10.6),
                                     );
                                     if m.compacted {
                                         pill_badge(ui, p, "0.6E 软压", Tone::Neutral);
@@ -833,12 +950,20 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         if is_busy {
                             let preview = self.orch.streaming_preview.lock().map(|s| s.clone()).unwrap_or_default();
                             let live_reason = self.orch.streaming_reasoning.lock().map(|s| s.clone()).unwrap_or_default();
+                            let live_steps = self.orch.live_plan_steps.lock().map(|s| s.clone()).unwrap_or_default();
+                            let live_tools = self.orch.live_tool_calls.lock().map(|s| s.clone()).unwrap_or_default();
                             let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
+                            let t_now = ui.input(|i| i.time);
+
                             ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                                ui.painter().circle_stroke(r.center(), 4.0, Stroke::new(1.6_f32, p.warning));
-                                ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg_muted).size(12.0));
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                paint_orca_spinner(ui.painter(), r.center(), 5.0, p.accent, t_now);
+                                ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg).strong().size(12.0));
                             });
+                            if !live_steps.is_empty() {
+                                ui.add_space(5.0);
+                                render_plan_steps_card(ui, p, &live_steps, true);
+                            }
                             if !live_reason.is_empty() {
                                 ui.add_space(4.0);
                                 Frame::NONE
@@ -847,10 +972,32 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     .stroke(Stroke::new(1.0_f32, p.border))
                                     .inner_margin(Margin::symmetric(9, 5))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("思考中…").color(p.fg_subtle).strong().size(10.6));
+                                        ui.label(RichText::new("深度思考中…").color(p.fg_subtle).strong().size(10.6));
                                         let tail: String = live_reason.chars().rev().take(360).collect::<String>().chars().rev().collect();
                                         ui.label(RichText::new(tail).color(p.fg_subtle).size(10.6));
                                     });
+                            }
+                            if !live_tools.is_empty() {
+                                ui.add_space(4.0);
+                                for lt in live_tools.iter().rev().take(5).rev() {
+                                    ui.horizontal(|ui| {
+                                        if lt.status == "running" {
+                                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                            paint_orca_spinner(ui.painter(), r.center(), 3.6, p.warning, t_now);
+                                            ui.label(RichText::new(format!("{} (执行中…)", lt.name)).monospace().color(p.fg).size(11.0));
+                                        } else {
+                                            let c = if lt.status == "done" { p.success } else { p.danger };
+                                            let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                            ui.painter().circle_filled(r.center(), 3.0, c);
+                                            ui.label(
+                                                RichText::new(format!("{} · {}ms", lt.name, lt.duration_ms))
+                                                    .monospace()
+                                                    .color(p.fg_muted)
+                                                    .size(10.8),
+                                            );
+                                        }
+                                    });
+                                }
                             }
                             if !preview.is_empty() {
                                 ui.add_space(6.0);
@@ -1258,6 +1405,23 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
                                 }
 
+                                // v2.2 AGY Output: Configurable Max Autonomous Steps cycle (`15 / 25 / 40 / 60` steps)
+                                let cur_steps = self.orch.max_agent_steps();
+                                if ui.add(
+                                    egui::Button::new(RichText::new(format!("{}步▾", cur_steps)).color(p.fg_muted).size(10.4))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                ).on_hover_text("每轮最大自主工具步数（点击轮换 15 / 25 / 40 / 60 步）").clicked() {
+                                    let next_steps = match cur_steps {
+                                        0..=15 => 25,
+                                        16..=25 => 40,
+                                        26..=40 => 60,
+                                        _ => 15,
+                                    };
+                                    let _ = self.orch.set_max_agent_steps(next_steps);
+                                    self.set_toast(format!("每轮最大自主工具步数已调整为：{} 步", next_steps));
+                                }
+
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     let has_text = !self.chat_input.trim().is_empty();
                                     if is_busy {
@@ -1362,4 +1526,49 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
             });
     }
 
+}
+
+/// Renders an AGY-style Live/Persisted Plan Execution Checklist Card cleanly inside the chat stream.
+fn render_plan_steps_card(ui: &mut egui::Ui, p: &Palette, steps: &[PlanStep], is_live: bool) {
+    let done_cnt = steps.iter().filter(|s| s.status == "done").count();
+    Frame::NONE
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, if is_live { p.accent } else { p.border }))
+        .inner_margin(Margin::symmetric(11, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                pill_badge(ui, p, if is_live { "执行清单 · 进行中" } else { "执行清单" }, if is_live { Tone::Brand } else { Tone::Neutral });
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} / {} 完成", done_cnt, steps.len()))
+                            .color(if done_cnt == steps.len() { p.success_fg } else { p.fg_muted })
+                            .strong()
+                            .size(10.8),
+                    );
+                });
+            });
+            ui.add_space(5.0);
+            for st in steps {
+                let (mark, col) = match st.status.as_str() {
+                    "done" => ("✓", p.success_fg),
+                    "in_progress" => ("●", p.accent_fg),
+                    "failed" => ("×", p.danger_fg),
+                    _ => ("○", p.fg_subtle),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(mark).color(col).strong().size(11.6));
+                    let txt = if st.status == "in_progress" {
+                        RichText::new(&st.title).color(p.fg).strong().size(11.6)
+                    } else if st.status == "done" {
+                        RichText::new(&st.title).color(p.fg_muted).size(11.4)
+                    } else {
+                        RichText::new(&st.title).color(p.fg_subtle).size(11.4)
+                    };
+                    ui.label(txt);
+                });
+            }
+        });
 }

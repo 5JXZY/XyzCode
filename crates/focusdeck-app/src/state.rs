@@ -149,8 +149,9 @@ pub(crate) struct FocusDeckApp {
     pub(crate) d_ssh_jump_host: String,
     pub(crate) speculative_queue_paused: bool,
 
-    // Digest modal
+    // Digest & AGY Artifact Reader modals
     pub(crate) digest_modal: Option<String>,
+    pub(crate) artifact_reader_modal: Option<(String, String, String)>, // (title, rel_path, markdown)
 
     // Diff / Files / Terminal / Memory
     pub(crate) diff_cache: (bool, String, Vec<FileDiff>),
@@ -249,7 +250,15 @@ impl FocusDeckApp {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let orch = FocusOrchestrator::open(None, None).expect("open focusdeck store");
+        let demo_agy = std::env::var("FOCUSDECK_SNAPSHOT_AGY_DEMO").ok().as_deref() == Some("1");
+        let state_override = if demo_agy {
+            let p = std::env::temp_dir().join("xyzcode_agy_demo_snap");
+            let _ = std::fs::remove_dir_all(&p);
+            Some(p)
+        } else {
+            None
+        };
+        let orch = FocusOrchestrator::open(state_override, None).expect("open focusdeck store");
 
         // Default to Fresh Editorial Ivory Light (`skillry.dev` aesthetic) unless user explicitly toggled Dark
         let saved_dark = orch
@@ -293,6 +302,68 @@ impl FocusDeckApp {
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
         let snapshot_force_floating_overlay =
             std::env::var("FOCUSDECK_SNAPSHOT_FLOAT").ok().as_deref() == Some("1");
+        if std::env::var("FOCUSDECK_SNAPSHOT_AGY_DEMO").ok().as_deref() == Some("1") {
+            use focusdeck_core::types::{ArtifactRef, ChatMessage, PlanStep, ToolCallRecord, TurnMetrics};
+            let _ = orch.store.soft_compact(COORDINATOR_SESSION_ID, 0);
+            let demo_msg = ChatMessage {
+                id: "msg_agy_demo_1".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 99,
+                role: "assistant".into(),
+                content: concat!(
+                    "> [!TIP] 实时思考、步骤清单、代码块一键复制、表格、文档产物与行号跳转已全部就绪。\n\n",
+                    "| 模块 | 能力 | 状态 |\n",
+                    "| :--- | :--- | :--- |\n",
+                    "| `agent.rs` | `update_steps` + `create_artifact` + 实时工具流 | 通过 |\n",
+                    "| `text.rs` | 代码块复制 + Callout + 表格 + `file:line` | 通过 |\n\n",
+                    "```rust\n",
+                    "pub fn done_steps(steps: &[PlanStep]) -> usize {\n",
+                    "    steps.iter().filter(|s| s.status == \"done\").count()\n",
+                    "}\n",
+                    "```\n\n",
+                    "- [x] 核验 crates/focusdeck-core/src/agent.rs:340 退避重试与 crates/focusdeck-app/src/widgets/text.rs:78 渲染\n"
+                ).into(),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![
+                    ToolCallRecord {
+                        id: "tc_demo_1".into(),
+                        name: "run_shell".into(),
+                        args_summary: r#"{"command":"cargo test --workspace"}"#.into(),
+                        result_summary: "41 passed; 0 failed; finished in 6.7s".into(),
+                        status: "done".into(),
+                        duration_ms: 6700,
+                        raw_output_chars: 9800,
+                        compressed_chars: 1120,
+                    },
+                ],
+                dispatched_task_ids: vec![],
+                model_label: Some("DeepSeek/deepseek-reasoner".into()),
+                reasoning_summary: Some(
+                    "1. 检查 agent.rs SSE 循环，加入 live_tool_calls 与 update_steps 实时推送。\n2. 升级 text.rs 支持代码块复制、Callout、表格与 file:line 跳转。".into()
+                ),
+                plan_steps: vec![
+                    PlanStep { title: "构建 update_steps 与 create_artifact 核心工具".into(), status: "done".into() },
+                    PlanStep { title: "升级 Markdown 富文本（复制代码/表格/Callout）".into(), status: "done".into() },
+                    PlanStep { title: "实拍浅色与深色原生 GPU 视觉验收".into(), status: "in_progress".into() },
+                ],
+                artifacts: vec![ArtifactRef {
+                    title: "XyzCode AGY 级输出对齐验收文档".into(),
+                    path: "README.md".into(),
+                    summary: "包含 6 大 AGY 输出组件设计、实测指标与使用说明".into(),
+                }],
+                turn_metrics: Some(TurnMetrics {
+                    weighted_tau: 1840,
+                    prompt_tokens: 4200,
+                    cached_tokens: 3360,
+                    completion_tokens: 420,
+                    duration_ms: 2840,
+                    hit_step_limit: false,
+                }),
+                compacted: false,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let _ = orch.store.append_message(&demo_msg);
+        }
 
         let cwd = orch.workspace_dir();
         let diff_cache = get_workspace_diff(&cwd);
@@ -365,7 +436,7 @@ impl FocusDeckApp {
             cmd_palette_idx: 0,
             cmd_palette_just_opened: show_cmd_palette,
             toast: Arc::new(Mutex::new(None)),
-            onboarding_dismissed: false,
+            onboarding_dismissed: demo_agy,
             ob_preset_idx: 0,
             ob_api_key: String::new(),
             chat_input: saved_draft.clone(),
@@ -423,6 +494,7 @@ impl FocusDeckApp {
             d_ssh_jump_host: String::new(),
             speculative_queue_paused: false,
             digest_modal: None,
+            artifact_reader_modal: None,
             diff_cache,
             rel_dir: String::new(),
             file_entries,

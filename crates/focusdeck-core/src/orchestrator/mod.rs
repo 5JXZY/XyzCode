@@ -74,8 +74,9 @@ use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
     provider_presets, ChatMessage, CliDriverInfo, ComputeSpec, CustomWorkflow, DeadEndEntry,
-    DecoupledTelemetry, InteractionMode, LedgerEntry, NotifyChannelConfig, PortableSettings,
-    ProviderConfig, ProviderKind, ReasoningEffort, COORDINATOR_SESSION_ID,
+    DecoupledTelemetry, InteractionMode, LedgerEntry, NotifyChannelConfig, PlanStep,
+    PortableSettings, ProviderConfig, ProviderKind, ReasoningEffort, ToolCallRecord,
+    COORDINATOR_SESSION_ID,
 };
 use anyhow::Result;
 use chrono::{Timelike, Utc};
@@ -111,6 +112,8 @@ pub struct FocusOrchestrator {
     pub aci_chars_saved: AtomicU64,
     pub streaming_preview: Mutex<String>,
     pub streaming_reasoning: Arc<Mutex<String>>,
+    pub live_tool_calls: Arc<Mutex<Vec<ToolCallRecord>>>,
+    pub live_plan_steps: Arc<Mutex<Vec<PlanStep>>>,
     pub live_heartbeat: Mutex<String>,
     pub terminal_history: Mutex<Vec<(String, String, i32)>>, // (command, full raw output, exit_code)
     pub terminal_blocks: Mutex<Vec<TerminalBlock>>,
@@ -170,6 +173,9 @@ impl FocusOrchestrator {
                 dispatched_task_ids: vec![],
                 model_label: Some("XyzCode".into()),
                 reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             };
@@ -198,6 +204,8 @@ impl FocusOrchestrator {
             aci_chars_saved: AtomicU64::new(0),
             streaming_preview: Mutex::new(String::new()),
             streaming_reasoning: Arc::new(Mutex::new(String::new())),
+            live_tool_calls: Arc::new(Mutex::new(Vec::new())),
+            live_plan_steps: Arc::new(Mutex::new(Vec::new())),
             live_heartbeat: Mutex::new(String::new()),
             terminal_history: Mutex::new(Vec::new()),
             terminal_blocks: Mutex::new(Vec::new()),
@@ -1977,5 +1985,26 @@ impl FocusOrchestrator {
         if let Ok(mut hb) = self.live_heartbeat.lock() {
             *hb = "正在停止本轮生成...".into();
         }
+    }
+
+    /// v2.2 AGY Output: Configurable max autonomous steps per turn (default 25, up to 60).
+    pub fn max_agent_steps(&self) -> usize {
+        self.store.get_guardrails().max_agent_steps.clamp(8, 60)
+    }
+
+    pub fn set_max_agent_steps(&self, steps: usize) -> Result<()> {
+        let mut g = self.store.get_guardrails();
+        g.max_agent_steps = steps.clamp(8, 60);
+        self.store.save_guardrails(&g)
+    }
+
+    /// v2.2 AGY Output: Finds the most recent user message text for 1-click Regenerate (`↻ 重答`).
+    pub fn last_user_prompt(&self) -> Option<String> {
+        self.store
+            .list_messages(COORDINATOR_SESSION_ID, false, 40)
+            .into_iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| m.content)
     }
 }

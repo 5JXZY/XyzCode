@@ -258,6 +258,8 @@ impl FocusOrchestrator {
             mcp_store: None,
             cancel_flag: None,
             reasoning_sink: None,
+            live_tool_calls: None,
+            live_steps: None,
         };
         let res = run_byok_agent(req, |_| {}, |_| {}).await;
         if res.ok && !res.content.trim().is_empty() {
@@ -324,6 +326,9 @@ impl FocusOrchestrator {
             dispatched_task_ids: vec![],
             model_label: Some("XyzCode /new-part".into()),
             reasoning_summary: None,
+            plan_steps: vec![],
+            artifacts: vec![],
+            turn_metrics: None,
             compacted: false,
             created_at: Utc::now().to_rfc3339(),
         };
@@ -335,6 +340,12 @@ impl FocusOrchestrator {
         }
         if let Ok(mut sr) = self.streaming_reasoning.lock() {
             sr.clear();
+        }
+        if let Ok(mut lt) = self.live_tool_calls.lock() {
+            lt.clear();
+        }
+        if let Ok(mut ls) = self.live_plan_steps.lock() {
+            ls.clear();
         }
         if let Ok(mut hb) = self.live_heartbeat.lock() {
             hb.clear();
@@ -418,6 +429,9 @@ impl FocusOrchestrator {
             dispatched_task_ids: vec![],
             model_label: None,
             reasoning_summary: None,
+            plan_steps: vec![],
+            artifacts: vec![],
+            turn_metrics: None,
             compacted: false,
             created_at: Utc::now().to_rfc3339(),
         };
@@ -451,6 +465,12 @@ impl FocusOrchestrator {
         }
         if let Ok(mut sr) = self.streaming_reasoning.lock() {
             sr.clear();
+        }
+        if let Ok(mut lt) = self.live_tool_calls.lock() {
+            lt.clear();
+        }
+        if let Ok(mut ls) = self.live_plan_steps.lock() {
+            ls.clear();
         }
 
         // 0-Token Habit Learner: silently track repeatable phrases across sessions
@@ -487,6 +507,9 @@ impl FocusOrchestrator {
                 dispatched_task_ids: vec![],
                 model_label: Some(format!("CLI: {}", cli_id)),
                 reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -579,7 +602,7 @@ impl FocusOrchestrator {
                 allow_dispatch: mode == InteractionMode::Steward && role_mode.allow_dispatch,
                 enforce_guardrails: g.enforce_high_stakes,
                 protect_existing_tests: g.protect_existing_tests,
-                max_steps: if mode == InteractionMode::Direct { 20 } else { 16 },
+                max_steps: g.max_agent_steps.clamp(8, 60),
                 token_cap_tau: g.task_token_hard_cap_tau,
                 steer_queue: Some(Arc::clone(&self.steer_queue)),
                 vault: Some(Arc::clone(&self.secrets_vault)),
@@ -590,6 +613,8 @@ impl FocusOrchestrator {
                 mcp_store: Some(Arc::clone(&self.store)),
                 cancel_flag: Some(Arc::clone(&self.coordinator_cancel)),
                 reasoning_sink: Some(Arc::clone(&self.streaming_reasoning)),
+                live_tool_calls: Some(Arc::clone(&self.live_tool_calls)),
+                live_steps: Some(Arc::clone(&self.live_plan_steps)),
             };
 
             let orch_ref = Arc::clone(self);
@@ -721,6 +746,9 @@ impl FocusOrchestrator {
                 dispatched_task_ids: dispatched_ids,
                 model_label: Some(label),
                 reasoning_summary: res.reasoning_summary,
+                plan_steps: res.plan_steps,
+                artifacts: res.artifacts,
+                turn_metrics: Some(res.turn_metrics),
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -736,6 +764,9 @@ impl FocusOrchestrator {
                 dispatched_task_ids: vec![],
                 model_label: Some("XyzCode System".into()),
                 reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -764,6 +795,12 @@ impl FocusOrchestrator {
         if let Ok(mut sr) = self.streaming_reasoning.lock() {
             sr.clear();
         }
+        if let Ok(mut lt) = self.live_tool_calls.lock() {
+            lt.clear();
+        }
+        if let Ok(mut ls) = self.live_plan_steps.lock() {
+            ls.clear();
+        }
         if let Ok(mut hb) = self.live_heartbeat.lock() {
             hb.clear();
         }
@@ -791,6 +828,7 @@ fn build_coordinator_system_prompt(
         format!("你是 XyzCode (纯 Rust 原生专注工作台) 常驻 AI 管家，当前职业场景：{}。", profession_name),
         format!("当前工作区：{}", cwd.to_string_lossy()),
         mode_desc.to_string(),
+        "【AGY 级输出规范】面对 3 步以上的复杂任务，优先调用 `update_steps` 向用户展示实时步骤进度清单并在推进中同步更新状态；需要输出长篇架构设计、分析汇总或验收报告时，调用 `create_artifact` 生成可阅读的文档卡片而非在聊天中刷屏；回复中善用标题、Markdown 表格、代码块、GitHub 提示框 (`> [!TIP]`) 与精准文件路径。".to_string(),
         format!("【职业硬约束】\n{}", hard_constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n")),
     ];
     if !capability_section.trim().is_empty() {

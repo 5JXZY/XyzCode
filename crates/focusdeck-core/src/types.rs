@@ -244,6 +244,41 @@ pub struct ToolCallRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: String, // pending | in_progress | done | failed
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactRef {
+    pub title: String,
+    pub path: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TurnMetrics {
+    pub weighted_tau: u64,
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub completion_tokens: u64,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub hit_step_limit: bool,
+}
+
+impl TurnMetrics {
+    pub fn cache_hit_pct(&self) -> u32 {
+        let total_in = self.prompt_tokens.max(self.cached_tokens);
+        if total_in == 0 {
+            0
+        } else {
+            ((self.cached_tokens as f64 / total_in as f64) * 100.0).round() as u32
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
     pub session_id: String,
@@ -256,6 +291,12 @@ pub struct ChatMessage {
     pub model_label: Option<String>,
     #[serde(default)]
     pub reasoning_summary: Option<String>,
+    #[serde(default)]
+    pub plan_steps: Vec<PlanStep>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactRef>,
+    #[serde(default)]
+    pub turn_metrics: Option<TurnMetrics>,
     pub compacted: bool,
     pub created_at: String,
 }
@@ -651,6 +692,10 @@ pub struct NotifyChannelConfig {
     pub created_at: String,
 }
 
+fn default_max_agent_steps() -> usize {
+    25
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardrailSettings {
     pub auto_verify: bool,
@@ -659,6 +704,8 @@ pub struct GuardrailSettings {
     pub enforce_high_stakes: bool,
     pub auto_worktree_on_overlap: bool,
     pub max_auto_reworks: u32,
+    #[serde(default = "default_max_agent_steps")]
+    pub max_agent_steps: usize,
     pub task_token_hard_cap_tau: u64,
     pub soft_compact_ratio: f64,
     pub desktop_popup_enabled: bool,
@@ -674,6 +721,7 @@ impl Default for GuardrailSettings {
             enforce_high_stakes: true,
             auto_worktree_on_overlap: true,
             max_auto_reworks: 3,
+            max_agent_steps: default_max_agent_steps(),
             task_token_hard_cap_tau: DEFAULT_TASK_TOKEN_HARD_CAP_TAU,
             soft_compact_ratio: DEFAULT_SOFT_COMPACT_RATIO,
             desktop_popup_enabled: true,

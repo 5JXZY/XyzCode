@@ -412,6 +412,8 @@ impl FocusOrchestrator {
                 mcp_store: Some(Arc::clone(&self.store)),
                 cancel_flag: None,
                 reasoning_sink: None,
+                live_tool_calls: None,
+                live_steps: None,
             };
             let res = run_byok_agent(req, |_| {}, |_| {}).await;
             task.token_ledger.uncached_input += res.usage.uncached_input;

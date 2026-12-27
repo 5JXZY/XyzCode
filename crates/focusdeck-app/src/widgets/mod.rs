@@ -16,7 +16,10 @@ pub use orca::{
     app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
     orca_sub_row, orca_user_bubble, orca_worker_update_card, theme_toggle_pill,
 };
-pub use text::{middle_ellipsis, rich_markdown_block, syntax_highlight_code_job, truncate_chars};
+pub use text::{
+    extract_file_line_refs, middle_ellipsis, rich_markdown_block, syntax_highlight_code_job,
+    truncate_chars,
+};
 
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
