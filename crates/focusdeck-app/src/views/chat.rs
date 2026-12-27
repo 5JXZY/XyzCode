@@ -11,7 +11,6 @@ use crate::widgets::{
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::oracle::{MoveCondition, MoveStatus};
-use focusdeck_core::professions::get_profession;
 use focusdeck_core::tools::{
     desktop::{paste_clipboard_image_attachment, reveal_in_file_manager, run_desktop_screenshot},
     load_image_attachment,
@@ -397,35 +396,50 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     .max_height(feed_h)
                     .stick_to_bottom(msgs.len() > 1 || is_busy)
                     .show(ui, |ui| {
-                        // Calm Agent Context Header + P1-5 Role Mode Capsules + P0-2 Rules Chip + P2-8 RepoMap Toggle
+                        // Sleek Single-Row Segmented Role Control (`Code | Arch | Debug | Review | TDD`) + Rules + RepoMap
                         let active_role = self.orch.active_role_mode();
                         let role_modes = self.orch.list_role_modes();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 3.6, p.accent);
-                            ui.label(RichText::new("主会话").color(p.fg).strong().size(12.2));
-                            let prof = get_profession(&self.orch.profession_id());
-                            ui.label(RichText::new(format!("· {}", prof.name)).color(p.fg_subtle).size(11.2));
-
-                            // Compact Role Mode selector chips (Code / Arch / Debug / Review / TDD)
-                            for rm in role_modes.iter().take(5) {
-                                let is_cur = rm.id == active_role.id;
-                                let btn = if is_cur {
-                                    btn_accent(ui, p, &rm.short_tag)
-                                } else {
-                                    btn_ghost(ui, p, &rm.short_tag)
-                                };
-                                if btn.on_hover_text(format!("{} — {}", rm.name, rm.tagline)).clicked() && !is_cur {
-                                    if let Ok(m) = self.orch.set_active_role_mode(&rm.id) {
-                                        self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline));
-                                    }
-                                }
-                            }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            Frame::NONE
+                                .fill(p.tab_strip)
+                                .corner_radius(CornerRadius::same(8))
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(Margin::symmetric(3, 2))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        for rm in role_modes.iter().take(5) {
+                                            let is_cur = rm.id == active_role.id;
+                                            let btn = ui.add(
+                                                egui::Button::new(
+                                                    RichText::new(&rm.short_tag)
+                                                        .color(if is_cur { Color32::WHITE } else { p.fg_muted })
+                                                        .strong()
+                                                        .size(10.6),
+                                                )
+                                                .fill(if is_cur { p.accent } else { Color32::TRANSPARENT })
+                                                .stroke(Stroke::NONE)
+                                                .corner_radius(CornerRadius::same(6)),
+                                            );
+                                            if btn.on_hover_text(format!("{} — {}", rm.name, rm.tagline)).clicked() && !is_cur {
+                                                if let Ok(m) = self.orch.set_active_role_mode(&rm.id) {
+                                                    self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline));
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
 
                             // P0-2 Project Rules live count pill
                             let rule_lbl = format!("规则 {}/{}", self.rules_report.active_count, self.rules_report.discovered.len());
-                            if btn_ghost(ui, p, &rule_lbl)
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(&rule_lbl).color(p.fg_muted).size(10.6))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(6)),
+                                )
                                 .on_hover_text("自动兼容 AGENTS.md / .cursorrules / .xyzcode/rules，点击查看与配置")
                                 .clicked()
                             {
@@ -435,13 +449,18 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
 
                             // P2-8 Pure-Rust RepoMap toggle
                             let rmap_on = self.orch.repo_map_attached();
-                            let rmap_btn = if rmap_on {
-                                btn_accent(ui, p, "骨架 ✓")
-                            } else {
-                                btn_ghost(ui, p, "骨架")
-                            };
+                            let rmap_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(if rmap_on { "骨架 ✓" } else { "骨架" })
+                                        .color(if rmap_on { p.accent_fg } else { p.fg_muted })
+                                        .size(10.6),
+                                )
+                                .fill(if rmap_on { p.accent_surface } else { Color32::TRANSPARENT })
+                                .stroke(if rmap_on { Stroke::new(1.0_f32, p.accent_border) } else { Stroke::NONE })
+                                .corner_radius(CornerRadius::same(6)),
+                            );
                             if rmap_btn
-                                .on_hover_text("P2-8 纯 Rust 零依赖 RepoMap 代码骨架：点击开启/关闭自动附带，右键或 /repomap 预览")
+                                .on_hover_text("P2-8 纯 Rust 零依赖 RepoMap 代码骨架：点击开启/关闭自动附带，/repomap 预览")
                                 .clicked()
                             {
                                 let next = !rmap_on;
@@ -579,19 +598,46 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             ui.add_space(12.0);
                         }
 
-                        // DS-Bot `#4715`: sleek 1-click toggle pill for compacted/archived history turns
+                        // Editorial centered hairline section separator for compacted/archived history turns
                         if archived_hidden_count > 0 {
+                            ui.add_space(6.0);
+                            let hist_lbl = if self.show_archived_chat {
+                                format!("收起前序 {} 条历史", archived_hidden_count)
+                            } else {
+                                format!("已折叠 {} 条前序历史 · 点击展开", archived_hidden_count)
+                            };
+                            let avail_w = ui.available_width().max(120.0);
+                            let (row_r, _) = ui.allocate_exact_size(Vec2::new(avail_w, 22.0), Sense::hover());
+                            let mid_y = row_r.center().y;
+                            ui.painter().line_segment(
+                                [egui::pos2(row_r.left(), mid_y), egui::pos2(row_r.right(), mid_y)],
+                                Stroke::new(1.0_f32, p.divider),
+                            );
+                            let pill_w = 186.0_f32.min(avail_w - 24.0);
+                            let pill_r = egui::Rect::from_center_size(row_r.center(), Vec2::new(pill_w, 20.0));
+                            let resp = ui.interact(pill_r, ui.id().with("archived_hist_pill"), Sense::click());
+                            ui.painter().rect_filled(
+                                pill_r,
+                                CornerRadius::same(10),
+                                if resp.hovered() { p.hover_bg } else { p.canvas },
+                            );
+                            ui.painter().rect_stroke(
+                                pill_r,
+                                CornerRadius::same(10),
+                                Stroke::new(1.0_f32, p.border),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                pill_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                hist_lbl,
+                                egui::FontId::proportional(10.6),
+                                if resp.hovered() { p.fg } else { p.fg_subtle },
+                            );
+                            if resp.clicked() {
+                                self.show_archived_chat = !self.show_archived_chat;
+                            }
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                let hist_lbl = if self.show_archived_chat {
-                                    format!("收起前序 {} 条已折叠历史", archived_hidden_count)
-                                } else {
-                                    format!("已折叠 {} 条前序分节历史 · 点击展开", archived_hidden_count)
-                                };
-                                if btn_ghost(ui, p, &hist_lbl).clicked() {
-                                    self.show_archived_chat = !self.show_archived_chat;
-                                }
-                            });
                         }
 
                         // Borderless Orca Message Stream + AGY Collapsible Thinking Drawer + Expandable Tool Cards!
@@ -606,19 +652,19 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                         let is_open = self.expanded_thinking_msgs.contains(&m.id);
                                         let chars = think_txt.chars().count();
                                         let caret = if is_open { "▾" } else { "▸" };
-                                        Frame::NONE
+                                        let drawer = Frame::NONE
                                             .fill(p.card_elevated)
-                                            .corner_radius(CornerRadius::same(8))
-                                            .stroke(Stroke::new(1.0_f32, p.border))
-                                            .inner_margin(Margin::symmetric(9, 5))
+                                            .corner_radius(CornerRadius::same(9))
+                                            .stroke(Stroke::new(1.0_f32, if is_open { p.accent_border } else { p.border }))
+                                            .inner_margin(Margin { left: 12, right: 10, top: 6, bottom: 6 })
                                             .show(ui, |ui| {
                                                 ui.vertical(|ui| {
                                                     ui.set_width(ui.available_width());
                                                     if ui
                                                         .add(
                                                             egui::Label::new(
-                                                                RichText::new(format!("{} 思考过程 ({} 字)", caret, chars))
-                                                                    .color(p.fg_muted)
+                                                                RichText::new(format!("{} 思考过程 · {} 字", caret, chars))
+                                                                    .color(if is_open { p.fg } else { p.fg_muted })
                                                                     .strong()
                                                                     .size(11.0),
                                                             )
@@ -643,6 +689,15 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                                     }
                                                 });
                                             });
+                                        let dr = drawer.response.rect;
+                                        ui.painter().rect_filled(
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(dr.left() + 1.0, dr.top() + 5.0),
+                                                Vec2::new(2.5, (dr.height() - 10.0).max(8.0)),
+                                            ),
+                                            CornerRadius::same(2),
+                                            if is_open { p.accent } else { p.accent_border },
+                                        );
                                         ui.add_space(6.0);
                                     }
                                 }
@@ -1250,15 +1305,26 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     ui.add_space(6.0);
                 }
 
-                // Skillry-inspired Crisp Elevated Pill Composer
+                // Apple/Linear-Grade Elevated Floating Pill Composer with Soft Ambient Shadow & Focus Ring
                 let comp_id = ui.make_persistent_id("orca_composer_input");
                 let focused = ctx.memory(|m| m.has_focus(comp_id));
+                let composer_shadow = egui::Shadow {
+                    offset: [0, 4],
+                    blur: if p.is_dark { 18 } else { 14 },
+                    spread: 0,
+                    color: if p.is_dark {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 110)
+                    } else {
+                        Color32::from_rgba_unmultiplied(15, 23, 42, 16)
+                    },
+                };
                 Frame::NONE
                     .fill(p.card)
                     .corner_radius(CornerRadius::same(16))
+                    .shadow(composer_shadow)
                     .stroke(Stroke::new(
                         if focused { 1.4_f32 } else { 1.0_f32 },
-                        if focused { p.fg } else { p.border_strong },
+                        if focused { p.accent } else { p.border_strong },
                     ))
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
@@ -1286,7 +1352,9 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 let _ = self.orch.store.set_meta("ui_chat_draft", &self.last_saved_draft);
                             }
 
-                            ui.add_space(6.0);
+                            ui.add_space(5.0);
+                            hairline_divider(ui, p);
+                            ui.add_space(5.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 ui.spacing_mut().button_padding = Vec2::new(3.0, 2.0);
@@ -1543,6 +1611,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
 /// Renders an AGY-style Live/Persisted Plan Execution Checklist Card cleanly inside the chat stream.
 fn render_plan_steps_card(ui: &mut egui::Ui, p: &Palette, steps: &[PlanStep], is_live: bool) {
     let done_cnt = steps.iter().filter(|s| s.status == "done").count();
+    let ratio = if steps.is_empty() {
+        0.0_f32
+    } else {
+        (done_cnt as f32 / steps.len() as f32).clamp(0.0, 1.0)
+    };
     Frame::NONE
         .fill(p.card)
         .corner_radius(CornerRadius::same(10))
@@ -1562,6 +1635,18 @@ fn render_plan_steps_card(ui: &mut egui::Ui, p: &Palette, steps: &[PlanStep], is
                 });
             });
             ui.add_space(5.0);
+            let bar_w = ui.available_width().max(40.0);
+            let (bar_r, _) = ui.allocate_exact_size(Vec2::new(bar_w, 3.5), Sense::hover());
+            ui.painter().rect_filled(bar_r, CornerRadius::same(2), p.tab_strip);
+            if ratio > 0.0 {
+                let fill_r = egui::Rect::from_min_size(bar_r.min, Vec2::new((bar_w * ratio).max(6.0), 3.5));
+                ui.painter().rect_filled(
+                    fill_r,
+                    CornerRadius::same(2),
+                    if done_cnt == steps.len() { p.success } else { p.accent },
+                );
+            }
+            ui.add_space(6.0);
             for st in steps {
                 let (mark, col) = match st.status.as_str() {
                     "done" => ("✓", p.success_fg),

@@ -66,6 +66,15 @@ pub fn app_rail_icon_btn(
                 Stroke::new(1.0_f32, p.accent_border),
                 egui::StrokeKind::Inside,
             );
+            // Arc/Linear-inspired sleek 3px vertical Seafoam Mint active indicator pill on far-left edge
+            pnt.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left() - 5.0, rect.center().y - 8.0),
+                    Vec2::new(3.0, 16.0),
+                ),
+                CornerRadius::same(2),
+                p.accent,
+            );
         }
         let col = if active {
             p.accent

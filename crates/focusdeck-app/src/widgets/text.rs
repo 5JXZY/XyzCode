@@ -119,56 +119,74 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             let full_code = code_lines.join("\n");
             let fake_path = format!("snippet.{}", if lang.is_empty() { "txt" } else { lang });
             Frame::NONE
-                .fill(p.card_elevated)
-                .corner_radius(CornerRadius::same(9))
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(10))
                 .stroke(Stroke::new(1.0_f32, p.border))
-                .inner_margin(Margin::symmetric(10, 7))
+                .inner_margin(Margin::ZERO)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    // Top header bar: Language badge + 1-click Copy Code button
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(lang.to_ascii_uppercase())
-                                .monospace()
-                                .color(p.fg_subtle)
-                                .strong()
-                                .size(9.8),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("复制代码").color(p.fg_muted).size(10.2))
-                                        .fill(p.card)
-                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                        .corner_radius(CornerRadius::same(5)),
-                                )
-                                .on_hover_text("一键复制整段代码到剪贴板")
-                                .clicked()
-                            {
-                                ui.ctx().copy_text(full_code.clone());
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    egui::ScrollArea::horizontal()
-                        .id_salt(format!("md_code_h_{}_{}", block_idx, code_lines.len()))
+                    // Two-tone macOS/AGY header band: Language pill + 1-click Copy Code button
+                    Frame::NONE
+                        .fill(p.tab_strip)
+                        .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+                        .inner_margin(Margin::symmetric(10, 5))
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            for (ln, cl) in code_lines.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if code_lines.len() >= 3 {
-                                        ui.label(
-                                            RichText::new(format!("{:>2}", ln + 1))
-                                                .monospace()
-                                                .color(p.fg_subtle)
-                                                .size(10.2),
-                                        );
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(lang.to_ascii_uppercase())
+                                        .monospace()
+                                        .color(p.fg_muted)
+                                        .strong()
+                                        .size(9.8),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("复制代码").color(p.fg_muted).size(10.0))
+                                                .fill(p.card)
+                                                .stroke(Stroke::new(1.0_f32, p.border))
+                                                .corner_radius(CornerRadius::same(5)),
+                                        )
+                                        .on_hover_text("一键复制整段代码到剪贴板")
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(full_code.clone());
                                     }
-                                    let job = syntax_highlight_code_job(p, &fake_path, cl, p.fg);
-                                    ui.add(egui::Label::new(job));
                                 });
-                            }
+                            });
+                        });
+                    let div_w = ui.available_width().max(20.0);
+                    let (dr, _) = ui.allocate_exact_size(Vec2::new(div_w, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [egui::pos2(dr.left(), dr.center().y), egui::pos2(dr.right(), dr.center().y)],
+                        Stroke::new(1.0_f32, p.divider),
+                    );
+                    Frame::NONE
+                        .fill(if p.is_dark { p.canvas } else { p.card })
+                        .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 })
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt(format!("md_code_h_{}_{}", block_idx, code_lines.len()))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.5;
+                                    for (ln, cl) in code_lines.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                            if code_lines.len() >= 3 {
+                                                ui.label(
+                                                    RichText::new(format!("{:>2}", ln + 1))
+                                                        .monospace()
+                                                        .color(p.fg_subtle)
+                                                        .size(10.0),
+                                                );
+                                            }
+                                            let job = syntax_highlight_code_job(p, &fake_path, cl, p.fg);
+                                            ui.add(egui::Label::new(job));
+                                        });
+                                    }
+                                });
                         });
                 });
             ui.add_space(6.0);
@@ -261,9 +279,9 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             let col_n = header.len().max(1);
             Frame::NONE
                 .fill(p.card)
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(9))
                 .stroke(Stroke::new(1.0_f32, p.border))
-                .inner_margin(Margin::symmetric(8, 6))
+                .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal()
@@ -272,10 +290,10 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                             egui::Grid::new(ui.make_persistent_id(format!("md_tbl_{}_{}", i, col_n)))
                                 .num_columns(col_n)
                                 .striped(true)
-                                .spacing([14.0, 5.0])
+                                .spacing([16.0, 6.0])
                                 .show(ui, |ui| {
                                     for h in &header {
-                                        ui.label(RichText::new(h).color(p.fg).strong().size(11.6));
+                                        ui.label(RichText::new(h).color(p.fg).strong().size(11.4));
                                     }
                                     ui.end_row();
                                     for row in &rows {

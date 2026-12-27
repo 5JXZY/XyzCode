@@ -155,9 +155,11 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
 
                 for f in files {
                     let is_collapsed = self.collapsed_diff_files.contains(&f.path);
-                    // Orca File Header Strip (`▾ src/checkout/total.ts     +2 -4  撤销`)
+                    ui.add_space(6.0);
+                    // Crisp Apple/Linear File Diff Header Strip (`▾ src/checkout/total.ts     +2 -4  撤销`)
                     Frame::NONE
                         .fill(p.tab_strip)
+                        .stroke(Stroke::new(1.0_f32, p.border))
                         .inner_margin(Margin::symmetric(12, 6))
                         .show(ui, |ui| {
                             ui.allocate_ui(Vec2::new((pane_w - 24.0).max(140.0), 22.0), |ui| {
