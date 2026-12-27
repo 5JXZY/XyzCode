@@ -328,10 +328,17 @@ pub fn load_embedded_window_icon() -> Option<egui::IconData> {
     })
 }
 
-pub fn load_brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let bytes = include_bytes!("../icon-180.png");
-    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    let color_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.into_raw());
-    Some(ctx.load_texture("focusdeck_brand_logo", color_img, egui::TextureOptions::LINEAR))
+pub fn load_brand_logo_textures(
+    ctx: &egui::Context,
+) -> (Option<egui::TextureHandle>, Option<egui::TextureHandle>) {
+    fn load_one(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+        let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+        let (w, h) = img.dimensions();
+        let color_img =
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.into_raw());
+        Some(ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR))
+    }
+    let light = load_one(ctx, "xyzcode_brand_logo_light", include_bytes!("../icon-light-180.png"));
+    let dark = load_one(ctx, "xyzcode_brand_logo_dark", include_bytes!("../icon-dark-180.png"));
+    (light, dark)
 }

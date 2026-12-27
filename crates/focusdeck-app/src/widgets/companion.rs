@@ -2,6 +2,7 @@
 //! Renders 10 distinct body silhouettes × 10 head features × 10 appendages × 8 evolution stage ornaments.
 //! Zero external PNG/GIF bloat — calm, tactile human-crafted visual restraint.
 
+use super::luxury_egg::paint_luxury_collectible_egg;
 use super::{btn_ghost, truncate_chars};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -249,37 +250,20 @@ pub fn paint_species_creature_tiered(
         }
     }
 
-    // Stage 0: Hatchable Digital Egg vs Stage 1..7: Living Creature
+    // Stage 0: Museum-Grade Luxury Collectible Digital Egg vs Stage 1..7: Living Creature
     if sp.body == BodyShape::EggOvoid || sp.stage == EvolutionStage::Egg {
-        let wobble = (t * (if stage_progress >= 0.85 { 9.0 } else { 2.8 })).sin()
-            * (if hovered || stage_progress >= 0.85 { 2.2 } else { 0.8 });
-        painter.circle_filled(Pos2::new(c.x, c.y + radius * 0.15), radius * 0.64, primary);
-        painter.circle_filled(Pos2::new(c.x + wobble * 0.35, c.y - radius * 0.16), radius * 0.52, primary);
-        // Gloss highlight
-        painter.circle_filled(
-            Pos2::new(c.x - radius * 0.20, c.y - radius * 0.26),
-            radius * 0.13,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 115),
+        paint_luxury_collectible_egg(
+            painter,
+            c,
+            radius,
+            sp.family,
+            stage_progress,
+            action,
+            time_secs,
+            hovered,
+            show_heart,
+            evolve_flash,
         );
-        // Family signature stripe & dots
-        painter.line_segment(
-            [Pos2::new(c.x - radius * 0.50, c.y + radius * 0.08), Pos2::new(c.x + radius * 0.50, c.y + radius * 0.08)],
-            Stroke::new(2.0_f32, accent),
-        );
-        // Glowing hatching cracks as XP approaches 100!
-        if stage_progress > 0.20 {
-            let crack_c = Color32::from_rgb(255, 244, 206);
-            painter.line_segment(
-                [Pos2::new(c.x - radius * 0.10, c.y - radius * 0.28), Pos2::new(c.x + radius * 0.06, c.y - radius * 0.10)],
-                Stroke::new(1.5_f32, crack_c),
-            );
-            if stage_progress > 0.55 {
-                painter.line_segment(
-                    [Pos2::new(c.x + radius * 0.06, c.y - radius * 0.10), Pos2::new(c.x - radius * 0.08, c.y + radius * 0.06)],
-                    Stroke::new(1.5_f32, crack_c),
-                );
-            }
-        }
     } else {
         // Head Feature (10 distinct silhouettes)
         match sp.head {
@@ -696,8 +680,8 @@ pub fn paint_pet_overlays(
     }
 }
 
-/// Paints a fresh pastel sunlit meadow backdrop (inspired by Skillry's Sunny Cat Hop / Corgi Meadow Dash).
-/// Adapts gently to real local time (Dawn / Day / Dusk / Night) while always staying crisp & cozy!
+/// Paints a serene New Zealand Highland Misty Meadow backdrop (muted sage/moss hills + alpine mist + twilight fireflies).
+/// Strictly clipped inside `rect` — zero neon green, harmonizes seamlessly with our luxury collectible eggs & V07/V10 logos!
 pub fn paint_sunlit_meadow(
     painter: &egui::Painter,
     rect: Rect,
@@ -705,31 +689,32 @@ pub fn paint_sunlit_meadow(
     time_secs: f64,
     compact: bool,
 ) {
-    // Strictly clip sky, clouds, hills, trees & grass inside `rect` so nothing ever spills outside!
     let painter = painter.with_clip_rect(rect);
     let t = time_secs as f32;
     let w = rect.width();
     let h = rect.height();
-    let horizon_y = rect.top() + h * (if compact { 0.68 } else { 0.72 });
+    let horizon_y = rect.top() + h * (if compact { 0.66 } else { 0.70 });
 
-    // 1. Pure Coastal-Morning Sky Bands (ZERO yellow/beige — crisp sky blue -> mist white horizon!)
-    let (sky_top, sky_mid, hill_col, grass_top, grass_bot, sun_col) = if is_dark {
+    // Muted New Zealand Highland Pasture Palette (Alpine Sage Mist in Light / Milford Sound Twilight in Dark)
+    let (sky_top, sky_mid, hill_far, hill_near, grass_top, grass_bot, sun_col) = if is_dark {
         (
-            Color32::from_rgb(16, 28, 42),
-            Color32::from_rgb(24, 40, 56),
-            Color32::from_rgb(32, 62, 68),
-            Color32::from_rgb(34, 82, 74),
-            Color32::from_rgb(24, 64, 58),
-            Color32::from_rgb(228, 242, 255),
+            Color32::from_rgb(20, 36, 33),  // #142421 Milford pine twilight
+            Color32::from_rgb(30, 52, 46),  // #1E342E misty valley
+            Color32::from_rgb(34, 58, 50),  // #223A32 distant ridge
+            Color32::from_rgb(26, 46, 40),  // #1A2E28 near slope
+            Color32::from_rgb(22, 40, 34),  // #162822 twilight pasture
+            Color32::from_rgb(15, 29, 25),  // #0F1D19 deep pine base
+            Color32::from_rgb(236, 224, 186),
         )
     } else {
         (
-            Color32::from_rgb(212, 238, 255), // #D4EEFF crystal azure sky
-            Color32::from_rgb(241, 250, 255), // #F1FAFF breezy mist-white horizon
-            Color32::from_rgb(198, 232, 224), // #C6E8E0 fresh seafoam-mint distant hills
-            Color32::from_rgb(186, 234, 192), // #BAEAC0 spring fresh emerald lawn
-            Color32::from_rgb(158, 220, 168), // #9EDCA8 lush spring meadow base
-            Color32::from_rgb(255, 244, 190), // #FFF4BE bright morning sun
+            Color32::from_rgb(212, 226, 221), // #D4E2DD alpine glacier mist sky
+            Color32::from_rgb(232, 240, 236), // #E8F0EC breezy pearl horizon
+            Color32::from_rgb(164, 186, 170), // #A4BAAA muted sage distant hill
+            Color32::from_rgb(126, 152, 134), // #7E9886 NZ highland sage slope
+            Color32::from_rgb(104, 132, 112), // #688470 morandi meadow lawn
+            Color32::from_rgb(78, 104, 86),   // #4E6856 rich moss foreground
+            Color32::from_rgb(248, 234, 198), // #F8EAC6 soft warm morning sun
         )
     };
 
@@ -737,63 +722,35 @@ pub fn paint_sunlit_meadow(
     let mid_r = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + h * 0.34), Pos2::new(rect.right(), horizon_y + 4.0));
     painter.rect_filled(mid_r, CornerRadius::ZERO, sky_mid);
 
-    // 2. Soft Sun / Moon + Glow
-    let sun_c = Pos2::new(rect.left() + w * (if compact { 0.80 } else { 0.22 }), rect.top() + h * 0.24);
-    painter.circle_filled(sun_c, if compact { 12.0 } else { 20.0 }, Color32::from_rgba_unmultiplied(sun_col.r(), sun_col.g(), sun_col.b(), 65));
-    painter.circle_filled(sun_c, if compact { 6.5 } else { 11.0 }, sun_col);
+    // 2. Soft Warm Dawn Halo (Light) or Quiet Moonlit Glow + Firefly Motes (Dark)
+    let sun_c = Pos2::new(rect.left() + w * (if compact { 0.82 } else { 0.22 }), rect.top() + h * 0.22);
+    painter.circle_filled(sun_c, if compact { 8.5 } else { 20.0 }, Color32::from_rgba_unmultiplied(sun_col.r(), sun_col.g(), sun_col.b(), 36));
+    painter.circle_filled(sun_c, if compact { 3.2 } else { 7.5 }, Color32::from_rgba_unmultiplied(sun_col.r(), sun_col.g(), sun_col.b(), 135));
 
-    // 3. Drifting Fluffy Clouds (or subtle stars in dark mode)
-    let cloud_col = if is_dark {
-        Color32::from_rgba_unmultiplied(210, 226, 238, 34)
+    // 3. Soft Drifting Alpine Mist / Waitomo Fireflies
+    if is_dark {
+        for i in 0..(if compact { 3 } else { 6 }) {
+            let fx = rect.left() + w * (0.14 + (i as f32 * 0.16) % 0.78);
+            let fy = rect.top() + h * (0.20 + ((i * 3) as f32 * 0.11) % 0.38) + (t * 1.4 + i as f32).sin() * 2.5;
+            let a = (85.0 + 75.0 * (t * 2.1 + i as f32 * 1.3).sin().abs()) as u8;
+            painter.circle_filled(Pos2::new(fx, fy), if compact { 1.2 } else { 1.7 }, Color32::from_rgba_unmultiplied(212, 240, 224, a));
+        }
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-    };
-    let drift1 = ((t * 6.0) % (w + 40.0)) - 20.0;
-    let cy1 = rect.top() + h * 0.22;
-    painter.circle_filled(Pos2::new(rect.left() + drift1, cy1), if compact { 5.5 } else { 8.5 }, cloud_col);
-    painter.circle_filled(Pos2::new(rect.left() + drift1 + 7.0, cy1 - 2.0), if compact { 6.5 } else { 10.0 }, cloud_col);
-    painter.circle_filled(Pos2::new(rect.left() + drift1 + 14.0, cy1), if compact { 5.0 } else { 7.5 }, cloud_col);
-
-    if !compact {
-        let drift2 = (((t * 4.0) + w * 0.55) % (w + 40.0)) - 20.0;
-        let cy2 = rect.top() + h * 0.30;
-        painter.circle_filled(Pos2::new(rect.left() + drift2, cy2), 7.0, cloud_col);
-        painter.circle_filled(Pos2::new(rect.left() + drift2 + 8.0, cy2 - 2.0), 8.5, cloud_col);
-        painter.circle_filled(Pos2::new(rect.left() + drift2 + 16.0, cy2), 6.5, cloud_col);
+        let mist_col = Color32::from_rgba_unmultiplied(255, 255, 255, 130);
+        let drift = ((t * 4.0) % (w + 48.0)) - 24.0;
+        let cy1 = rect.top() + h * 0.24;
+        painter.circle_filled(Pos2::new(rect.left() + drift, cy1), if compact { 5.0 } else { 8.0 }, mist_col);
+        painter.circle_filled(Pos2::new(rect.left() + drift + 8.0, cy1 - 1.5), if compact { 6.0 } else { 9.5 }, mist_col);
+        painter.circle_filled(Pos2::new(rect.left() + drift + 16.0, cy1), if compact { 4.5 } else { 7.0 }, mist_col);
     }
 
-    // 4. Gentle Low Rolling Distant Hills (rising softly ~16px above the meadow horizon, leaving 70% bright open sky!)
-    let hill_r1 = w * 0.32;
-    let hill_r2 = w * 0.36;
-    painter.circle_filled(Pos2::new(rect.left() + w * 0.24, horizon_y + hill_r1 - h * 0.16), hill_r1, hill_col);
-    painter.circle_filled(Pos2::new(rect.left() + w * 0.76, horizon_y + hill_r2 - h * 0.14), hill_r2, hill_col);
+    // 4. Layered New Zealand Rolling Highland Hills (gentle natural curvature)
+    let hill_r1 = w * 0.44;
+    let hill_r2 = w * 0.50;
+    painter.circle_filled(Pos2::new(rect.left() + w * 0.26, horizon_y + hill_r1 - h * 0.18), hill_r1, hill_far);
+    painter.circle_filled(Pos2::new(rect.left() + w * 0.78, horizon_y + hill_r2 - h * 0.14), hill_r2, hill_near);
 
-    // 5. Cute Rounded Meadow Trees (on larger pasture canvas)
-    if !compact {
-        let tree_trunk = Color32::from_rgb(154, 122, 92);
-        let tree_leaf = if is_dark { Color32::from_rgb(74, 118, 82) } else { Color32::from_rgb(144, 192, 116) };
-        for tx_frac in [0.10_f32, 0.88_f32] {
-            let tx = rect.left() + w * tx_frac;
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(tx - 2.5, horizon_y - 16.0), Vec2::new(5.0, 18.0)),
-                CornerRadius::same(1),
-                tree_trunk,
-            );
-            painter.circle_filled(Pos2::new(tx, horizon_y - 22.0), 11.0, tree_leaf);
-            painter.circle_filled(Pos2::new(tx - 6.0, horizon_y - 17.0), 7.5, tree_leaf);
-            painter.circle_filled(Pos2::new(tx + 6.0, horizon_y - 17.0), 7.5, tree_leaf);
-        }
-        // Subtle floating collectible star sparkles (exact Skillry Sunny Cat Hop vibe!)
-        let star_col = Color32::from_rgb(246, 206, 92);
-        for (i, sx_f) in [0.34_f32, 0.64_f32].iter().enumerate() {
-            let sy = rect.top() + h * 0.44 + (t * 2.2 + i as f32 * 1.4).sin() * 3.0;
-            let sx = rect.left() + w * *sx_f;
-            painter.circle_filled(Pos2::new(sx, sy), 3.0, star_col);
-            painter.circle_stroke(Pos2::new(sx, sy), 3.0, Stroke::new(0.8_f32, Color32::from_rgb(198, 146, 44)));
-        }
-    }
-
-    // 6. Sunlit Fresh Meadow Lawn
+    // 5. Lush Muted Meadow Floor
     let lawn_top = Rect::from_min_max(Pos2::new(rect.left(), horizon_y), Pos2::new(rect.right(), rect.bottom()));
     painter.rect_filled(lawn_top, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, grass_top);
     let lawn_bot = Rect::from_min_max(Pos2::new(rect.left(), horizon_y + (rect.bottom() - horizon_y) * 0.48), Pos2::new(rect.right(), rect.bottom()));

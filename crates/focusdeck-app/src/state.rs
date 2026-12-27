@@ -1,6 +1,6 @@
 //! FocusDeckApp state container, persisted UI preferences, workspace refresh & local `/` command router.
 
-use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_texture, Palette};
+use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_textures, Palette};
 use eframe::egui;
 use focusdeck_core::companion::EvolutionStage;
 use focusdeck_core::context_bank::BankCategory;
@@ -58,7 +58,8 @@ pub(crate) enum CompanionHallTab {
 pub(crate) struct FocusDeckApp {
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) orch: Arc<FocusOrchestrator>,
-    pub(crate) logo_tex: Option<egui::TextureHandle>,
+    pub(crate) logo_light_tex: Option<egui::TextureHandle>,
+    pub(crate) logo_dark_tex: Option<egui::TextureHandle>,
     pub(crate) dark_mode: bool,
     pub(crate) palette: Palette,
     pub(crate) tab: MainTab,
@@ -229,7 +230,7 @@ impl FocusDeckApp {
 
         let palette = Palette::from_dark(dark_mode);
         apply_studio_theme(&cc.egui_ctx, &palette);
-        let logo_tex = load_brand_logo_texture(&cc.egui_ctx);
+        let (logo_light_tex, logo_dark_tex) = load_brand_logo_textures(&cc.egui_ctx);
         let initial_tab = match std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() {
             Some("cockpit") => MainTab::Cockpit,
             Some("workers") => MainTab::Workers,
@@ -287,7 +288,8 @@ impl FocusDeckApp {
         Self {
             rt,
             orch,
-            logo_tex,
+            logo_light_tex,
+            logo_dark_tex,
             dark_mode,
             palette,
             tab: initial_tab,

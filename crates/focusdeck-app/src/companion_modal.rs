@@ -3,19 +3,20 @@
 use crate::state::{CompanionHallTab, FocusDeckApp};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_pet_overlays,
-    paint_species_creature, paint_species_creature_tiered, paint_sunlit_meadow, species_colors,
-    studio_text_input, studio_toggle_row, truncate_chars,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, egg_craft_badge, egg_luxury_palette,
+    egg_narrative_whisper, hairline_divider, paint_pet_overlays, paint_species_creature,
+    paint_species_creature_tiered, paint_sunlit_meadow, pill_badge, species_colors,
+    studio_text_input, studio_toggle_row, truncate_chars, Tone,
 };
 use focusdeck_core::pet_retention::PetAccessory;
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::{CompanionAction, EvolutionStage, PetMotionTier};
 use focusdeck_core::pet_dex::{
     all_pet_species, get_species_by_id, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
 };
 
 impl FocusDeckApp {
-    /// Clean 10-Family Digital Egg Selection & Hatchery Ceremony.
+    /// Museum-Grade 10-Family Collectible Digital Egg Sanctuary & Hatchery Ceremony.
     pub(crate) fn render_companion_adopt_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -24,56 +25,113 @@ impl FocusDeckApp {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(680.0)
+            .default_width(720.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("选择一枚数码蛋 · 10 大血统 · 240 种进化形态").color(p.fg).strong().size(15.5));
+                    ui.label(
+                        RichText::new("典藏数码蛋孵化殿 · 10 大手工釉艺血统 · 240 种进化形态")
+                            .color(p.fg)
+                            .strong()
+                            .size(15.2),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_ghost(ui, p, "×").clicked() {
                             self.show_companion_adopt = false;
                         }
                     });
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("选定一枚初始数码蛋放进孵化巢。随着编码与验收积累能量，它会破壳孵化为真正的宠物，并沿你的开发基因在 240 种形态中逐阶进化。")
-                        .color(p.fg_muted)
-                        .size(12.0),
-                );
+                ui.add_space(6.0);
+
+                // Hero Spotlight Card for Currently Selected Collectible Egg
+                let sel_fam = self.adopt_egg_family;
+                let sel_sp = resolve_species(sel_fam, EvolutionStage::Egg, &Default::default());
+                let (_, _, _, ornament_col, _) = egg_luxury_palette(sel_fam);
+                Frame::NONE
+                    .fill(p.card_elevated)
+                    .corner_radius(CornerRadius::same(14))
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (hero_rect, hero_r) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
+                            paint_sunlit_meadow(ui.painter(), hero_rect, p.is_dark, time_secs, true);
+                            paint_species_creature(
+                                ui.painter(),
+                                Pos2::new(hero_rect.center().x, hero_rect.center().y + 3.0),
+                                36.0,
+                                &sel_sp,
+                                0.80,
+                                CompanionAction::Idle,
+                                time_secs,
+                                0,
+                                hero_r.hovered(),
+                                true,
+                                false,
+                            );
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(sel_fam.egg_title()).color(p.fg).strong().size(16.0));
+                                    pill_badge(ui, p, egg_craft_badge(sel_fam), Tone::Brand);
+                                    pill_badge(ui, p, &format!("{}系 · 24 阶分支", sel_fam.label()), Tone::Neutral);
+                                });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(egg_narrative_whisper(sel_fam))
+                                        .color(p.fg_muted)
+                                        .size(12.0),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("性格倾向：{} · 真实工程 XP 满 100 或随时点击即可破壳", sel_fam.personality()))
+                                        .color(p.fg_subtle)
+                                        .size(11.0),
+                                );
+                            });
+                        });
+                    });
                 ui.add_space(10.0);
 
-                // Clean 5x2 grid of all 10 distinct Digital Eggs
+                // Clean 5x2 Collectible Pedestal Gallery of all 10 Luxury Digital Eggs
                 for row in PetFamily::ALL.chunks(5) {
                     ui.columns(5, |cols| {
                         for (ci, fam) in row.iter().enumerate() {
                             let sel = self.adopt_egg_family == *fam;
                             let sp = resolve_species(*fam, EvolutionStage::Egg, &Default::default());
-                            let (primary, _) = species_colors(&sp);
+                            let (_, _, _, fam_gold, _) = egg_luxury_palette(*fam);
                             let resp = Frame::NONE
                                 .fill(if sel { p.card_selected } else { p.card })
-                                .corner_radius(CornerRadius::same(8))
-                                .stroke(Stroke::new(if sel { 1.6_f32 } else { 1.0_f32 }, if sel { primary } else { p.border }))
+                                .corner_radius(CornerRadius::same(11))
+                                .stroke(Stroke::new(
+                                    if sel { 1.6_f32 } else { 1.0_f32 },
+                                    if sel { ornament_col } else { p.border },
+                                ))
                                 .inner_margin(Margin::symmetric(8, 8))
                                 .show(&mut cols[ci], |ui| {
                                     ui.vertical_centered(|ui| {
-                                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+                                        let (rect, r) = ui.allocate_exact_size(Vec2::new(98.0, 66.0), Sense::click());
+                                        paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs + (ci as f64) * 0.4, true);
                                         paint_species_creature(
                                             ui.painter(),
-                                            rect.center(),
-                                            21.0,
+                                            Pos2::new(rect.center().x, rect.center().y + 2.0),
+                                            23.0,
                                             &sp,
-                                            if sel { 0.72 } else { 0.28 },
+                                            if sel { 0.80 } else { 0.32 },
                                             if sel { CompanionAction::Celebrating } else { CompanionAction::Idle },
-                                            time_secs,
+                                            time_secs + (ci as f64) * 0.3,
                                             0,
                                             sel || r.hovered(),
                                             sel,
                                             false,
                                         );
-                                        ui.add_space(3.0);
+                                        ui.add_space(4.0);
                                         ui.label(RichText::new(fam.egg_title()).color(p.fg).strong().size(11.8));
-                                        ui.label(RichText::new(format!("{}系 · 24种", fam.label())).color(p.fg_subtle).size(10.0));
+                                        ui.label(
+                                            RichText::new(egg_craft_badge(*fam))
+                                                .color(if sel { fam_gold } else { p.fg_subtle })
+                                                .size(10.0),
+                                        );
                                         r
                                     })
                                     .inner
@@ -87,24 +145,12 @@ impl FocusDeckApp {
                     ui.add_space(6.0);
                 }
 
-                // Selected family quiet note
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{}（{}系）：{}",
-                        self.adopt_egg_family.egg_title(),
-                        self.adopt_egg_family.label(),
-                        self.adopt_egg_family.personality()
-                    ))
-                    .color(p.fg_muted)
-                    .size(11.4),
-                );
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("昵称").color(p.fg_muted).size(11.8));
+                    ui.label(RichText::new("蛋壳命名").color(p.fg_muted).size(11.8));
                     studio_text_input(ui, p, &mut self.adopt_egg_nickname, "可留空使用默认名", false, 160.0);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_primary(ui, p, "放入孵化巢").clicked() {
@@ -495,6 +541,9 @@ impl FocusDeckApp {
                         ui.horizontal(|ui| {
                             let shiny_mark = if st.shiny_species.contains(&sp.id) { " ✦" } else { "" };
                             ui.label(RichText::new(format!("#{:03} {}{}", sp.id, sp.name, shiny_mark)).color(p.fg).strong().size(17.0));
+                            if stage == EvolutionStage::Egg {
+                                pill_badge(ui, p, egg_craft_badge(st.family), Tone::Brand);
+                            }
                             ui.label(
                                 RichText::new(format!("· {} · {} · {}", stage.label(), st.nature.label(), sp.title))
                                     .color(p.fg_muted)

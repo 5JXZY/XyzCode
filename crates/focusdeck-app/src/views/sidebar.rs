@@ -37,13 +37,23 @@ impl FocusDeckApp {
             )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    // Brand Logo
-                    if let Some(ref tex) = self.logo_tex {
+                    // Dual-Theme Adaptive Brand Logo (Light: V07 鼠尾草晴岚 / Dark: V10 翡翠深谷双芒)
+                    let active_logo = if self.dark_mode {
+                        self.logo_dark_tex.as_ref().or(self.logo_light_tex.as_ref())
+                    } else {
+                        self.logo_light_tex.as_ref().or(self.logo_dark_tex.as_ref())
+                    };
+                    if let Some(tex) = active_logo {
                         ui.add(
                             egui::Image::new(tex)
-                                .fit_to_exact_size(Vec2::splat(26.0))
-                                .corner_radius(CornerRadius::same(6)),
-                        );
+                                .fit_to_exact_size(Vec2::splat(28.0))
+                                .corner_radius(CornerRadius::same(7)),
+                        )
+                        .on_hover_text(if self.dark_mode {
+                            "XyzCode · 翡翠深谷双芒徽标 (深色专属)"
+                        } else {
+                            "XyzCode · 鼠尾草晴岚徽标 (浅色专属)"
+                        });
                     }
                     ui.add_space(10.0);
 

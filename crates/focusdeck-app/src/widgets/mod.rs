@@ -1,6 +1,7 @@
 //! Core UI primitives: semantic tones, vector icons, spinners, cards, buttons, inputs, KPI tiles & toasts.
 
 mod companion;
+mod luxury_egg;
 mod orca;
 mod text;
 
@@ -8,6 +9,7 @@ pub use companion::{
     companion_sidebar_habitat, paint_pet_overlays, paint_species_creature,
     paint_species_creature_tiered, paint_sunlit_meadow, species_colors, CompanionHabitatEvent,
 };
+pub use luxury_egg::{egg_craft_badge, egg_luxury_palette, egg_narrative_whisper};
 pub use orca::{
     app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
     orca_sub_row, orca_user_bubble, orca_worker_update_card, theme_toggle_pill,
