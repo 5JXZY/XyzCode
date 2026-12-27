@@ -74,117 +74,119 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// 「焙火黑胡桃 · Roasted Espresso & Terracotta Amber」— Signature Warm Dark Studio Theme
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            shell: Color32::from_rgb(28, 28, 28),          // #1C1C1C Orca outer chrome
-            canvas: Color32::from_rgb(17, 17, 17),         // #111111 Orca floating workspace card
-            tab_strip: Color32::from_rgb(22, 22, 22),      // #161616 36px tab bar
-            card: Color32::from_rgb(26, 26, 26),           // #1A1A1A composer & worker cards
-            card_elevated: Color32::from_rgb(38, 38, 38),  // #262626 active tab / user bubble / btn
-            card_selected: Color32::from_rgb(44, 44, 44),  // #2C2C2C sidebar active row
-            input_bg: Color32::from_rgb(33, 33, 33),       // #212121 search bar & inputs
-            hover_bg: Color32::from_rgb(36, 36, 36),       // #242424 hover tint
+            shell: Color32::from_rgb(24, 20, 17),          // #181411 deep roasted espresso walnut
+            canvas: Color32::from_rgb(18, 15, 13),         // #120F0D warm obsidian cocoa canvas
+            tab_strip: Color32::from_rgb(27, 22, 18),      // #1B1612 warm smoked oak tab strip
+            card: Color32::from_rgb(31, 25, 21),           // #1F1915 warm roasted timber card
+            card_elevated: Color32::from_rgb(41, 33, 27),  // #29211B tactile bronze-tinted surface
+            card_selected: Color32::from_rgb(49, 38, 29),  // #31261D warm amber-tinted active row
+            input_bg: Color32::from_rgb(35, 28, 23),       // #231C17 recessed espresso well
+            hover_bg: Color32::from_rgb(39, 31, 25),       // #271F19 warm tactile hover
 
-            border: Color32::from_rgb(43, 43, 43),         // #2B2B2B subtle 1px hairline
-            border_strong: Color32::from_rgb(62, 62, 62),  // #3E3E3E interactive outline
-            divider: Color32::from_rgb(38, 38, 38),        // #262626 pane seam
+            border: Color32::from_rgb(52, 41, 33),         // #342921 warm antique bronze hairline
+            border_strong: Color32::from_rgb(76, 60, 47),  // #4C3C2F copper-bronze outline
+            divider: Color32::from_rgb(41, 33, 27),        // #29211B subtle warm seam
 
-            fg: Color32::from_rgb(238, 238, 238),          // #EEEEEE primary text
-            fg_muted: Color32::from_rgb(163, 163, 163),    // #A3A3A3 secondary text
-            fg_subtle: Color32::from_rgb(112, 112, 112),   // #707070 muted metadata & line nums
+            fg: Color32::from_rgb(245, 237, 228),          // #F5EDE4 warm ivory cream ink (zero harsh glare)
+            fg_muted: Color32::from_rgb(182, 165, 149),    // #B6A595 warm sandstone secondary ink
+            fg_subtle: Color32::from_rgb(129, 113, 99),    // #817163 warm taupe metadata & line nums
 
-            primary_bg: Color32::from_rgb(230, 230, 230),  // #E6E6E6 Orca inverted monochrome CTA
-            primary_fg: Color32::from_rgb(20, 20, 20),     // #141414
-            primary_hover: Color32::from_rgb(248, 248, 248),
+            primary_bg: Color32::from_rgb(232, 133, 74),   // #E8854A signature sunlit terracotta-amber CTA
+            primary_fg: Color32::from_rgb(22, 16, 12),     // #16100C crisp deep espresso ink
+            primary_hover: Color32::from_rgb(245, 154, 96),
 
-            accent: Color32::from_rgb(96, 165, 250),       // #60A5FA subtle blue unread dot
-            accent_surface: Color32::from_rgb(27, 36, 52),
-            accent_border: Color32::from_rgb(56, 86, 134),
-            accent_fg: Color32::from_rgb(147, 197, 253),
+            accent: Color32::from_rgb(229, 152, 94),       // #E5985E warm honey-copper accent
+            accent_surface: Color32::from_rgb(47, 32, 21), // #2F2015 deep amber glow pill
+            accent_border: Color32::from_rgb(122, 77, 45),
+            accent_fg: Color32::from_rgb(246, 184, 130),   // #F6B882 luminous honey text
 
-            success: Color32::from_rgb(34, 197, 94),       // #22C55E
-            success_surface: Color32::from_rgb(22, 39, 27),
-            success_fg: Color32::from_rgb(110, 231, 152),
+            success: Color32::from_rgb(101, 185, 130),     // #65B982 botanical warm sage green
+            success_surface: Color32::from_rgb(25, 40, 29),
+            success_fg: Color32::from_rgb(142, 219, 166),
 
-            warning: Color32::from_rgb(234, 179, 8),       // #EAB308 Orca working yellow
-            warning_surface: Color32::from_rgb(43, 35, 17),
-            warning_fg: Color32::from_rgb(250, 204, 21),
+            warning: Color32::from_rgb(242, 180, 84),      // #F2B454 warm harvest gold
+            warning_surface: Color32::from_rgb(51, 38, 19),
+            warning_fg: Color32::from_rgb(252, 206, 120),
 
-            orange: Color32::from_rgb(249, 115, 22),       // #F97316 Orca Needs-You orange
-            orange_surface: Color32::from_rgb(46, 28, 18),
-            orange_fg: Color32::from_rgb(253, 186, 116),
+            orange: Color32::from_rgb(235, 123, 62),       // #EB7B3E warm terracotta beacon
+            orange_surface: Color32::from_rgb(54, 30, 18),
+            orange_fg: Color32::from_rgb(252, 174, 124),
 
-            danger: Color32::from_rgb(239, 68, 68),
-            danger_surface: Color32::from_rgb(48, 22, 24),
-            danger_fg: Color32::from_rgb(252, 165, 165),
+            danger: Color32::from_rgb(224, 107, 88),       // #E06B58 warm vermilion crimson
+            danger_surface: Color32::from_rgb(54, 26, 22),
+            danger_fg: Color32::from_rgb(247, 158, 144),
 
-            purple_surface: Color32::from_rgb(37, 29, 54), // Orca AI-notes violet pill
-            purple_fg: Color32::from_rgb(196, 181, 253),
+            purple_surface: Color32::from_rgb(48, 31, 42), // #301F2A warm rose-plum AI note tint
+            purple_fg: Color32::from_rgb(226, 165, 202),
 
-            diff_add_bg: Color32::from_rgb(31, 46, 30),    // #1F2E1E Orca muted olive-green
-            diff_add_fg: Color32::from_rgb(154, 230, 160),
-            diff_del_bg: Color32::from_rgb(59, 25, 27),    // #3B191B Orca muted crimson
-            diff_del_fg: Color32::from_rgb(248, 162, 162),
-            diff_hunk_bg: Color32::from_rgb(28, 30, 34),   // #1C1E22 calm neutral hunk bar
-            diff_hunk_fg: Color32::from_rgb(142, 156, 178),
+            diff_add_bg: Color32::from_rgb(27, 40, 30),    // #1B281E warm olive-sage diff
+            diff_add_fg: Color32::from_rgb(165, 226, 174),
+            diff_del_bg: Color32::from_rgb(52, 26, 22),    // #341A16 warm terracotta diff
+            diff_del_fg: Color32::from_rgb(247, 166, 152),
+            diff_hunk_bg: Color32::from_rgb(33, 27, 22),   // #211B16 warm oak hunk bar
+            diff_hunk_fg: Color32::from_rgb(191, 158, 126),
         }
     }
 
+    /// 「温润羊皮纸 · Warm Parchment & Burnt Sienna」— Signature Warm Light Studio Theme
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            shell: Color32::from_rgb(243, 243, 243),       // #F3F3F3 Orca light shell frame
-            canvas: Color32::from_rgb(255, 255, 255),      // #FFFFFF pure white floating card
-            tab_strip: Color32::from_rgb(249, 249, 249),   // #F9F9F9
-            card: Color32::from_rgb(255, 255, 255),
-            card_elevated: Color32::from_rgb(240, 240, 240),
-            card_selected: Color32::from_rgb(231, 231, 231),
-            input_bg: Color32::from_rgb(237, 237, 237),
-            hover_bg: Color32::from_rgb(234, 234, 234),
+            shell: Color32::from_rgb(239, 232, 223),       // #EFE8DF tactile warm linen parchment
+            canvas: Color32::from_rgb(251, 248, 243),      // #FBF8F3 warm ivory art paper (zero stark glare)
+            tab_strip: Color32::from_rgb(244, 237, 227),   // #F4EDE3 warm oat paper tab strip
+            card: Color32::from_rgb(246, 240, 232),        // #F6F0E8 warm alabaster card
+            card_elevated: Color32::from_rgb(237, 228, 216),
+            card_selected: Color32::from_rgb(232, 219, 203), // #E8DBCB warm sand active row
+            input_bg: Color32::from_rgb(241, 234, 224),    // #F1EAE0 recessed parchment well
+            hover_bg: Color32::from_rgb(236, 227, 214),
 
-            border: Color32::from_rgb(227, 227, 227),      // #E3E3E3
-            border_strong: Color32::from_rgb(204, 204, 204),
-            divider: Color32::from_rgb(232, 232, 232),
+            border: Color32::from_rgb(221, 210, 196),      // #DDD2C4 warm sandstone hairline
+            border_strong: Color32::from_rgb(198, 181, 161),
+            divider: Color32::from_rgb(229, 219, 206),
 
-            fg: Color32::from_rgb(18, 18, 18),             // #121212
-            fg_muted: Color32::from_rgb(102, 102, 102),    // #666666
-            fg_subtle: Color32::from_rgb(140, 140, 140),   // #8C8C8C
+            fg: Color32::from_rgb(38, 30, 24),             // #261E18 deep roasted espresso ink
+            fg_muted: Color32::from_rgb(110, 94, 80),      // #6E5E50 warm umber secondary ink
+            fg_subtle: Color32::from_rgb(154, 138, 123),   // #9A8A7B warm stone metadata
 
-            primary_bg: Color32::from_rgb(23, 23, 23),     // #171717 Orca dark monochrome CTA
-            primary_fg: Color32::from_rgb(250, 250, 250),  // #FAFAFA
-            primary_hover: Color32::from_rgb(48, 48, 48),
+            primary_bg: Color32::from_rgb(201, 98, 44),    // #C9622C burnt terracotta sienna CTA
+            primary_fg: Color32::from_rgb(251, 248, 243),  // #FBF8F3 warm cream ink
+            primary_hover: Color32::from_rgb(180, 84, 34),
 
-            accent: Color32::from_rgb(37, 99, 235),
-            accent_surface: Color32::from_rgb(238, 244, 255),
-            accent_border: Color32::from_rgb(180, 206, 252),
-            accent_fg: Color32::from_rgb(29, 78, 216),
+            accent: Color32::from_rgb(196, 108, 48),       // #C46C30 warm copper accent
+            accent_surface: Color32::from_rgb(250, 235, 220),
+            accent_border: Color32::from_rgb(230, 185, 146),
+            accent_fg: Color32::from_rgb(158, 76, 28),
 
-            success: Color32::from_rgb(22, 163, 74),
-            success_surface: Color32::from_rgb(236, 252, 242),
-            success_fg: Color32::from_rgb(21, 128, 61),
+            success: Color32::from_rgb(47, 133, 79),       // #2F854F botanical forest sage
+            success_surface: Color32::from_rgb(234, 245, 235),
+            success_fg: Color32::from_rgb(38, 107, 63),
 
-            warning: Color32::from_rgb(202, 138, 4),
-            warning_surface: Color32::from_rgb(254, 249, 229),
-            warning_fg: Color32::from_rgb(161, 98, 7),
+            warning: Color32::from_rgb(189, 122, 18),      // #BD7A12 warm ochre gold
+            warning_surface: Color32::from_rgb(252, 242, 221),
+            warning_fg: Color32::from_rgb(146, 89, 10),
 
-            orange: Color32::from_rgb(234, 88, 12),
-            orange_surface: Color32::from_rgb(255, 243, 235),
-            orange_fg: Color32::from_rgb(194, 65, 12),
+            orange: Color32::from_rgb(209, 96, 36),
+            orange_surface: Color32::from_rgb(252, 236, 224),
+            orange_fg: Color32::from_rgb(168, 69, 20),
 
-            danger: Color32::from_rgb(220, 38, 38),
-            danger_surface: Color32::from_rgb(254, 240, 241),
-            danger_fg: Color32::from_rgb(185, 28, 28),
+            danger: Color32::from_rgb(186, 62, 48),        // #BA3E30 warm brick vermilion
+            danger_surface: Color32::from_rgb(252, 234, 230),
+            danger_fg: Color32::from_rgb(154, 46, 34),
 
-            purple_surface: Color32::from_rgb(245, 240, 255),
-            purple_fg: Color32::from_rgb(109, 40, 217),
+            purple_surface: Color32::from_rgb(246, 234, 240), // warm rose-plum paper pill
+            purple_fg: Color32::from_rgb(138, 56, 98),
 
-            diff_add_bg: Color32::from_rgb(233, 250, 237),
-            diff_add_fg: Color32::from_rgb(21, 101, 52),
-            diff_del_bg: Color32::from_rgb(254, 236, 238),
-            diff_del_fg: Color32::from_rgb(153, 27, 27),
-            diff_hunk_bg: Color32::from_rgb(244, 245, 247),
-            diff_hunk_fg: Color32::from_rgb(92, 102, 118),
+            diff_add_bg: Color32::from_rgb(234, 244, 232),
+            diff_add_fg: Color32::from_rgb(38, 104, 60),
+            diff_del_bg: Color32::from_rgb(251, 234, 229),
+            diff_del_fg: Color32::from_rgb(166, 52, 38),
+            diff_hunk_bg: Color32::from_rgb(242, 235, 225),
+            diff_hunk_fg: Color32::from_rgb(122, 100, 82),
         }
     }
 

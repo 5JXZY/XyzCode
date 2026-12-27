@@ -195,7 +195,7 @@ impl FocusDeckApp {    pub(crate) fn render_dispatch_modal(&mut self, ctx: &egui
                     ("digest", "生成零 Token 工作日报", "/digest"),
                     ("export_settings", "导出无密便携配置 (Orca settings.json)", "JSON"),
                     ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
-                    ("toggle_theme", "切换明暗主题：Orca Carbon ↔ Paper", "/theme"),
+                    ("toggle_theme", "切换明暗主题：焙火黑胡桃 ↔ 温润羊皮纸", "/theme"),
                     ("open_cockpit", "跳转到专注拍板台 (L2 金字塔门禁)", "Ctrl 2"),
                     ("open_goldmines", "跳转到 7 大金矿 & 存算分离北极星遥测", "Ctrl 4"),
                     ("open_providers", "跳转到 BYOK 模型配置 & 本机 CLI 驱动", "Ctrl 7"),

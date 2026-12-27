@@ -127,18 +127,18 @@ pub fn syntax_highlight_code_job(
 
     let (kw_col, str_col, num_col, type_col, cmt_col) = if p.is_dark {
         (
-            Color32::from_rgb(192, 132, 252), // violet keywords
-            Color32::from_rgb(251, 191, 118), // warm strings & inline code
-            Color32::from_rgb(125, 211, 252), // sky numbers
-            Color32::from_rgb(147, 197, 253), // blue types / headings
+            Color32::from_rgb(238, 146, 94),  // warm terracotta keywords
+            Color32::from_rgb(245, 206, 124), // sunlit honey strings
+            Color32::from_rgb(226, 152, 186), // warm rose-plum literals
+            Color32::from_rgb(154, 212, 168), // botanical sage types / headings
             p.fg_subtle,
         )
     } else {
         (
-            Color32::from_rgb(124, 58, 237),
-            Color32::from_rgb(180, 83, 9),
-            Color32::from_rgb(3, 105, 161),
-            Color32::from_rgb(29, 78, 216),
+            Color32::from_rgb(186, 78, 32),   // burnt sienna keywords
+            Color32::from_rgb(158, 102, 18),  // warm ochre strings
+            Color32::from_rgb(148, 54, 96),   // warm plum literals
+            Color32::from_rgb(42, 114, 68),   // botanical forest types / headings
             p.fg_subtle,
         )
     };

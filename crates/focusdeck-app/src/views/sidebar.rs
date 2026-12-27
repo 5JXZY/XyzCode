@@ -28,6 +28,7 @@ impl FocusDeckApp {
         // ====================================================================
         egui::SidePanel::left("orca_app_rail")
             .resizable(false)
+            .show_separator_line(false)
             .exact_width(44.0)
             .frame(
                 Frame::NONE
@@ -143,6 +144,7 @@ impl FocusDeckApp {
         if self.sidebar_open {
             egui::SidePanel::left("orca_bots_sidebar")
                 .resizable(false)
+                .show_separator_line(false)
                 .exact_width(234.0)
                 .frame(
                     Frame::NONE
@@ -150,10 +152,18 @@ impl FocusDeckApp {
                         .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 8 }),
                 )
                 .show(ctx, |ui| {
-                    // Top 28px Title Bar ("FocusDeck" + collapse + dispatch)
+                    // Top 28px Title Bar ("FocusDeck · Atelier" signature warm studio mark)
                     ui.horizontal(|ui| {
+                        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        ui.painter().circle_filled(dot_r.center(), 3.6, p.primary_bg);
                         ui.label(RichText::new("FocusDeck").color(p.fg).strong().size(13.8));
-                        ui.label(RichText::new("Rust").color(p.fg_subtle).size(11.0));
+                        Frame::NONE
+                            .fill(p.accent_surface)
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("ATELIER").monospace().color(p.accent_fg).size(8.8).strong());
+                            });
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if btn_ghost(ui, p, "+").on_hover_text("派发新任务 (Ctrl+K)").clicked() {
                                 self.show_dispatch_modal = true;

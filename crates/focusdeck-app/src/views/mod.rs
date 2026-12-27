@@ -109,6 +109,7 @@ impl eframe::App for FocusDeckApp {
         if self.inspector_open {
             egui::SidePanel::right("orca_right_inspector")
                 .resizable(true)
+                .show_separator_line(false)
                 .default_width(248.0)
                 .min_width(210.0)
                 .max_width(420.0)
@@ -157,11 +158,11 @@ impl eframe::App for FocusDeckApp {
                     .inner_margin(Margin { left: 2, right: 2, top: 6, bottom: 6 }),
             )
             .show(ctx, |ui| {
-                // The signature Orca Floating Rounded Dark/White Card
+                // Signature Amber Atelier Floating Workspace Card with subtle warm copper top light thread
                 let card_rect = ui.available_rect_before_wrap();
-                Frame::NONE
+                let card_resp = Frame::NONE
                     .fill(p.canvas)
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(11))
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .show(ui, |ui| {
                         ui.set_min_size(card_rect.size());
@@ -182,6 +183,19 @@ impl eframe::App for FocusDeckApp {
                             }
                         }
                     });
+                // Signature 1.5px warm sunlit copper light-thread along top rim of workspace card
+                let r = card_resp.response.rect;
+                ui.painter().line_segment(
+                    [egui::pos2(r.left() + 14.0, r.top() + 0.8), egui::pos2(r.right() - 14.0, r.top() + 0.8)],
+                    Stroke::new(
+                        1.5_f32,
+                        if p.is_dark {
+                            egui::Color32::from_rgba_unmultiplied(232, 133, 74, 110)
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(201, 98, 44, 95)
+                        },
+                    ),
+                );
             });
 
         // Floating Bottom-Right Toast

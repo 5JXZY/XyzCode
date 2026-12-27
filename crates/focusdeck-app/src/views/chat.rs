@@ -503,13 +503,16 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     ui.add_space(4.0);
                 }
 
-                // ORCA SIGNATURE COMPOSER BOX (`Ask anything, @ to mention files, / for commands`)
+                // AMBER ATELIER SIGNATURE COMPOSER BOX (warm copper focus glow!)
                 let comp_id = ui.make_persistent_id("orca_composer_input");
                 let focused = ctx.memory(|m| m.has_focus(comp_id));
                 Frame::NONE
                     .fill(p.card)
-                    .corner_radius(CornerRadius::same(12))
-                    .stroke(Stroke::new(1.0_f32, if focused { p.fg_subtle } else { p.border_strong }))
+                    .corner_radius(CornerRadius::same(13))
+                    .stroke(Stroke::new(
+                        if focused { 1.4_f32 } else { 1.0_f32 },
+                        if focused { p.primary_bg } else { p.border_strong },
+                    ))
                     .inner_margin(Margin::symmetric(13, 10))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
@@ -532,6 +535,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
 
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 if btn_ghost(ui, p, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
                                     self.show_dispatch_modal = true;
                                 }
@@ -570,9 +574,9 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 // Orca `🛡 Full access v` style Mode/Guardrail toggle with crisp vector Shield icon!
                                 let cur_mode = self.orch.mode();
                                 let mode_lbl = if cur_mode == InteractionMode::Steward {
-                                    "管家 K≥3 ▾"
+                                    "管家▾"
                                 } else {
-                                    "直聊 K=1 ▾"
+                                    "直聊▾"
                                 };
                                 let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
                                 if orca_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
@@ -592,10 +596,16 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     });
                                 }
 
-                                // F3: Explicit ComputeProfile cycle toggle (never guessed!)
+                                // F3: Explicit ComputeProfile cycle toggle (ultra-compact chip so all controls fit cleanly!)
                                 let cur_spec = self.orch.default_compute_spec();
+                                let compact_prof = match cur_spec.profile {
+                                    ComputeProfile::FsDirect => "L0",
+                                    ComputeProfile::LocalShell => "L1",
+                                    ComputeProfile::IsolatedWorktree => "L2",
+                                    ComputeProfile::RemoteSshGpu => "L3",
+                                };
                                 if ui.add(
-                                    egui::Button::new(RichText::new(format!("{} ▾", cur_spec.profile.short_tag())).color(p.fg_muted).size(11.2))
+                                    egui::Button::new(RichText::new(format!("{}▾", compact_prof)).color(p.fg_muted).size(10.8))
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE),
                                 ).on_hover_text(format!("显式算力附着档位（当前：{}），点击轮换 L0/L1/L2/L3", cur_spec.profile.label())).clicked() {
@@ -614,13 +624,19 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     self.set_toast(format!("显式算力档位已切换为：{}", next_prof.label()));
                                 }
 
-                                // Orca Reasoning Effort quick cycle (`推理:默认` / `低` / `中` / `高`)
+                                // Orca Reasoning Effort quick cycle (compact pill so zero overlap with Model ComboBox!)
                                 let cur_effort = self.orch.reasoning_effort();
+                                let eff_short = match cur_effort {
+                                    focusdeck_core::types::ReasoningEffort::Auto => "推理▾",
+                                    focusdeck_core::types::ReasoningEffort::Low => "低推▾",
+                                    focusdeck_core::types::ReasoningEffort::Medium => "中推▾",
+                                    focusdeck_core::types::ReasoningEffort::High => "高推▾",
+                                };
                                 if ui.add(
-                                    egui::Button::new(RichText::new(cur_effort.label()).color(p.fg_muted).size(11.0))
+                                    egui::Button::new(RichText::new(eff_short).color(p.fg_muted).size(10.6))
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE),
-                                ).on_hover_text("点击切换推理深度档位（reasoning_effort: 默认 / low / medium / high）").clicked() {
+                                ).on_hover_text(format!("点击切换推理深度档位（当前：{}）", cur_effort.label())).clicked() {
                                     let next_eff = cur_effort.next();
                                     let _ = self.orch.set_reasoning_effort(next_eff);
                                     self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
@@ -647,7 +663,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                         .unwrap_or_else(|| "BYOK".into());
                                     let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
                                     egui::ComboBox::from_id_salt("orca_model_combo")
-                                        .width(102.0)
+                                        .width(86.0)
                                         .selected_text(
                                             RichText::new(if self.selected_cli.is_empty() {
                                                 active_model
