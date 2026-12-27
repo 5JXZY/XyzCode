@@ -188,6 +188,18 @@ impl FocusOrchestrator {
         external_cli: Option<&str>,
         command_id: Option<&str>,
     ) -> Result<ChatMessage> {
+        self.send_chat_inner(content, user_images, external_cli, command_id, 0)
+            .await
+    }
+
+    async fn send_chat_inner(
+        self: &Arc<Self>,
+        content: &str,
+        user_images: Vec<ImageAttachment>,
+        external_cli: Option<&str>,
+        command_id: Option<&str>,
+        chain_depth: u8,
+    ) -> Result<ChatMessage> {
         if let Some(cid) = command_id {
             if !self.store.claim_command(cid, "chat") {
                 let latest = self.store.list_messages(COORDINATOR_SESSION_ID, false, 1);
@@ -264,8 +276,12 @@ impl FocusOrchestrator {
             let _ = self.store.bump_bank_use(&bid);
         }
 
+        let mut turn_passed = true;
+        let mut turn_circuit_broken = false;
+
         let result_msg = if let Some(cli_id) = external_cli.filter(|s| !s.is_empty()) {
             let res = run_external_cli(cli_id, &cwd, &enriched_prompt);
+            turn_passed = res.is_ok();
             ChatMessage {
                 id: format!("msg_{}", &Uuid::new_v4().to_string()[..8]),
                 session_id: COORDINATOR_SESSION_ID.into(),
@@ -361,6 +377,8 @@ impl FocusOrchestrator {
             .await;
 
             self.aci_chars_saved.fetch_add(res.aci_chars_saved, Ordering::Relaxed);
+            turn_passed = res.ok;
+            turn_circuit_broken = res.blocked_high_stakes.is_some();
 
             // F4: Record FS-Direct vs Compute-Exec decoupled telemetry + Live Digital Egg Companion Actions!
             for tc in &res.tool_calls {
@@ -490,6 +508,21 @@ impl FocusOrchestrator {
         };
 
         self.store.append_message(&result_msg)?;
+
+        // Speculative Next-Move Queue on Main Thread ("coordinator"):
+        // Safely auto-chains Turn +1 / +2 (capped at depth 3) when current turn completes!
+        if chain_depth < 3 {
+            if let Some(next_mv) = self.apply_speculative_gate("coordinator", turn_passed, turn_circuit_broken) {
+                let chained_prompt = format!(
+                    "[预言机主线自动连招 Step +{} · {}]\n{}",
+                    next_mv.step_order,
+                    next_mv.condition.short_tag(),
+                    next_mv.prompt
+                );
+                return Box::pin(self.send_chat_inner(&chained_prompt, vec![], external_cli, None, chain_depth + 1)).await;
+            }
+        }
+
         self.coordinator_busy.store(false, Ordering::SeqCst);
         if let Ok(mut sp) = self.streaming_preview.lock() {
             sp.clear();

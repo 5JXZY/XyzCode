@@ -9,6 +9,7 @@ use crate::widgets::{
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
+use focusdeck_core::oracle::{MoveCondition, MoveStatus};
 use focusdeck_core::professions::get_profession;
 use focusdeck_core::tools::{desktop::run_desktop_screenshot, load_image_attachment};
 use focusdeck_core::types::{
@@ -532,6 +533,48 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     }
                 }
 
+                // Live Main-Thread Speculative Next-Move Queue Strip (visible right above Composer!)
+                let coord_moves: Vec<_> = self
+                    .orch
+                    .list_speculative_moves(Some("coordinator"))
+                    .into_iter()
+                    .filter(|m| matches!(m.status, MoveStatus::Pending | MoveStatus::Frozen))
+                    .take(2)
+                    .collect();
+                if !coord_moves.is_empty() {
+                    Frame::NONE
+                        .fill(p.card_elevated)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(9, 5))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                for mv in &coord_moves {
+                                    ui.horizontal(|ui| {
+                                        pill_badge(ui, p, &format!("预排 +{}", mv.step_order), Tone::Brand);
+                                        pill_badge(
+                                            ui,
+                                            p,
+                                            if mv.status == MoveStatus::Frozen { "冻结" } else { mv.condition.short_tag() },
+                                            if mv.status == MoveStatus::Frozen { Tone::Danger } else { Tone::Success },
+                                        );
+                                        ui.label(RichText::new(truncate_chars(&mv.prompt, 30)).color(p.fg).size(11.0));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "×").on_hover_text("撤回预排招式").clicked() {
+                                                let _ = self.orch.cancel_speculative_move(&mv.id);
+                                            }
+                                            if mv.status == MoveStatus::Frozen && btn_ghost(ui, p, "解冻").clicked() {
+                                                let _ = self.orch.unfreeze_speculative_move(&mv.id);
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+
                 // Pending Vision Image Attachments strip (above Composer when user attaches image / screenshot)
                 if !self.pending_images.is_empty() {
                     let mut remove_idx = None;
@@ -694,12 +737,27 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 }
 
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    let can_send = !is_busy && !self.chat_input.trim().is_empty();
-                                    let clicked = orca_send_circle_btn(ui, p, can_send).clicked();
-                                    if can_send && (clicked || ctrl_enter) {
-                                        let text = std::mem::take(&mut self.chat_input);
-                                        if !self.try_run_slash_command(&text, ctx) {
-                                            self.send_chat_async(text, ctx);
+                                    let has_text = !self.chat_input.trim().is_empty();
+                                    if is_busy {
+                                        // Zero-Friction Speculative Pre-Queue while model is thinking!
+                                        if btn_primary_kbd(ui, p, "预排 +1", None, has_text)
+                                            .on_hover_text("模型思考中：不等本轮结束，直接挂入绿灯自动连招队列！")
+                                            .clicked()
+                                            || (has_text && ctrl_enter)
+                                        {
+                                            let text = std::mem::take(&mut self.chat_input);
+                                            match self.orch.enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, &text) {
+                                                Ok(mv) => self.set_toast(format!("已预排主线 Step +{}，本轮绿灯后 0 秒自动衔接！", mv.step_order)),
+                                                Err(e) => self.set_toast(format!("预排失败: {}", e)),
+                                            }
+                                        }
+                                    } else {
+                                        let clicked = orca_send_circle_btn(ui, p, has_text).clicked();
+                                        if has_text && (clicked || ctrl_enter) {
+                                            let text = std::mem::take(&mut self.chat_input);
+                                            if !self.try_run_slash_command(&text, ctx) {
+                                                self.send_chat_async(text, ctx);
+                                            }
                                         }
                                     }
 

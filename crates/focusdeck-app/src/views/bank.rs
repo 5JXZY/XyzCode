@@ -118,26 +118,26 @@ impl FocusDeckApp {
                 });
                 ui.add_space(6.0);
 
-                ui.columns(3, |cols| {
+                ui.columns(2, |cols| {
                     cols[0].label(RichText::new("快捷触发码 (#shortcut)").color(p.fg_muted).size(11.2));
                     studio_text_input(&mut cols[0], p, &mut self.bank_shortcut, "如 min-diff / dbg-auth", false, f32::INFINITY);
 
                     cols[1].label(RichText::new("资产标题").color(p.fg_muted).size(11.2));
                     studio_text_input(&mut cols[1], p, &mut self.bank_title, "简短好记的名称", false, f32::INFINITY);
-
-                    cols[2].label(RichText::new("资产类别").color(p.fg_muted).size(11.2));
-                    cols[2].horizontal_wrapped(|ui| {
-                        for cat in BankCategory::all() {
-                            let r = if self.bank_category == cat {
-                                btn_primary(ui, p, cat.label())
-                            } else {
-                                btn_ghost(ui, p, cat.label())
-                            };
-                            if r.clicked() {
-                                self.bank_category = cat;
-                            }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("资产类别:").color(p.fg_muted).size(11.2));
+                    for cat in BankCategory::all() {
+                        let r = if self.bank_category == cat {
+                            btn_primary(ui, p, cat.label())
+                        } else {
+                            btn_ghost(ui, p, cat.label())
+                        };
+                        if r.clicked() {
+                            self.bank_category = cat;
                         }
-                    });
+                    }
                 });
                 ui.add_space(6.0);
                 studio_multiline_input(
@@ -269,7 +269,7 @@ impl FocusDeckApp {
                                         self.set_toast(format!("已将 #{} 注入后台派单说明", w.shortcut));
                                     }
                                 }
-                                if btn_primary(ui, p, "支取到对话")
+                                if btn_secondary(ui, p, "支取到对话")
                                     .on_hover_text("插入主对话输入框并跳转")
                                     .clicked()
                                 {

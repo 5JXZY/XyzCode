@@ -248,6 +248,14 @@ impl FocusDeckApp {
                                     let _ = self.orch.cancel_speculative_move(&mv.id);
                                     self.set_toast("已撤回预排招式");
                                 }
+                                if mv.status == MoveStatus::Frozen && btn_secondary(ui, p, "解冻").clicked() {
+                                    let _ = self.orch.unfreeze_speculative_move(&mv.id);
+                                    self.set_toast("已解冻并恢复待触发状态");
+                                }
+                                if mv.status == MoveStatus::Pending && mv.step_order > 1 && btn_ghost(ui, p, "置顶").clicked() {
+                                    let _ = self.orch.promote_speculative_move_first(&mv.id);
+                                    self.set_toast("已将此招提升至 Step +1 优先执行");
+                                }
                                 if mv.status == MoveStatus::Pending && btn_secondary(ui, p, "立即执行").clicked() {
                                     let p_txt = mv.prompt.clone();
                                     let _ = self.orch.cancel_speculative_move(&mv.id);
@@ -268,17 +276,23 @@ impl FocusDeckApp {
                 }
             });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             if unread_l2.is_empty() {
-                if empty_state(
-                    ui,
-                    p,
-                    "当前零打扰，专注当下",
-                    "后台隔离 Worker 正在静默推进；只有通过验真的交付、高危红线、停滞诊断或 L5 护栏提案才会浮现到这里。",
-                    Some("+ 派发新的后台并发任务"),
-                ) {
-                    self.show_dispatch_modal = true;
-                }
+                surface_card(ui, p, |ui| {
+                    ui.horizontal(|ui| {
+                        pill_badge(ui, p, "✓ 零打扰", Tone::Success);
+                        ui.label(
+                            RichText::new("当前无待拍板 L2 交付卡；后台 Worker 静默推进中，可直接在上方预言机提前排布下轮指令。")
+                                .color(p.fg_muted)
+                                .size(12.0),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_secondary(ui, p, "+ 派发并发任务").clicked() {
+                                self.show_dispatch_modal = true;
+                            }
+                        });
+                    });
+                });
                 return;
             }
 
@@ -440,7 +454,15 @@ impl FocusDeckApp {
                     if t.last_summary.is_empty() { &pred.expected_outcome } else { &t.last_summary },
                     st_col,
                 );
-                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "+ 为此会话预排下招").clicked() {
+                            self.oracle_target_id = t.id.clone();
+                            self.tab = MainTab::Cockpit;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
             }
         });
     }

@@ -1244,6 +1244,96 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         let after = orch.list_speculative_moves(Some("task_oracle_1"));
         assert_eq!(after.iter().find(|m| m.id == m2.id).unwrap().status, MoveStatus::Frozen);
 
+        // 3e. Unfreeze & promote work cleanly
+        assert!(orch.unfreeze_speculative_move(&m2.id).unwrap());
+        let unfrozen = orch.list_speculative_moves(Some("task_oracle_1"));
+        assert_eq!(unfrozen.iter().find(|m| m.id == m2.id).unwrap().status, MoveStatus::Pending);
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_coordinator_speculative_auto_chain_live_e2e() {
+        use crate::oracle::{MoveCondition, MoveStatus};
+        use crate::types::{InteractionMode, ProviderKind};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut b = [0u8; 4096];
+                let mut he = None;
+                let mut cl = 0usize;
+                loop {
+                    let n = s.read(&mut b).unwrap_or(0);
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&b[..n]);
+                    if he.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            he = Some(pos + 4);
+                            for l in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some(v) = l.to_lowercase().strip_prefix("content-length:") {
+                                    cl = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(h) = he {
+                        if raw.len() >= h + cl { break; }
+                    }
+                }
+                let idx = hits_srv.fetch_add(1, Ordering::SeqCst);
+                let sse = if idx == 0 {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"第一轮修复完成。\"}}]}\n\ndata: [DONE]\n\n"
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"预排连招 Step +1 已自动衔接完成！\"}}]}\n\ndata: [DONE]\n\n"
+                };
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", sse.len(), sse);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let state = std::env::temp_dir().join(format!("focusdeck-chain-{}", Uuid::new_v4()));
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+        orch.set_mode(InteractionMode::Direct).unwrap();
+        orch.save_provider(
+            ProviderKind::DeepSeek,
+            "Chain Mock".into(),
+            format!("http://{}/v1", addr),
+            "sk-chain-1".into(),
+            "deepseek-chat".into(),
+            "deepseek-chat".into(),
+            true,
+        )
+        .unwrap();
+
+        // Pre-queue Turn +1 OnSuccess BEFORE Turn 1 completes!
+        let mv = orch
+            .enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, "顺手补全单元测试")
+            .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let final_reply = rt.block_on(orch.send_chat("开始第一轮修复", None, None)).unwrap();
+
+        // Coordinator automatically chained Turn +1 in 0s with zero human waiting!
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(final_reply.content.contains("预排连招 Step +1 已自动衔接完成"));
+        let moves = orch.list_speculative_moves(Some("coordinator"));
+        assert_eq!(moves.iter().find(|m| m.id == mv.id).unwrap().status, MoveStatus::Dispatched);
+
+        let _ = srv.join();
         let _ = fs::remove_dir_all(&state);
     }
 }

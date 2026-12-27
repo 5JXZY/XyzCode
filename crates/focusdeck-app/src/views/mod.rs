@@ -20,6 +20,10 @@ use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Stroke, Vec2};
 use focusdeck_core::types::Task;
 use std::sync::atomic::Ordering;
 impl eframe::App for FocusDeckApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.palette.shell.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let p = self.palette;
         let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);

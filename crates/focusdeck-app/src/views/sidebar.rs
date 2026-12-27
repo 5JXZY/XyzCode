@@ -33,7 +33,6 @@ impl FocusDeckApp {
             .frame(
                 Frame::NONE
                     .fill(p.shell)
-                    .stroke(Stroke::new(1.0_f32, p.divider))
                     .inner_margin(Margin::symmetric(6, 10)),
             )
             .show(ctx, |ui| {
@@ -157,6 +156,7 @@ impl FocusDeckApp {
                         .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 8 }),
                 )
                 .show(ctx, |ui| {
+                    ui.set_max_width(214.0);
                     // Top 28px Title Bar ("FocusDeck · Atelier" signature warm studio mark)
                     ui.horizontal(|ui| {
                         let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());

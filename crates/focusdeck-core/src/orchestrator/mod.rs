@@ -507,6 +507,39 @@ impl FocusOrchestrator {
         self.store.delete_speculative_move(move_id)
     }
 
+    /// Unfreezes a circuit-broken speculative move back to `Pending` after human inspection.
+    pub fn unfreeze_speculative_move(&self, move_id: &str) -> Result<bool> {
+        let mut moves = self.store.list_speculative_moves(None);
+        if let Some(m) = moves.iter_mut().find(|x| x.id == move_id && x.status == MoveStatus::Frozen) {
+            m.status = MoveStatus::Pending;
+            m.trigger_note = Some("用户人工核查后已解冻恢复待触发".into());
+            m.updated_at = Utc::now().to_rfc3339();
+            self.store.save_speculative_move(m)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Promotes a queued speculative move to `step_order = 1` (bumps earlier pending moves down cleanly).
+    pub fn promote_speculative_move_first(&self, move_id: &str) -> Result<()> {
+        let all = self.store.list_speculative_moves(None);
+        let Some(target) = all.iter().find(|x| x.id == move_id).cloned() else {
+            return Ok(());
+        };
+        let mut sibling_moves: Vec<SpeculativeMove> = all
+            .into_iter()
+            .filter(|x| x.target_id == target.target_id && x.status == MoveStatus::Pending)
+            .collect();
+        sibling_moves.sort_by_key(|m| if m.id == move_id { 0 } else { m.step_order + 1 });
+        let now = Utc::now().to_rfc3339();
+        for (idx, mut m) in sibling_moves.into_iter().enumerate() {
+            m.step_order = (idx + 1) as u32;
+            m.updated_at = now.clone();
+            self.store.save_speculative_move(&m)?;
+        }
+        Ok(())
+    }
+
     /// Evaluates conditional branch gates on a target's speculative moves after a turn ends.
     pub fn apply_speculative_gate(
         &self,
