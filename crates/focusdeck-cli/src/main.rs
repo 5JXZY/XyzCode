@@ -331,30 +331,63 @@ async fn main() -> Result<()> {
             }
         }
         "pet" => {
-            let st = orch.companion_state();
-            let stage = st.stage();
-            let (lo, hi) = stage.threshold_range();
-            println!("=== FocusDeck 数码蛋伴侣状态 ===");
-            println!(
-                "形态: {} ({} · 第{}代) | 阶段: {} ({}/{} XP)",
-                st.display_name(),
-                st.archetype.creature_name(),
-                st.generation,
-                stage.label(),
-                st.xp,
-                hi.max(lo)
-            );
-            println!(
-                "工程基因: 编码 {} | 守卫 {} | 统御 {} | 探索 {} -> {}",
-                st.genes.coding,
-                st.genes.guard,
-                st.genes.command,
-                st.genes.explore,
-                st.genes.dominant_branch()
-            );
-            println!("当前特权: {}", stage.unlock_perk());
-            if let Some(last) = st.diary.first() {
-                println!("最新日记: {}", last);
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "hatch" => match orch.hatch_companion_egg(true) {
+                    Ok(sp) => println!("破壳成功！已孵化为 #{:03} {}（{} · {}）", sp.id, sp.name, sp.family.label(), sp.stage.label()),
+                    Err(e) => {
+                        eprintln!("孵化失败: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                "dex" => {
+                    let st = orch.companion_state();
+                    let all = focusdeck_core::pet_dex::all_pet_species();
+                    println!("=== 宠物图鉴 ({}/{} 已解锁 · 10 族群 × 8 阶段) ===", st.unlocked_species.len(), all.len());
+                    for fam in focusdeck_core::pet_dex::PetFamily::ALL {
+                        let names: Vec<String> = all
+                            .iter()
+                            .filter(|s| s.family == fam)
+                            .take(6)
+                            .map(|s| {
+                                let mark = if st.unlocked_species.contains(&s.id) { "●" } else { "○" };
+                                format!("{}#{:03}{}", mark, s.id, s.name)
+                            })
+                            .collect();
+                        println!("[{}] {} ...", fam.label(), names.join("  "));
+                    }
+                }
+                _ => {
+                    let st = orch.companion_state();
+                    let stage = st.stage();
+                    let sp = st.current_species();
+                    let (lo, hi) = stage.threshold_range();
+                    println!("=== FocusDeck 宠物伴侣 ===");
+                    println!(
+                        "物种: #{:03} {} ({} · {} · 第{}代) | 阶段: {} ({}/{} XP) | 图鉴: {}/240",
+                        sp.id,
+                        sp.name,
+                        st.family.label(),
+                        if st.hatched { "已孵化" } else { "蛋壳孵化中" },
+                        st.generation,
+                        stage.label(),
+                        st.xp,
+                        hi.max(lo),
+                        st.unlocked_species.len()
+                    );
+                    println!(
+                        "培养倾向: 编码 {} | 守卫 {} | 统御 {} | 探索 {} -> {}",
+                        st.genes.coding,
+                        st.genes.guard,
+                        st.genes.command,
+                        st.genes.explore,
+                        st.genes.dominant_branch()
+                    );
+                    println!("称号: {}", sp.title);
+                    if let Some(last) = st.diary.first() {
+                        println!("最近记录: {}", last);
+                    }
+                }
             }
         }
         "selftest" => {

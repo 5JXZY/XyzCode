@@ -15,8 +15,8 @@ impl FocusDeckApp {    pub(super) fn render_workflows_view(&mut self, ui: &mut e
         page_header(
             ui,
             p,
-            "14 现实职业场景包 · 实战模板 & 自定义工作流",
-            "切换职业角色自动注入专属红线约束与验收标准，支持绑定并行 ALL 校验命令",
+            "职业场景与工作流",
+            "切换常用职业规范与自定义提示词模板",
             |_| {},
         );
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -85,8 +85,8 @@ impl FocusDeckApp {    pub(super) fn render_workflows_view(&mut self, ui: &mut e
         page_header(
             ui,
             p,
-            "14 渠道提醒 & 原生 OS 桌面弹窗",
-            "飞书 / 企微 / 钉钉 / QQ / Telegram / Discord / Slack / 邮件 / Bark / Server酱 等 14 个开放协议",
+            "消息提醒",
+            "配置桌面弹窗与飞书、企微、钉钉、QQ、邮件等推送渠道",
             |ui| {
                 if btn_primary(ui, p, "测试原生系统弹窗").clicked() {
                     let _ = send_desktop_popup("FocusDeck Studio (Pure Rust)", "原生桌面通知链路正常，L2 拍板卡将第一时间送达！");

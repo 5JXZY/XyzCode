@@ -25,8 +25,8 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            "专注拍板台 (L2 金字塔门禁 · 任务预言机)",
-            "预判每条会话剩余耗时与一次通过概率，提前预排第 N+1 / N+2 轮条件连招",
+            "专注拍板台",
+            "查看任务耗时预估、提前排布下一轮指令，以及集中验收已完成的交付",
             |_| {},
         );
 
@@ -85,17 +85,18 @@ impl FocusDeckApp {
 
             surface_card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    pill_badge(ui, p, "任务预言机 · 0 Token", Tone::Brand);
-                    ui.label(RichText::new("调度雷达与提前出招队列").color(p.fg).strong().size(13.8));
-                    pill_badge(
-                        ui,
-                        p,
-                        &format!("校准样本 {} · 误差 ±{:.0}s · 命中 {}%", cal.samples, cal.mae_secs, cal.accuracy_pct()),
-                        Tone::Neutral,
+                    ui.label(RichText::new("任务预言机与提前出招").color(p.fg).strong().size(13.6));
+                    ui.label(
+                        RichText::new(format!(
+                            "· 校准 {} 次 · 误差 ±{:.0}s · 命中 {}%{}",
+                            cal.samples,
+                            cal.mae_secs,
+                            cal.accuracy_pct(),
+                            if pending_cnt > 0 { format!(" · 已预排 {} 招", pending_cnt) } else { String::new() }
+                        ))
+                        .color(p.fg_subtle)
+                        .size(11.4),
                     );
-                    if pending_cnt > 0 {
-                        pill_badge(ui, p, &format!("已预排 {} 招", pending_cnt), Tone::Success);
-                    }
                 });
 
                 // Active / Recent Worker Oracle Predictions

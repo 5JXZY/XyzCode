@@ -257,14 +257,14 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     .max_height(feed_h)
                     .stick_to_bottom(msgs.len() > 1 || is_busy)
                     .show(ui, |ui| {
-                        // Subtle Orca Agent Context Header
+                        // Calm Agent Context Header (no unnecessary pill badge)
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 7.0;
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.2, p.orange);
-                            ui.label(RichText::new("FocusDeck Steward").color(p.fg).strong().size(12.4));
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 3.6, p.accent);
+                            ui.label(RichText::new("主会话").color(p.fg).strong().size(12.4));
                             let prof = get_profession(&self.orch.profession_id());
-                            pill_badge(ui, p, prof.name, Tone::Neutral);
+                            ui.label(RichText::new(format!("· {}", prof.name)).color(p.fg_subtle).size(11.6));
                         });
                         ui.add_space(8.0);
 

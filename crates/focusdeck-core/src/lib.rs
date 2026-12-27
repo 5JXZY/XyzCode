@@ -9,6 +9,7 @@ pub mod goldmines;
 pub mod notify;
 pub mod oracle;
 pub mod orchestrator;
+pub mod pet_dex;
 pub mod professions;
 pub mod store;
 pub mod tools;
@@ -1334,6 +1335,55 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         assert_eq!(moves.iter().find(|m| m.id == mv.id).unwrap().status, MoveStatus::Dispatched);
 
         let _ = srv.join();
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_240_species_pet_dex_uniqueness_hatching_and_branching() {
+        use crate::companion::{EngineeringGenes, EvolutionStage};
+        use crate::pet_dex::{all_pet_species, resolve_species, PetFamily, TOTAL_SPECIES_COUNT};
+        use std::collections::HashSet;
+
+        // 1. Exactly 240 unique curated species across 10 families x 8 stages!
+        let all = all_pet_species();
+        assert_eq!(all.len(), TOTAL_SPECIES_COUNT);
+        assert_eq!(all.len(), 240);
+
+        let unique_names: HashSet<&str> = all.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(unique_names.len(), 240, "All 240 pet species must have distinct names!");
+
+        let stage_counts: Vec<usize> = EvolutionStage::all()
+            .iter()
+            .map(|st| all.iter().filter(|s| s.stage == *st).count())
+            .collect();
+        assert_eq!(stage_counts, vec![10, 20, 30, 40, 40, 40, 40, 20]);
+
+        // 2. Real Egg -> Hatch -> Living Stage 1 Pet + Unlocked Dex tracking
+        let state = std::env::temp_dir().join(format!("focusdeck-dex240-{}", Uuid::new_v4()));
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+        let adopted = orch.adopt_egg_family(PetFamily::Frost, String::new()).unwrap();
+        assert_eq!(adopted.stage(), EvolutionStage::Egg);
+        assert!(!adopted.hatched);
+        assert_eq!(adopted.current_species().name, "霜澜灵蛋");
+
+        let hatched = orch.hatch_companion_egg(true).unwrap();
+        assert_eq!(hatched.stage, EvolutionStage::Hatchling);
+        assert_eq!(hatched.family, PetFamily::Frost);
+        let after = orch.companion_state();
+        assert!(after.hatched);
+        assert!(after.unlocked_species.contains(&hatched.id));
+
+        // 3. Different engineering genes branch into 4 distinct Mega species within the same family!
+        let g_code = EngineeringGenes { coding: 100, guard: 10, command: 10, explore: 10 };
+        let g_guard = EngineeringGenes { coding: 10, guard: 100, command: 10, explore: 10 };
+        let g_cmd = EngineeringGenes { coding: 10, guard: 10, command: 100, explore: 10 };
+        let g_exp = EngineeringGenes { coding: 10, guard: 10, command: 10, explore: 100 };
+        let branches: HashSet<u16> = [g_code, g_guard, g_cmd, g_exp]
+            .iter()
+            .map(|g| resolve_species(PetFamily::Ember, EvolutionStage::Mega, g).id)
+            .collect();
+        assert_eq!(branches.len(), 4);
+
         let _ = fs::remove_dir_all(&state);
     }
 }

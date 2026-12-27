@@ -17,8 +17,8 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
         page_header(
             ui,
             p,
-            "BYOK 模型提供商 · 本机 CLI 驱动 · 护栏与便携配置",
-            "双引擎热插拔：支持远端 /models 拉取、推理档位控制、环境变量一键导入与 Orca settings.json",
+            "模型与驱动",
+            "管理 API 提供商、本机 CLI 引擎、推理档位与无密便携配置",
             |ui| {
                 if btn_secondary(ui, p, "导入环境变量 Key")
                     .on_hover_text("自动读取本机 DEEPSEEK_API_KEY / OPENAI_API_KEY / MINIMAX_API_KEY / GEMINI_API_KEY 等环境变量")

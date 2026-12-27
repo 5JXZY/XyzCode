@@ -4,7 +4,7 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    accent_card, btn_ghost, btn_primary, btn_secondary, btn_tone, hairline_divider, page_header,
+    accent_card, btn_ghost, btn_primary, btn_secondary, hairline_divider, page_header,
     pill_badge, studio_multiline_input, studio_text_input, surface_card, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, RichText};
@@ -19,12 +19,8 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            "上下文银行 · 跨会话复用与抽丝剥茧",
-            &format!(
-                "当前库存 {} 条资产 · 累计支取 {} 次 · 对话框键入 `#` 毫秒级快捷上屏（全局 / 仓库双隔离）",
-                all_entries.len(),
-                total_uses
-            ),
+            "上下文银行",
+            &format!("{} 条常用片段与调试上下文 · 已复用 {} 次 · 输入框打 `#` 快速调用", all_entries.len(), total_uses),
             |ui| {
                 if btn_secondary(ui, p, "导出 bank.json")
                     .on_hover_text("导出整套上下文银行供同事/团队共享复用")
@@ -222,24 +218,18 @@ impl FocusDeckApp {
                             ui.add_space(6.0);
                         }
                         ui.horizontal(|ui| {
-                            pill_badge(ui, p, &format!("#{}", entry.shortcut), Tone::Brand);
+                            ui.label(RichText::new(format!("#{}", entry.shortcut)).monospace().color(p.accent_fg).strong().size(11.8));
                             ui.label(RichText::new(&entry.title).color(p.fg).strong().size(12.8));
-                            pill_badge(ui, p, entry.category.label(), Tone::Neutral);
-                            if entry.scope_workspace.is_some() {
-                                pill_badge(ui, p, "本仓", Tone::Warning);
-                            } else {
-                                pill_badge(ui, p, "全局", Tone::Success);
-                            }
+                            let scope = if entry.scope_workspace.is_some() { "本仓" } else { "全局" };
                             ui.label(
-                                RichText::new(format!("支取 {} 次", entry.use_count))
-                                    .monospace()
+                                RichText::new(format!("· {} · {} · 用过 {} 次", entry.category.label(), scope, entry.use_count))
                                     .color(p.fg_subtle)
-                                    .size(10.6),
+                                    .size(10.8),
                             );
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if btn_tone(ui, p, "删除", Tone::Danger).clicked() {
+                                if btn_ghost(ui, p, "删除").clicked() {
                                     let _ = self.orch.delete_bank_entry(&entry.id);
-                                    self.set_toast(format!("已删除上下文 #{}", entry.shortcut));
+                                    self.set_toast(format!("已删除 #{}", entry.shortcut));
                                 }
                                 if btn_ghost(ui, p, if entry.pinned { "★" } else { "☆" })
                                     .on_hover_text("置顶 / 取消置顶")
@@ -256,8 +246,8 @@ impl FocusDeckApp {
                                     self.bank_scope_repo = entry.scope_workspace.is_some();
                                     self.bank_pinned = entry.pinned;
                                 }
-                                if btn_secondary(ui, p, "注入派单")
-                                    .on_hover_text("带入后台隔离 Worker 派单弹窗 (Ctrl+K)")
+                                if btn_ghost(ui, p, "派单")
+                                    .on_hover_text("带入后台任务派单弹窗 (Ctrl+K)")
                                     .clicked()
                                 {
                                     if let Some(w) = self.orch.withdraw_bank_entry(&entry.id) {
@@ -266,10 +256,10 @@ impl FocusDeckApp {
                                         }
                                         self.d_prompt.push_str(&w.content);
                                         self.show_dispatch_modal = true;
-                                        self.set_toast(format!("已将 #{} 注入后台派单说明", w.shortcut));
+                                        self.set_toast(format!("已注入派单说明：#{}", w.shortcut));
                                     }
                                 }
-                                if btn_secondary(ui, p, "支取到对话")
+                                if btn_ghost(ui, p, "使用")
                                     .on_hover_text("插入主对话输入框并跳转")
                                     .clicked()
                                 {
@@ -279,7 +269,7 @@ impl FocusDeckApp {
                                         }
                                         self.chat_input.push_str(&w.content);
                                         self.tab = MainTab::Chat;
-                                        self.set_toast(format!("已支取 #{} 到对话输入框", w.shortcut));
+                                        self.set_toast(format!("已插入对话栏：#{}", w.shortcut));
                                     }
                                 }
                             });

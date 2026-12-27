@@ -5,6 +5,7 @@
 //! - 9 Live 60fps Activity States wired directly to orchestrator events
 //! - Bunny L0/L1/L2 Attention-Aware Gentle Nudges (never interrupts deep typing flow!)
 
+use crate::pet_dex::{get_species_by_id, resolve_species, PetFamily, PetSpecies};
 use chrono::{Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -241,6 +242,14 @@ pub struct CompanionState {
     pub adopted: bool,
     pub dismissed_onboarding: bool,
     pub archetype: EggArchetype,
+    #[serde(default = "default_family")]
+    pub family: PetFamily,
+    #[serde(default)]
+    pub hatched: bool,
+    #[serde(default = "default_species_id")]
+    pub species_id: u16,
+    #[serde(default)]
+    pub unlocked_species: Vec<u16>,
     pub nickname: String,
     pub xp: u64,
     pub interactions: u64,
@@ -258,6 +267,14 @@ pub struct CompanionState {
     pub updated_at: String,
 }
 
+fn default_family() -> PetFamily {
+    PetFamily::Ember
+}
+
+fn default_species_id() -> u16 {
+    1
+}
+
 impl Default for CompanionState {
     fn default() -> Self {
         let now = Utc::now().to_rfc3339();
@@ -265,7 +282,11 @@ impl Default for CompanionState {
             adopted: false,
             dismissed_onboarding: false,
             archetype: EggArchetype::EmberDragon,
-            nickname: "小炽核".into(),
+            family: PetFamily::Ember,
+            hatched: false,
+            species_id: 1,
+            unlocked_species: vec![1],
+            nickname: "炽焰龙蛋".into(),
             xp: 0,
             interactions: 0,
             tasks_accepted: 0,
@@ -277,7 +298,7 @@ impl Default for CompanionState {
             muted: false,
             generation: 1,
             hall_of_fame: vec![],
-            diary: vec!["一枚散发微光的数码蛋静静等待与你缔结契约...".into()],
+            diary: vec!["一枚温热的数码蛋静静等待破壳孵化。".into()],
             created_at: now.clone(),
             updated_at: now,
         }
@@ -287,6 +308,57 @@ impl Default for CompanionState {
 impl CompanionState {
     pub fn stage(&self) -> EvolutionStage {
         EvolutionStage::from_xp(self.xp)
+    }
+
+    pub fn current_species(&self) -> PetSpecies {
+        let sp = resolve_species(self.family, self.stage(), &self.genes);
+        if self.species_id >= 1 && self.species_id <= 240 {
+            let saved = get_species_by_id(self.species_id);
+            if saved.family == self.family && saved.stage == self.stage() {
+                return saved;
+            }
+        }
+        sp
+    }
+
+    pub fn unlock_species(&mut self, id: u16) {
+        if !self.unlocked_species.contains(&id) {
+            self.unlocked_species.push(id);
+            self.unlocked_species.sort_unstable();
+        }
+    }
+
+    pub fn ready_to_hatch(&self) -> bool {
+        self.adopted && !self.hatched && self.xp >= 100
+    }
+
+    /// Hatches the egg into a Stage 1 living pet from the 240-species tree!
+    pub fn hatch_into_pet(&mut self, force_incubator: bool) -> Result<PetSpecies, String> {
+        if !self.adopted {
+            return Err("请先选择一枚数码蛋".into());
+        }
+        if self.hatched && self.stage() > EvolutionStage::Egg {
+            return Ok(self.current_species());
+        }
+        if !force_incubator && self.xp < 100 {
+            return Err(format!("还差 {} XP 才能自然破壳，也可以点击「立即孵化」直接破壳！", 100 - self.xp));
+        }
+        if self.xp < 100 {
+            self.xp = 100;
+        }
+        self.hatched = true;
+        let sp = resolve_species(self.family, EvolutionStage::Hatchling, &self.genes);
+        self.species_id = sp.id;
+        self.unlock_species(sp.id);
+        if self.nickname.ends_with('蛋') || self.nickname.trim().is_empty() {
+            self.nickname = sp.name.clone();
+        }
+        self.push_diary(format!(
+            "破壳孵化成功！诞生了 #{}「{}」({} · {})",
+            sp.id, sp.name, sp.title, self.stage().label()
+        ));
+        self.updated_at = Utc::now().to_rfc3339();
+        Ok(sp)
     }
 
     /// Progress `[0.0, 1.0]` within the current evolution stage.
@@ -339,12 +411,19 @@ impl CompanionState {
         let next_stage = self.stage();
         let evolved = next_stage > prev_stage;
         if evolved {
+            if next_stage >= EvolutionStage::Hatchling {
+                self.hatched = true;
+            }
+            let sp = resolve_species(self.family, next_stage, &self.genes);
+            self.species_id = sp.id;
+            self.unlock_species(sp.id);
             let msg = format!(
-                "✨ 进化突破！{} 进化为「{}」({} · {})！",
+                "{} 进化为 #{}「{}」({} · {})",
                 self.display_name(),
+                sp.id,
+                sp.name,
                 next_stage.label(),
-                self.archetype.creature_name(),
-                self.genes.dominant_branch()
+                sp.title
             );
             self.push_diary(msg.clone());
             return (true, msg);
@@ -401,28 +480,50 @@ impl CompanionState {
 
     /// Stage 7 Ascended Prestige: honors the Ascended partner in Hall of Fame and starts a new generation egg!
     pub fn ascend_new_generation(&mut self, next_archetype: EggArchetype, next_nickname: String) -> Result<(), String> {
+        let next_family = match next_archetype {
+            EggArchetype::EmberDragon => PetFamily::Ember,
+            EggArchetype::ZenCat => PetFamily::Astral,
+            EggArchetype::StarFox => PetFamily::Frost,
+            EggArchetype::IronGolem => PetFamily::Iron,
+        };
+        self.ascend_new_family(next_family, next_archetype, next_nickname)
+    }
+
+    pub fn ascend_new_family(
+        &mut self,
+        next_family: PetFamily,
+        next_archetype: EggArchetype,
+        next_nickname: String,
+    ) -> Result<(), String> {
         if self.stage() != EvolutionStage::Ascended {
             return Err("达到「飞升体」(30,000 XP) 后即可开启二周目传代新蛋".into());
         }
+        let sp = self.current_species();
         let record = format!(
-            "第{}代 · {} ({} · {} · {} XP)",
+            "第{}代 · {} · #{:03} {} ({} · {} XP)",
             self.generation,
             self.display_name(),
-            self.archetype.creature_name(),
+            sp.id,
+            sp.name,
             self.genes.dominant_branch(),
             self.xp
         );
         self.hall_of_fame.insert(0, record.clone());
         self.generation += 1;
+        self.family = next_family;
         self.archetype = next_archetype;
+        self.hatched = false;
+        let egg_sp = resolve_species(next_family, EvolutionStage::Egg, &EngineeringGenes::default());
+        self.species_id = egg_sp.id;
+        self.unlock_species(egg_sp.id);
         self.nickname = if next_nickname.trim().is_empty() {
-            next_archetype.egg_name().into()
+            egg_sp.name.clone()
         } else {
             next_nickname.trim().to_string()
         };
         self.xp = 0;
         self.genes = EngineeringGenes::default();
-        self.push_diary(format!("🌟 荣登飞升殿堂：{}，开启第 {} 代新蛋旅程！", record, self.generation));
+        self.push_diary(format!("荣登飞升殿堂：{}，开启第 {} 代新蛋！", record, self.generation));
         self.updated_at = Utc::now().to_rfc3339();
         Ok(())
     }

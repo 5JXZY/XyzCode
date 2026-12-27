@@ -2,9 +2,10 @@
 
 use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_texture, Palette};
 use eframe::egui;
-use focusdeck_core::companion::EggArchetype;
+use focusdeck_core::companion::EvolutionStage;
 use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::oracle::MoveCondition;
+use focusdeck_core::pet_dex::PetFamily;
 use focusdeck_core::git::{
     get_workspace_diff, list_git_worktrees, list_workspace_entries, FileDiff, LiveWorktree,
     WorkspaceEntry,
@@ -125,11 +126,15 @@ pub(crate) struct FocusDeckApp {
     pub(crate) wt_branch_name: String,
     pub(crate) wt_setup_cmd: String,
 
-    // Digital Egg Companion modals
+    // Digital Egg Companion & 240-Species Dex modals
     pub(crate) show_companion_adopt: bool,
     pub(crate) show_companion_hall: bool,
-    pub(crate) adopt_egg_archetype: EggArchetype,
+    pub(crate) adopt_egg_family: PetFamily,
     pub(crate) adopt_egg_nickname: String,
+    pub(crate) dex_view_open: bool,
+    pub(crate) dex_search: String,
+    pub(crate) dex_filter_stage: Option<EvolutionStage>,
+    pub(crate) dex_filter_family: Option<PetFamily>,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -219,9 +224,10 @@ impl FocusDeckApp {
         let comp_st = orch.companion_state();
         let snap_adopt = std::env::var("FOCUSDECK_SNAPSHOT_ADOPT").ok().as_deref() == Some("1");
         let snap_hall = std::env::var("FOCUSDECK_SNAPSHOT_HALL").ok().as_deref() == Some("1");
+        let snap_dex = std::env::var("FOCUSDECK_SNAPSHOT_DEX").ok().as_deref() == Some("1");
         let show_companion_adopt = snap_adopt
             || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
-        let show_companion_hall = snap_hall;
+        let show_companion_hall = snap_hall || snap_dex;
         let left_pane_mode = if std::env::var("FOCUSDECK_SNAPSHOT_TERM").ok().as_deref() == Some("1") {
             LeftPaneMode::Terminal
         } else {
@@ -298,8 +304,12 @@ impl FocusDeckApp {
             wt_setup_cmd: String::new(),
             show_companion_adopt,
             show_companion_hall,
-            adopt_egg_archetype: comp_st.archetype,
+            adopt_egg_family: comp_st.family,
             adopt_egg_nickname: comp_st.nickname,
+            dex_view_open: snap_dex,
+            dex_search: String::new(),
+            dex_filter_stage: None,
+            dex_filter_family: None,
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

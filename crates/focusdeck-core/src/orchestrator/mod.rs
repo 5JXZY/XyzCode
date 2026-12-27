@@ -20,6 +20,7 @@ use crate::oracle::{
     evaluate_next_speculative_move, predict_task, MoveCondition, MoveStatus, NextMoveDecision,
     OracleCalibration, SpeculativeMove, TaskPrediction,
 };
+use crate::pet_dex::{resolve_species, PetFamily, PetSpecies};
 use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
@@ -140,33 +141,66 @@ impl FocusOrchestrator {
     }
 
     pub fn adopt_companion(&self, archetype: EggArchetype, nickname: String) -> Result<CompanionState> {
+        let fam = match archetype {
+            EggArchetype::EmberDragon => PetFamily::Ember,
+            EggArchetype::ZenCat => PetFamily::Astral,
+            EggArchetype::StarFox => PetFamily::Frost,
+            EggArchetype::IronGolem => PetFamily::Iron,
+        };
+        self.adopt_egg_family(fam, nickname)
+    }
+
+    pub fn adopt_egg_family(&self, family: PetFamily, nickname: String) -> Result<CompanionState> {
         let mut st = self.companion_state();
         st.adopted = true;
         st.dismissed_onboarding = true;
         st.visible = true;
-        st.archetype = archetype;
+        st.family = family;
+        st.hatched = false;
+        st.xp = 0;
+        st.archetype = match family {
+            PetFamily::Ember | PetFamily::Volt | PetFamily::Dawn => EggArchetype::EmberDragon,
+            PetFamily::Frost | PetFamily::Tide | PetFamily::Verdant => EggArchetype::ZenCat,
+            PetFamily::Astral | PetFamily::Shade => EggArchetype::StarFox,
+            PetFamily::Iron | PetFamily::Terra => EggArchetype::IronGolem,
+        };
+        let egg_sp = resolve_species(family, crate::companion::EvolutionStage::Egg, &st.genes);
+        st.species_id = egg_sp.id;
+        st.unlock_species(egg_sp.id);
         st.nickname = if nickname.trim().is_empty() {
-            archetype.egg_name().into()
+            egg_sp.name.clone()
         } else {
             nickname.trim().to_string()
         };
-        st.push_diary(format!(
-            "领养了「{} · {}」，开启第 {} 代专注陪伴之旅！",
-            st.display_name(),
-            archetype.creature_name(),
-            st.generation
-        ));
+        st.push_diary(format!("领养了 #{}「{}」({}系)", egg_sp.id, st.display_name(), family.label()));
         self.save_companion_state(&st)?;
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.trigger_action(
                 CompanionAction::Celebrating,
-                Some(format!("契约达成！{} 来陪你一起写代码啦！", st.display_name())),
-                10,
+                Some(format!("{} 已放进孵化巢，开始积累能量破壳吧", st.display_name())),
+                0,
                 false,
                 6,
             );
         }
         Ok(st)
+    }
+
+    /// Hatches the currently adopted egg into a Stage 1 living pet from the 240-species encyclopedia!
+    pub fn hatch_companion_egg(&self, force_incubator: bool) -> Result<PetSpecies, String> {
+        let mut st = self.companion_state();
+        let sp = st.hatch_into_pet(force_incubator)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("破壳诞生！#{} {} 来陪你写代码了", sp.id, sp.name)),
+                0,
+                true,
+                10,
+            );
+        }
+        Ok(sp)
     }
 
     pub fn dismiss_companion_onboarding(&self) -> Result<()> {

@@ -1,93 +1,121 @@
-//! Digital Egg First-Launch Adoption Ceremony & Evolution Hall / Gene Atlas Modals.
+//! Digital Egg Adoption Incubator (10 Starter Families) + Evolution Hall & Complete 240-Species Illustrated Dex.
 
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    archetype_palette, btn_ghost, btn_primary, btn_secondary, hairline_divider,
-    paint_companion_creature, pill_badge, studio_text_input, studio_toggle_row, Tone,
+    btn_ghost, btn_primary, btn_secondary, hairline_divider, paint_species_creature,
+    species_colors, studio_text_input, studio_toggle_row, truncate_chars,
 };
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::companion::{CompanionAction, EggArchetype, EvolutionStage, GeneAxis};
+use focusdeck_core::companion::{CompanionAction, EvolutionStage};
+use focusdeck_core::pet_dex::{
+    all_pet_species, resolve_species, PetFamily, TOTAL_SPECIES_COUNT,
+};
 
 impl FocusDeckApp {
-    /// First-launch 3-second Digital Egg Adoption Ceremony (zero intrusion; dismissible anytime).
+    /// Clean 10-Family Digital Egg Selection & Hatchery Ceremony.
     pub(crate) fn render_companion_adopt_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
-        egui::Window::new("领养你的 FocusDeck 专注数码蛋")
+        egui::Window::new("选择一枚数码蛋 · 10 大血统 · 240 种进化形态")
             .collapsible(false)
             .resizable(false)
-            .default_width(640.0)
+            .default_width(680.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("挑选一枚陪伴你写代码、调模型、守红线的专属数码蛋。零虚假打卡——随着真实工程功绩累计，它会从「数码蛋」一路进化至「飞升体」！")
+                    RichText::new("选定一枚初始数码蛋放进孵化巢。随着编码与验收积累能量，它会破壳孵化为真正的宠物，并沿你的开发基因在 240 种形态中逐阶进化。")
                         .color(p.fg_muted)
                         .size(12.0),
                 );
                 ui.add_space(10.0);
 
-                ui.columns(4, |cols| {
-                    for (idx, arch) in EggArchetype::all().iter().enumerate() {
-                        let sel = self.adopt_egg_archetype == *arch;
-                        let (primary, _, _) = archetype_palette(*arch);
-                        let resp = Frame::NONE
-                            .fill(if sel { p.card_selected } else { p.card })
-                            .corner_radius(CornerRadius::same(10))
-                            .stroke(Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { primary } else { p.border }))
-                            .inner_margin(Margin::same(10))
-                            .show(&mut cols[idx], |ui| {
-                                ui.vertical_centered(|ui| {
-                                    let (rect, r) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::click());
-                                    paint_companion_creature(
-                                        ui.painter(),
-                                        rect.center(),
-                                        26.0,
-                                        *arch,
-                                        EvolutionStage::Egg,
-                                        if sel { 0.72 } else { 0.30 },
-                                        if sel { CompanionAction::Celebrating } else { CompanionAction::Idle },
-                                        time_secs,
-                                        0,
-                                        sel || r.hovered(),
-                                        sel,
-                                        false,
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(arch.egg_name()).color(p.fg).strong().size(13.0));
-                                    ui.label(RichText::new(arch.creature_name()).color(primary).size(11.0));
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(arch.tagline()).color(p.fg_muted).size(10.2));
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(arch.sample_quote()).color(p.fg_subtle).size(9.8));
-                                    r
-                                })
-                                .inner
-                            });
-                        if resp.response.interact(Sense::click()).clicked() || resp.inner.clicked() {
-                            self.adopt_egg_archetype = *arch;
-                            self.adopt_egg_nickname = format!("小{}", arch.egg_name().trim_end_matches('蛋'));
+                // Clean 5x2 grid of all 10 distinct Digital Eggs
+                for row in PetFamily::ALL.chunks(5) {
+                    ui.columns(5, |cols| {
+                        for (ci, fam) in row.iter().enumerate() {
+                            let sel = self.adopt_egg_family == *fam;
+                            let sp = resolve_species(*fam, EvolutionStage::Egg, &Default::default());
+                            let (primary, _) = species_colors(&sp);
+                            let resp = Frame::NONE
+                                .fill(if sel { p.card_selected } else { p.card })
+                                .corner_radius(CornerRadius::same(8))
+                                .stroke(Stroke::new(if sel { 1.6_f32 } else { 1.0_f32 }, if sel { primary } else { p.border }))
+                                .inner_margin(Margin::symmetric(8, 8))
+                                .show(&mut cols[ci], |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+                                        paint_species_creature(
+                                            ui.painter(),
+                                            rect.center(),
+                                            21.0,
+                                            &sp,
+                                            if sel { 0.72 } else { 0.28 },
+                                            if sel { CompanionAction::Celebrating } else { CompanionAction::Idle },
+                                            time_secs,
+                                            0,
+                                            sel || r.hovered(),
+                                            sel,
+                                            false,
+                                        );
+                                        ui.add_space(3.0);
+                                        ui.label(RichText::new(fam.egg_title()).color(p.fg).strong().size(11.8));
+                                        ui.label(RichText::new(format!("{}系 · 24种", fam.label())).color(p.fg_subtle).size(10.0));
+                                        r
+                                    })
+                                    .inner
+                                });
+                            if resp.response.interact(Sense::click()).clicked() || resp.inner.clicked() {
+                                self.adopt_egg_family = *fam;
+                                self.adopt_egg_nickname = fam.egg_title().into();
+                            }
                         }
-                    }
-                });
+                    });
+                    ui.add_space(6.0);
+                }
 
-                ui.add_space(12.0);
+                // Selected family quiet note
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{}（{}系）：{}",
+                        self.adopt_egg_family.egg_title(),
+                        self.adopt_egg_family.label(),
+                        self.adopt_egg_family.personality()
+                    ))
+                    .color(p.fg_muted)
+                    .size(11.4),
+                );
+                ui.add_space(10.0);
+                hairline_divider(ui, p);
+                ui.add_space(8.0);
+
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("为它起个昵称：").color(p.fg_muted).size(12.0));
-                    studio_text_input(ui, p, &mut self.adopt_egg_nickname, "例如：小炽核 / 禅喵", false, 180.0);
+                    ui.label(RichText::new("昵称").color(p.fg_muted).size(11.8));
+                    studio_text_input(ui, p, &mut self.adopt_egg_nickname, "可留空使用默认名", false, 160.0);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_primary(ui, p, "缔结契约 · 领养数码蛋").clicked() {
+                        if btn_primary(ui, p, "放入孵化巢").clicked() {
                             let nick = self.adopt_egg_nickname.clone();
-                            match self.orch.adopt_companion(self.adopt_egg_archetype, nick) {
+                            match self.orch.adopt_egg_family(self.adopt_egg_family, nick) {
                                 Ok(st) => {
                                     self.show_companion_adopt = false;
-                                    self.set_toast(format!("已领养「{}」，真实编码即可积累 XP 破壳进化！", st.display_name()));
+                                    self.set_toast(format!("已领养「{}」，可在左下角随时孵化或查看 240 图鉴", st.display_name()));
                                 }
                                 Err(e) => self.set_toast(format!("领养失败: {}", e)),
                             }
                         }
-                        if btn_ghost(ui, p, "暂不需要（随时可开启）").clicked() {
+                        if btn_secondary(ui, p, "领养并立即孵化").clicked() {
+                            let nick = self.adopt_egg_nickname.clone();
+                            if self.orch.adopt_egg_family(self.adopt_egg_family, nick).is_ok() {
+                                if let Ok(sp) = self.orch.hatch_companion_egg(true) {
+                                    self.show_companion_adopt = false;
+                                    self.show_companion_hall = true;
+                                    self.set_toast(format!("破壳孵化成功！诞生了 #{}「{}」", sp.id, sp.name));
+                                }
+                            }
+                        }
+                        if btn_ghost(ui, p, "暂不需要").clicked() {
                             let _ = self.orch.dismiss_companion_onboarding();
                             self.show_companion_adopt = false;
                         }
@@ -96,12 +124,13 @@ impl FocusDeckApp {
             });
     }
 
-    /// Evolution Hall, 8-Stage Progression Map, 4-Axis Engineering Gene Radar & Emotion Diary.
+    /// Evolution Hall + Interactive 240-Species Illustrated Pet Dex.
     pub(crate) fn render_companion_hall_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         let mut st = self.orch.companion_state();
+        let sp = st.current_species();
         let stage = st.stage();
         let prog = st.stage_progress();
-        let (primary, _, _) = archetype_palette(st.archetype);
+        let (primary, _) = species_colors(&sp);
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
@@ -121,92 +150,210 @@ impl FocusDeckApp {
             .unwrap_or((CompanionAction::Idle, None, false, false));
 
         let mut open = self.show_companion_hall;
-        egui::Window::new("数码蛋进化殿堂 · 工程基因与陪伴日记")
+        egui::Window::new(format!("数码宠物与 240 图鉴 ({}/{})", st.unlocked_species.len(), TOTAL_SPECIES_COUNT))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(620.0)
+            .default_width(720.0)
+            .default_height(580.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                // Top Hero: 110x110 Live Animated Showcase + Stats & Actions
+                // Clean 2-tab switch: Current Partner vs Full 240-Species Illustrated Dex
+                ui.horizontal(|ui| {
+                    if (if !self.dex_view_open { btn_primary(ui, p, "当前伙伴与孵化") } else { btn_ghost(ui, p, "当前伙伴与孵化") }).clicked() {
+                        self.dex_view_open = false;
+                    }
+                    if (if self.dex_view_open {
+                        btn_primary(ui, p, &format!("全 240 种宠物图鉴 ({}/{})", st.unlocked_species.len(), TOTAL_SPECIES_COUNT))
+                    } else {
+                        btn_ghost(ui, p, &format!("全 240 种宠物图鉴 ({}/{})", st.unlocked_species.len(), TOTAL_SPECIES_COUNT))
+                    })
+                    .clicked()
+                    {
+                        self.dex_view_open = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "更换数码蛋").clicked() {
+                            self.show_companion_hall = false;
+                            self.show_companion_adopt = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                hairline_divider(ui, p);
+                ui.add_space(10.0);
+
+                if self.dex_view_open {
+                    // ========================================================
+                    // FULL 240-SPECIES ILLUSTRATED PET ENCYCLOPEDIA (图鉴)
+                    // ========================================================
+                    ui.horizontal(|ui| {
+                        studio_text_input(ui, p, &mut self.dex_search, "搜索名称或编号...", false, 146.0);
+                        ui.add_space(4.0);
+                        if (if self.dex_filter_stage.is_none() { btn_primary(ui, p, "全部") } else { btn_ghost(ui, p, "全部") }).clicked() {
+                            self.dex_filter_stage = None;
+                        }
+                        const STAGE_SHORT: [&str; 8] = ["蛋", "幼年", "成长", "成熟", "稳定", "究极", "超极", "飞升"];
+                        for s in EvolutionStage::all() {
+                            let sel = self.dex_filter_stage == Some(s);
+                            let lbl = STAGE_SHORT[s.index()];
+                            if (if sel { btn_primary(ui, p, lbl) } else { btn_ghost(ui, p, lbl) }).clicked() {
+                                self.dex_filter_stage = Some(s);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if (if self.dex_filter_family.is_none() { btn_secondary(ui, p, "全部 10 系") } else { btn_ghost(ui, p, "全部 10 系") }).clicked() {
+                            self.dex_filter_family = None;
+                        }
+                        for f in PetFamily::ALL {
+                            let sel = self.dex_filter_family == Some(f);
+                            if (if sel { btn_secondary(ui, p, f.label()) } else { btn_ghost(ui, p, f.label()) }).clicked() {
+                                self.dex_filter_family = Some(f);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    let q = self.dex_search.trim().to_lowercase();
+                    let list: Vec<_> = all_pet_species()
+                        .into_iter()
+                        .filter(|s| self.dex_filter_stage.map(|fs| fs == s.stage).unwrap_or(true))
+                        .filter(|s| self.dex_filter_family.map(|ff| ff == s.family).unwrap_or(true))
+                        .filter(|s| {
+                            q.is_empty()
+                                || s.name.to_lowercase().contains(&q)
+                                || s.title.to_lowercase().contains(&q)
+                                || format!("#{:03}", s.id).contains(&q)
+                        })
+                        .collect();
+
+                    ui.label(
+                        RichText::new(format!("共展示 {} / {} 种形态（点选任意卡片可预览其外形与进化路线）", list.len(), TOTAL_SPECIES_COUNT))
+                            .color(p.fg_subtle)
+                            .size(11.0),
+                    );
+                    ui.add_space(6.0);
+
+                    egui::ScrollArea::vertical().id_salt("pet_240_dex_scroll").max_height(380.0).show(ui, |ui| {
+                        for chunk in list.chunks(4) {
+                            ui.columns(4, |cols| {
+                                for (ci, item) in chunk.iter().enumerate() {
+                                    let unlocked = st.unlocked_species.contains(&item.id);
+                                    let is_cur = sp.id == item.id;
+                                    Frame::NONE
+                                        .fill(if is_cur { p.card_selected } else { p.card })
+                                        .corner_radius(CornerRadius::same(8))
+                                        .stroke(Stroke::new(1.0_f32, if is_cur { p.primary_bg } else { p.border }))
+                                        .inner_margin(Margin::same(8))
+                                        .show(&mut cols[ci], |ui| {
+                                            ui.vertical_centered(|ui| {
+                                                let (rect, r) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
+                                                paint_species_creature(
+                                                    ui.painter(),
+                                                    rect.center(),
+                                                    23.0,
+                                                    item,
+                                                    0.65,
+                                                    CompanionAction::Idle,
+                                                    time_secs + (item.id as f64) * 0.13,
+                                                    0,
+                                                    r.hovered(),
+                                                    false,
+                                                    false,
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("#{:03} {}", item.id, truncate_chars(&item.name, 7)))
+                                                        .color(if unlocked { p.fg } else { p.fg_muted })
+                                                        .strong()
+                                                        .size(11.2),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("{} · {}", item.stage.label(), item.family.label()))
+                                                        .color(p.fg_subtle)
+                                                        .size(9.8),
+                                                );
+                                            });
+                                        });
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                    });
+                    return;
+                }
+
+                // ============================================================
+                // CURRENT PARTNER, HATCHING INCUBATOR & 8-STAGE EVOLUTION MAP
+                // ============================================================
                 ui.horizontal(|ui| {
                     Frame::NONE
                         .fill(p.card)
-                        .corner_radius(CornerRadius::same(12))
+                        .corner_radius(CornerRadius::same(10))
                         .stroke(Stroke::new(1.0_f32, p.border))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(104.0), Sense::click());
-                            paint_companion_creature(
+                            paint_species_creature(
                                 ui.painter(),
                                 rect.center(),
                                 38.0,
-                                st.archetype,
-                                stage,
+                                &sp,
                                 prog,
                                 live_action,
                                 time_secs,
-                                2,
+                                1,
                                 resp.hovered(),
                                 show_heart,
                                 evolve_flash,
                             );
-                            if resp.on_hover_text("轻抚互动 (+2 XP)").clicked() {
+                            if resp.on_hover_text("轻点互动 (+2 XP)").clicked() {
                                 let msg = self.orch.pet_companion();
                                 self.set_toast(msg);
                             }
                         });
 
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(st.display_name()).color(p.fg).strong().size(17.0));
-                            pill_badge(ui, p, stage.label(), Tone::Brand);
-                            pill_badge(ui, p, st.genes.dominant_branch(), Tone::Purple);
-                            pill_badge(ui, p, &format!("第 {} 代", st.generation), Tone::Neutral);
+                            ui.label(RichText::new(format!("#{:03} {}", sp.id, sp.name)).color(p.fg).strong().size(17.0));
+                            ui.label(RichText::new(format!("· {} · {}", stage.label(), sp.title)).color(p.fg_muted).size(12.0));
                         });
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
-                                "{} · {} · 累计功绩 {} XP（拍板 {} · 挡险 {} · 软压 {}）",
-                                st.archetype.creature_name(),
-                                stage.unlock_perk(),
-                                st.xp,
-                                st.tasks_accepted,
-                                st.guardrails_blocked,
-                                st.compactions_done
+                                "第 {} 代 · {} XP · 拍板 {} · 挡险 {} · 软压 {}",
+                                st.generation, st.xp, st.tasks_accepted, st.guardrails_blocked, st.compactions_done
                             ))
-                            .color(p.fg_muted)
-                            .size(11.4),
+                            .color(p.fg_subtle)
+                            .size(11.2),
                         );
                         ui.add_space(6.0);
                         if let Some(b) = live_bubble {
-                            Frame::NONE
-                                .fill(p.input_bg)
-                                .corner_radius(CornerRadius::same(7))
-                                .inner_margin(Margin::symmetric(10, 5))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(format!("「{}」", b)).color(p.fg).size(11.8));
-                                });
+                            ui.label(RichText::new(format!("「{}」", b)).color(p.fg).size(11.8));
                             ui.add_space(6.0);
                         }
                         ui.horizontal_wrapped(|ui| {
-                            if btn_primary(ui, p, "♥ 轻抚互动 (+2 XP)").clicked() {
+                            if stage == EvolutionStage::Egg {
+                                if btn_primary(ui, p, "破壳孵化为宠物").clicked() {
+                                    match self.orch.hatch_companion_egg(true) {
+                                        Ok(hatched_sp) => self.set_toast(format!("破壳成功！诞生了 #{}「{}」", hatched_sp.id, hatched_sp.name)),
+                                        Err(e) => self.set_toast(e),
+                                    }
+                                }
+                            } else if btn_primary(ui, p, "轻抚互动 (+2 XP)").clicked() {
                                 let msg = self.orch.pet_companion();
                                 self.set_toast(msg);
                             }
-                            if btn_secondary(ui, p, "演练：敲代码").clicked() {
+                            if btn_secondary(ui, p, "动作：敲代码").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Coding, 5);
                             }
-                            if btn_secondary(ui, p, "演练：举盾格挡").clicked() {
+                            if btn_secondary(ui, p, "动作：举盾").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Guarding, 5);
                             }
-                            if btn_secondary(ui, p, "演练：撒花庆祝").clicked() {
+                            if btn_secondary(ui, p, "动作：庆祝").clicked() {
                                 self.orch.set_companion_live_action(CompanionAction::Celebrating, 5);
-                            }
-                            if btn_ghost(ui, p, "更换蛋原型").clicked() {
-                                self.show_companion_hall = false;
-                                self.show_companion_adopt = true;
                             }
                         });
                     });
@@ -216,8 +363,7 @@ impl FocusDeckApp {
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
 
-                // 8-Stage Evolution Ladder (crisp 4x2 equal-width grid — zero awkward wrapping!)
-                ui.label(RichText::new("8 阶完整进化路线（真实工程功绩解锁）").color(p.fg).strong().size(12.4));
+                ui.label(RichText::new("8 阶进化路线（每系 24 种，10 系共 240 种）").color(p.fg).strong().size(12.2));
                 ui.add_space(6.0);
                 for row in EvolutionStage::all().chunks(4) {
                     ui.columns(4, |cols| {
@@ -225,66 +371,60 @@ impl FocusDeckApp {
                             let reached = stage >= *s;
                             let is_cur = stage == *s;
                             let (lo, _) = s.threshold_range();
-                            let xp_lbl = if lo >= 1000 {
-                                format!("{}k XP", lo / 1000)
-                            } else {
-                                format!("{} XP", lo)
-                            };
-                            let (bg, border_c, txt_c) = if is_cur {
-                                (p.accent_surface, primary, p.accent_fg)
-                            } else if reached {
-                                (p.success_surface, p.success, p.success_fg)
-                            } else {
-                                (p.card, p.border, p.fg_muted)
-                            };
+                            let xp_lbl = if lo >= 1000 { format!("{}k", lo / 1000) } else { format!("{}", lo) };
+                            let preview_sp = resolve_species(st.family, *s, &st.genes);
                             Frame::NONE
-                                .fill(bg)
+                                .fill(if is_cur { p.card_selected } else { p.card })
                                 .corner_radius(CornerRadius::same(7))
-                                .stroke(Stroke::new(1.0_f32, border_c))
+                                .stroke(Stroke::new(1.0_f32, if is_cur { primary } else { p.border }))
                                 .inner_margin(Margin::symmetric(8, 5))
                                 .show(&mut cols[ci], |ui| {
                                     ui.horizontal(|ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(RichText::new(s.label()).color(txt_c).strong().size(11.2));
+                                        ui.label(
+                                            RichText::new(truncate_chars(&preview_sp.name, 6))
+                                                .color(if is_cur || reached { p.fg } else { p.fg_muted })
+                                                .strong()
+                                                .size(11.0),
+                                        );
                                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(RichText::new(&xp_lbl).monospace().color(p.fg_subtle).size(10.0));
+                                            ui.label(RichText::new(format!("{}·{}", s.label(), xp_lbl)).color(p.fg_subtle).size(9.6));
                                         });
                                     });
                                 });
                         }
                     });
-                    ui.add_space(5.0);
+                    ui.add_space(4.0);
                 }
 
-                ui.add_space(10.0);
-                // 4-Axis Engineering Gene Bars
+                ui.add_space(8.0);
                 ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("4 维工程基因倾向").color(p.fg).strong().size(12.2));
+                    cols[0].label(RichText::new("行为基因（决定进化分支）").color(p.fg).strong().size(12.0));
                     cols[0].add_space(4.0);
                     let max_g = st.genes.coding.max(st.genes.guard).max(st.genes.command).max(st.genes.explore).max(10) as f32;
                     for (lbl, val, col) in [
-                        ("编码匠心 (Coding)", st.genes.coding, primary),
-                        ("安全守卫 (Guard)", st.genes.guard, p.warning_fg),
-                        ("并发统御 (Command)", st.genes.command, p.success_fg),
-                        ("探索洞察 (Explore)", st.genes.explore, p.purple_fg),
+                        ("编码", st.genes.coding, primary),
+                        ("守卫", st.genes.guard, p.warning_fg),
+                        ("统御", st.genes.command, p.success_fg),
+                        ("探索", st.genes.explore, p.accent_fg),
                     ] {
                         cols[0].horizontal(|ui| {
                             ui.label(RichText::new(lbl).color(p.fg_muted).size(11.0));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{}", val)).monospace().color(p.fg).size(10.8));
+                                ui.label(RichText::new(format!("{}", val)).monospace().color(p.fg).size(10.6));
                             });
                         });
                         let bw = cols[0].available_width().max(80.0);
-                        let (r, _) = cols[0].allocate_exact_size(Vec2::new(bw, 5.0), Sense::hover());
+                        let (r, _) = cols[0].allocate_exact_size(Vec2::new(bw, 4.0), Sense::hover());
                         cols[0].painter().rect_filled(r, CornerRadius::same(2), p.input_bg);
                         let fw = (bw * (val as f32 / max_g)).clamp(4.0, bw);
-                        cols[0].painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(fw, 5.0)), CornerRadius::same(2), col);
+                        cols[0].painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(fw, 4.0)), CornerRadius::same(2), col);
                         cols[0].add_space(4.0);
                     }
 
-                    cols[1].label(RichText::new("陪伴成长日记").color(p.fg).strong().size(12.2));
+                    cols[1].label(RichText::new("成长记录").color(p.fg).strong().size(12.0));
                     cols[1].add_space(4.0);
-                    egui::ScrollArea::vertical().id_salt("pet_diary_scroll").max_height(115.0).show(&mut cols[1], |ui| {
+                    egui::ScrollArea::vertical().id_salt("pet_diary_scroll").max_height(105.0).show(&mut cols[1], |ui| {
                         for line in st.diary.iter().take(8) {
                             ui.label(RichText::new(line).color(p.fg_muted).size(10.6));
                             ui.add_space(2.0);
@@ -292,33 +432,14 @@ impl FocusDeckApp {
                     });
                 });
 
-                ui.add_space(8.0);
-                hairline_divider(ui, p);
                 ui.add_space(6.0);
-
-                // Preferences (Mute / Stealth Minimize / Ascend Prestige)
+                hairline_divider(ui, p);
+                ui.add_space(4.0);
                 let mut changed = false;
-                changed |= studio_toggle_row(ui, p, "静默陪伴（不弹气泡提醒）", "保留 60fps 实时动作，但关闭注意力轻推气泡", &mut st.muted);
-                changed |= studio_toggle_row(ui, p, "极简隐身模式（缩到左下角应用轨）", "腾出左侧栏完整空间，点击左下角小宠随时展开", &mut st.minimized);
+                changed |= studio_toggle_row(ui, p, "静默陪伴", "保留实时动作，关闭主动提醒文字", &mut st.muted);
+                changed |= studio_toggle_row(ui, p, "收起到左下角", "腾出左侧栏空间，点击左下角图标可随时打开", &mut st.minimized);
                 if changed {
                     let _ = self.orch.save_companion_state(&st);
-                }
-
-                if stage == EvolutionStage::Ascended {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        pill_badge(ui, p, "🌟 已达飞升体", Tone::Warning);
-                        if btn_primary(ui, p, "荣登殿堂 · 传代领养新蛋").clicked() {
-                            let next = EggArchetype::all()[(st.generation as usize) % 4];
-                            match self.orch.ascend_companion_new_egg(next, String::new()) {
-                                Ok(nst) => self.set_toast(format!("传代成功！开启第 {} 代「{}」", nst.generation, nst.display_name())),
-                                Err(e) => self.set_toast(e),
-                            }
-                        }
-                    });
-                } else {
-                    // Subtle dev/preview helper for testing evolution stages on demand if desired
-                    let _ = GeneAxis::Coding;
                 }
             });
 

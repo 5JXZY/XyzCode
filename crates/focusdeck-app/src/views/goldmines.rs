@@ -10,8 +10,8 @@ impl FocusDeckApp {    pub(super) fn render_goldmines_view(&mut self, ui: &mut e
         page_header(
             ui,
             p,
-            "7 大逆向金矿 · 故障归因与规则防腐体检",
-            "融合 @akarixbt 三层诊断模型（Harness / Loop / Graph）与 L5 自进化闭环",
+            "质量与安全体检",
+            "运行遥测、规则减法审计与四阶段权限隔离边界",
             |ui| {
                 if btn_primary(ui, p, "运行 L5 护栏自进化分析").clicked() {
                     match self.orch.trigger_l5_evolution() {

@@ -5,7 +5,7 @@ mod orca;
 mod text;
 
 pub use companion::{
-    archetype_palette, companion_sidebar_habitat, paint_companion_creature, CompanionHabitatEvent,
+    companion_sidebar_habitat, paint_species_creature, species_colors, CompanionHabitatEvent,
 };
 pub use orca::{
     app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
@@ -15,6 +15,7 @@ pub use text::{rich_markdown_block, syntax_highlight_code_job, truncate_chars};
 
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Neutral,
     Brand,
@@ -410,6 +411,7 @@ pub fn studio_toggle_row(
     changed
 }
 
+/// Quiet editorial metric card (no decorative fake progress bars!).
 pub fn kpi_tile(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -417,36 +419,34 @@ pub fn kpi_tile(
     tag: &str,
     value: &str,
     subtitle: &str,
-    progress: f32,
+    _progress: f32,
     tone: Tone,
 ) {
     let (_, accent) = tone.colors(p);
     Frame::NONE
         .fill(p.card)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(8))
         .stroke(Stroke::new(1.0_f32, p.border))
-        .inner_margin(Margin::same(14))
+        .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(label).color(p.fg_muted).size(11.8));
+                    ui.label(RichText::new(label).color(p.fg_muted).size(11.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(tag).color(p.fg_subtle).size(10.5));
+                        ui.label(RichText::new(tag).color(p.fg_subtle).size(10.4));
                     });
                 });
-                ui.add_space(5.0);
-                ui.label(RichText::new(value).color(p.fg).strong().size(23.0));
-                ui.add_space(7.0);
-                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.5), Sense::hover());
-                let painter = ui.painter();
-                painter.rect_filled(bar_rect, CornerRadius::same(2), p.card_elevated);
-                let fill_w = (bar_rect.width() * progress.clamp(0.0, 1.0)).max(if progress > 0.0 { 4.0 } else { 0.0 });
-                if fill_w > 0.0 {
-                    painter.rect_filled(egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 3.5)), CornerRadius::same(2), accent);
-                }
                 ui.add_space(6.0);
-                ui.label(RichText::new(subtitle).color(p.fg_subtle).size(11.2));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(value).color(p.fg).strong().size(22.0));
+                    if tone != Tone::Neutral {
+                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 2.8, accent);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(subtitle).color(p.fg_subtle).size(10.8));
             });
         });
 }

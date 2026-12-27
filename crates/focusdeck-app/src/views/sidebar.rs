@@ -4,7 +4,7 @@ use crate::state::{FocusDeckApp, InspectorTab, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     app_rail_icon_btn, btn_ghost, companion_sidebar_habitat, hairline_divider, orca_bot_row,
-    orca_sub_row, paint_companion_creature, studio_text_input, theme_toggle_pill, truncate_chars,
+    orca_sub_row, paint_species_creature, studio_text_input, theme_toggle_pill, truncate_chars,
     CompanionHabitatEvent, NavIcon,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -84,18 +84,18 @@ impl FocusDeckApp {
                     }
                 });
 
-                // Bottom Rail: Theme Toggle + Live Mini Digital Egg / Pet Companion Avatar
+                // Bottom Rail: Theme Toggle + Live Mini Digital Pet Avatar
                 ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
                     let comp = self.orch.companion_state();
+                    let sp = comp.current_species();
                     let (av, av_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                     ui.painter().circle_filled(av.center(), 13.5, p.card_elevated);
                     let time_secs = ui.input(|i| i.time);
-                    paint_companion_creature(
+                    paint_species_creature(
                         ui.painter(),
                         av.center(),
                         10.0,
-                        comp.archetype,
-                        comp.stage(),
+                        &sp,
                         comp.stage_progress(),
                         CompanionAction::Idle,
                         time_secs,
@@ -157,18 +157,9 @@ impl FocusDeckApp {
                 )
                 .show(ctx, |ui| {
                     ui.set_max_width(214.0);
-                    // Top 28px Title Bar ("FocusDeck · Atelier" signature warm studio mark)
+                    // Quiet, confident native wordmark (no flashy "ATELIER" tag)
                     ui.horizontal(|ui| {
-                        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                        ui.painter().circle_filled(dot_r.center(), 3.6, p.primary_bg);
-                        ui.label(RichText::new("FocusDeck").color(p.fg).strong().size(13.8));
-                        Frame::NONE
-                            .fill(p.accent_surface)
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(5, 1))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("ATELIER").monospace().color(p.accent_fg).size(8.8).strong());
-                            });
+                        ui.label(RichText::new("FocusDeck").color(p.fg).strong().size(14.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if btn_ghost(ui, p, "+").on_hover_text("派发新任务 (Ctrl+K)").clicked() {
                                 self.show_dispatch_modal = true;
@@ -595,6 +586,15 @@ impl FocusDeckApp {
                                 }
                                 CompanionHabitatEvent::OpenAdopt => {
                                     self.show_companion_adopt = true;
+                                }
+                                CompanionHabitatEvent::HatchNow => {
+                                    match self.orch.hatch_companion_egg(true) {
+                                        Ok(sp) => {
+                                            self.show_companion_hall = true;
+                                            self.set_toast(format!("破壳孵化成功！诞生了 #{}「{}」", sp.id, sp.name));
+                                        }
+                                        Err(e) => self.set_toast(e),
+                                    }
                                 }
                             }
                             ui.add_space(4.0);
