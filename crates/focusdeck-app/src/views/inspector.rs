@@ -53,9 +53,9 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                     ui.add_space(6.0);
                     Frame::NONE
                         .fill(p.input_bg)
-                        .corner_radius(CornerRadius::same(6))
+                        .corner_radius(CornerRadius::same(8))
                         .stroke(Stroke::new(1.0_f32, p.border))
-                        .inner_margin(Margin::symmetric(8, 4))
+                        .inner_margin(Margin::symmetric(9, 5))
                         .show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.git_commit_msg)
@@ -90,7 +90,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                                 Err(e) => self.set_toast(format!("Push 失败: {}", e)),
                             }
                         }
-                        if btn_ghost(ui, p, "PR").on_hover_text("调用本机 gh CLI 创建 GitHub Pull Request").clicked() {
+                        if btn_secondary(ui, p, "PR").on_hover_text("调用本机 gh CLI 创建 GitHub Pull Request").clicked() {
                             let title = if self.git_commit_msg.trim().is_empty() {
                                 format!("feat: {}", branch)
                             } else {

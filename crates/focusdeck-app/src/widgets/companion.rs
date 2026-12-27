@@ -848,7 +848,18 @@ pub fn companion_sidebar_habitat(
                         ui.label(RichText::new("10 系 · 240 种形态").color(p.fg_subtle).size(10.0));
                     });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, p, "选蛋").clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("选蛋").color(p.accent_fg).strong().size(10.8),
+                                )
+                                .fill(p.accent_surface)
+                                .stroke(Stroke::new(1.0_f32, p.accent_border))
+                                .corner_radius(CornerRadius::same(7)),
+                            )
+                            .on_hover_text("挑选你的专属手工釉艺典藏数码蛋")
+                            .clicked()
+                        {
                             evt = CompanionHabitatEvent::OpenAdopt;
                         }
                     });

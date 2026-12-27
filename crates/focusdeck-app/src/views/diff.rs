@@ -278,7 +278,13 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                 ui.spacing_mut().item_spacing.x = 3.0;
                                                 if f.status != "??" {
-                                                    if btn_ghost(ui, p, "撤销块")
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(RichText::new("撤销块").color(p.fg_subtle).size(10.4))
+                                                                .fill(Color32::TRANSPARENT)
+                                                                .stroke(Stroke::NONE)
+                                                                .corner_radius(CornerRadius::same(4)),
+                                                        )
                                                         .on_hover_text("P0-4 手术刀：按 Hunk 头精准撤销此块（已暂存块将先安全退回未暂存区）")
                                                         .clicked()
                                                     {
@@ -290,7 +296,13 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                                             Err(e) => self.set_toast(e),
                                                         }
                                                     }
-                                                    if btn_ghost(ui, p, "暂存块")
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(RichText::new("暂存块").color(p.success_fg).strong().size(10.4))
+                                                                .fill(Color32::TRANSPARENT)
+                                                                .stroke(Stroke::NONE)
+                                                                .corner_radius(CornerRadius::same(4)),
+                                                        )
                                                         .on_hover_text("P0-4 手术刀：按 Hunk 头精准暂存此块到 Git 暂存区")
                                                         .clicked()
                                                     {
@@ -303,7 +315,13 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                                         }
                                                     }
                                                 }
-                                                if btn_ghost(ui, p, "旁问")
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(RichText::new("旁问").color(p.accent_fg).size(10.4))
+                                                            .fill(Color32::TRANSPARENT)
+                                                            .stroke(Stroke::NONE)
+                                                            .corner_radius(CornerRadius::same(4)),
+                                                    )
                                                     .on_hover_text("将该 Hunk 发往 /side 零污染旁白抽屉解释风险")
                                                     .clicked()
                                                 {

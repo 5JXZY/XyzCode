@@ -277,7 +277,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                 i += 1;
             }
             let col_n = header.len().max(1);
-            Frame::NONE
+            let tbl_card = Frame::NONE
                 .fill(p.card)
                 .corner_radius(CornerRadius::same(9))
                 .stroke(Stroke::new(1.0_f32, p.border))
@@ -314,6 +314,15 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                                 });
                         });
                 });
+            // Subtle editorial 1px hairline directly beneath the table header row
+            let tr = tbl_card.response.rect;
+            let hdr_y = tr.top() + 26.0;
+            if hdr_y < tr.bottom() - 4.0 {
+                ui.painter().line_segment(
+                    [egui::pos2(tr.left() + 1.0, hdr_y), egui::pos2(tr.right() - 1.0, hdr_y)],
+                    Stroke::new(1.0_f32, p.divider),
+                );
+            }
             ui.add_space(5.0);
             continue;
         }

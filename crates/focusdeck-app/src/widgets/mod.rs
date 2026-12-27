@@ -519,9 +519,20 @@ pub fn kpi_tile(
     tone: Tone,
 ) {
     let (_, accent) = tone.colors(p);
+    let tile_shadow = egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: if p.is_dark {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 56)
+        } else {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 10)
+        },
+    };
     Frame::NONE
         .fill(p.card)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(11))
+        .shadow(tile_shadow)
         .stroke(Stroke::new(1.0_f32, p.border))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
@@ -606,9 +617,20 @@ pub fn floating_toast(ctx: &egui::Context, p: &Palette, msg: &str) -> bool {
         .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            let toast_shadow = egui::Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: if p.is_dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+                },
+            };
             Frame::NONE
                 .fill(p.card_elevated)
-                .corner_radius(CornerRadius::same(9))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(toast_shadow)
                 .stroke(Stroke::new(1.0_f32, p.border_strong))
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {

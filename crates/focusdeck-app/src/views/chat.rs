@@ -133,6 +133,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         if orca_pane_tab(ui, p, &l2_tab, if l2_count > 0 { Some(p.orange) } else { None }, false) {
                             self.tab = MainTab::Cockpit;
                         }
+                        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [egui::pos2(sep_r.center().x, sep_r.top()), egui::pos2(sep_r.center().x, sep_r.bottom())],
+                            Stroke::new(1.0_f32, p.divider),
+                        );
                         if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离 Worker (Ctrl+K)").clicked() {
                             self.show_dispatch_modal = true;
                         }
@@ -143,7 +148,19 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
                                 self.inspector_open = true;
                             }
-                            if btn_ghost(ui, p, "⌘P").on_hover_text("全局命令面板 (Ctrl+P · 含日报/软压/分叉)").clicked() {
+                            // Tactile macOS keycap badge for global Command Palette (`⌘P`)
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("⌘P").monospace().color(p.fg_muted).strong().size(10.2),
+                                    )
+                                    .fill(p.card)
+                                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                                    .corner_radius(CornerRadius::same(5)),
+                                )
+                                .on_hover_text("全局命令面板 (Ctrl+P · 含日报/软压/分叉)")
+                                .clicked()
+                            {
                                 self.show_cmd_palette = true;
                                 self.cmd_palette_query.clear();
                             }
