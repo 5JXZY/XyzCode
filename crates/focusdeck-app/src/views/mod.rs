@@ -2,6 +2,9 @@
 
 mod bank;
 mod chat;
+mod chat_composer;
+mod chat_messages;
+mod chat_terminal;
 mod cockpit;
 mod diff;
 mod goldmines;

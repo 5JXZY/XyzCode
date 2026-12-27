@@ -205,6 +205,81 @@ pub struct ByokResult {
     pub error: Option<String>,
 }
 
+impl ByokResult {
+    fn failed(err: String) -> Self {
+        Self {
+            ok: false,
+            content: String::new(),
+            reasoning_summary: None,
+            cancelled: false,
+            tool_calls: vec![],
+            plan_steps: vec![],
+            artifacts: vec![],
+            turn_metrics: TurnMetrics::default(),
+            dispatches: vec![],
+            usage: TokenLedger::default(),
+            blocked_high_stakes: None,
+            budget_fuse_tripped: false,
+            max_raw_tool_chars: 0,
+            aci_chars_saved: 0,
+            error: Some(err),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cancelled_turn(
+        final_text: String,
+        final_reasoning: String,
+        tool_calls: Vec<ToolCallRecord>,
+        plan_steps: Vec<PlanStep>,
+        artifacts: Vec<ArtifactRef>,
+        turn_metrics: TurnMetrics,
+        dispatches: Vec<DispatchToolCall>,
+        usage: TokenLedger,
+        max_raw_tool_chars: usize,
+        aci_chars_saved: u64,
+    ) -> Self {
+        Self {
+            ok: true,
+            content: if final_text.is_empty() {
+                "已手动停止生成。".into()
+            } else {
+                format!("{}\n\n[已由用户手动停止生成]", final_text)
+            },
+            reasoning_summary: (!final_reasoning.trim().is_empty()).then_some(final_reasoning),
+            cancelled: true,
+            tool_calls,
+            plan_steps,
+            artifacts,
+            turn_metrics,
+            dispatches,
+            usage,
+            blocked_high_stakes: None,
+            budget_fuse_tripped: false,
+            max_raw_tool_chars,
+            aci_chars_saved,
+            error: None,
+        }
+    }
+}
+
+/// Sanitizes an LLM-proposed artifact filename into a guaranteed-safe `.md` basename
+/// (blocks path traversal `..`, slashes, hidden dotfiles, and pure non-ASCII empties).
+pub fn sanitize_artifact_filename(raw_name: &str) -> String {
+    let stripped = raw_name.trim().trim_end_matches(".md").trim_end_matches(".MD");
+    let cleaned: String = stripped
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '-' || c == '_');
+    let base = if trimmed.is_empty() {
+        format!("artifact_{}", &Uuid::new_v4().to_string()[..8])
+    } else {
+        trimmed.chars().take(64).collect()
+    };
+    format!("{}.md", base)
+}
+
 #[derive(Default)]
 struct RawToolAcc {
     id: String,
@@ -223,25 +298,7 @@ where
 {
     let client = match reqwest::Client::builder().timeout(Duration::from_secs(120)).build() {
         Ok(c) => c,
-        Err(e) => {
-            return ByokResult {
-                ok: false,
-                content: String::new(),
-                reasoning_summary: None,
-                cancelled: false,
-                tool_calls: vec![],
-                plan_steps: vec![],
-                artifacts: vec![],
-                turn_metrics: TurnMetrics::default(),
-                dispatches: vec![],
-                usage: TokenLedger::default(),
-                blocked_high_stakes: None,
-                budget_fuse_tripped: false,
-                max_raw_tool_chars: 0,
-                aci_chars_saved: 0,
-                error: Some(e.to_string()),
-            };
-        }
+        Err(e) => return ByokResult::failed(e.to_string()),
     };
 
     let tools = workspace_tool_schemas(req.read_only, req.allow_shell, req.allow_dispatch);
@@ -293,27 +350,18 @@ where
     let max_steps = req.max_steps.clamp(1, 60);
     for step in 0..max_steps {
         if is_cancelled() {
-            return ByokResult {
-                ok: true,
-                content: if final_text.is_empty() {
-                    "已手动停止生成。".into()
-                } else {
-                    format!("{}\n\n[已由用户手动停止生成]", final_text)
-                },
-                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
-                cancelled: true,
-                tool_calls: tool_records,
+            return ByokResult::cancelled_turn(
+                final_text,
+                final_reasoning,
+                tool_records,
                 plan_steps,
                 artifacts,
-                turn_metrics: build_metrics(&usage, false),
+                build_metrics(&usage, false),
                 dispatches,
                 usage,
-                blocked_high_stakes: None,
-                budget_fuse_tripped: false,
                 max_raw_tool_chars,
                 aci_chars_saved,
-                error: None,
-            };
+            );
         }
         on_heartbeat(&format!("推理中 ({} · Step {})", req.model, step + 1));
 
@@ -390,27 +438,18 @@ where
         }
 
         if is_cancelled() {
-            return ByokResult {
-                ok: true,
-                content: if final_text.is_empty() {
-                    "已手动停止生成。".into()
-                } else {
-                    format!("{}\n\n[已由用户手动停止生成]", final_text)
-                },
-                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
-                cancelled: true,
-                tool_calls: tool_records,
+            return ByokResult::cancelled_turn(
+                final_text,
+                final_reasoning,
+                tool_records,
                 plan_steps,
                 artifacts,
-                turn_metrics: build_metrics(&usage, false),
+                build_metrics(&usage, false),
                 dispatches,
                 usage,
-                blocked_high_stakes: None,
-                budget_fuse_tripped: false,
                 max_raw_tool_chars,
                 aci_chars_saved,
-                error: None,
-            };
+            );
         }
 
         let Some(resp) = resp_opt else {
@@ -563,27 +602,18 @@ where
         }
 
         if is_cancelled() {
-            return ByokResult {
-                ok: true,
-                content: if final_text.is_empty() {
-                    "已手动停止生成。".into()
-                } else {
-                    format!("{}\n\n[已由用户手动停止生成]", final_text)
-                },
-                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
-                cancelled: true,
-                tool_calls: tool_records,
+            return ByokResult::cancelled_turn(
+                final_text,
+                final_reasoning,
+                tool_records,
                 plan_steps,
                 artifacts,
-                turn_metrics: build_metrics(&usage, false),
+                build_metrics(&usage, false),
                 dispatches,
                 usage,
-                blocked_high_stakes: None,
-                budget_fuse_tripped: false,
                 max_raw_tool_chars,
                 aci_chars_saved,
-                error: None,
-            };
+            );
         }
 
         // Per-Task Token Fuse circuit breaker (Honest Exit #2: Budget!)
@@ -737,18 +767,7 @@ where
                 let summary = parsed_args.get("summary").and_then(|v| v.as_str()).unwrap_or("点击阅读完整 Markdown 文档").trim();
                 let content = parsed_args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let raw_name = parsed_args.get("filename").and_then(|v| v.as_str()).unwrap_or("");
-                let stripped = raw_name.trim().trim_end_matches(".md").trim_end_matches(".MD");
-                let cleaned: String = stripped
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                    .collect();
-                let trimmed = cleaned.trim_matches(|c| c == '-' || c == '_');
-                let base = if trimmed.is_empty() {
-                    format!("artifact_{}", &Uuid::new_v4().to_string()[..8])
-                } else {
-                    trimmed.chars().take(64).collect()
-                };
-                let fname = format!("{}.md", base);
+                let fname = sanitize_artifact_filename(raw_name);
                 let art_dir = req.cwd.join(".focusdeck-artifacts");
                 let _ = std::fs::create_dir_all(&art_dir);
                 let out_path = art_dir.join(&fname);

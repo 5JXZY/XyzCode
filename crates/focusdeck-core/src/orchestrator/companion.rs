@@ -1,0 +1,474 @@
+//! Digital Egg Companion, 240-Species Dex, Pasture, Retention & Focus Timer orchestration.
+
+use super::FocusOrchestrator;
+use crate::companion::{CompanionAction, CompanionState, EggArchetype, GeneAxis};
+use crate::pet_dex::{resolve_species, PetFamily, PetSpecies};
+use crate::pet_ecosystem::{
+    breed_chroma_egg, check_or_invite_visitor, feed_pet_from_git_commit, mark_daily_delight,
+    place_snack_in_bowl, rubber_duck_analyze, toggle_pasture_member, unlock_pet_skill,
+    CommitFeastReport, DailyTaskKind, PetSkill, RubberDuckReply, SnackItem,
+};
+use crate::pet_retention::{
+    advance_adventure, apply_jogress_code, encode_jogress_code, evaluate_secret_recipes,
+    export_profile_svg, open_mystery_chest, render_profile_markdown, HabitatDecor, PetAccessory,
+};
+use anyhow::Result;
+use chrono::Timelike;
+use std::path::{Path, PathBuf};
+
+impl FocusOrchestrator {
+    // Digital Egg Companion Persistence & Real-Merit Event Hooks
+    // ========================================================================
+
+    pub fn companion_state(&self) -> CompanionState {
+        self.store
+            .get_meta("companion_state")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_companion_state(&self, st: &CompanionState) -> Result<()> {
+        self.store
+            .set_meta("companion_state", &serde_json::to_string(st)?)
+    }
+
+    pub fn adopt_companion(&self, archetype: EggArchetype, nickname: String) -> Result<CompanionState> {
+        let fam = match archetype {
+            EggArchetype::EmberDragon => PetFamily::Ember,
+            EggArchetype::ZenCat => PetFamily::Astral,
+            EggArchetype::StarFox => PetFamily::Frost,
+            EggArchetype::IronGolem => PetFamily::Iron,
+        };
+        self.adopt_egg_family(fam, nickname)
+    }
+
+    pub fn adopt_egg_family(&self, family: PetFamily, nickname: String) -> Result<CompanionState> {
+        let mut st = self.companion_state();
+        st.adopted = true;
+        st.dismissed_onboarding = true;
+        st.visible = true;
+        st.family = family;
+        st.hatched = false;
+        st.xp = 0;
+        st.archetype = match family {
+            PetFamily::Ember | PetFamily::Volt | PetFamily::Dawn => EggArchetype::EmberDragon,
+            PetFamily::Frost | PetFamily::Tide | PetFamily::Verdant => EggArchetype::ZenCat,
+            PetFamily::Astral | PetFamily::Shade => EggArchetype::StarFox,
+            PetFamily::Iron | PetFamily::Terra => EggArchetype::IronGolem,
+        };
+        let egg_sp = resolve_species(family, crate::companion::EvolutionStage::Egg, &st.genes);
+        st.species_id = egg_sp.id;
+        st.unlock_species(egg_sp.id);
+        st.nickname = if nickname.trim().is_empty() {
+            egg_sp.name.clone()
+        } else {
+            nickname.trim().to_string()
+        };
+        st.push_diary(format!("领养了 #{}「{}」({}系)", egg_sp.id, st.display_name(), family.label()));
+        self.save_companion_state(&st)?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("{} 已放进孵化巢，开始积累能量破壳吧", st.display_name())),
+                0,
+                false,
+                6,
+            );
+        }
+        Ok(st)
+    }
+
+    /// Hatches the currently adopted egg into a Stage 1 living pet from the 240-species encyclopedia!
+    pub fn hatch_companion_egg(&self, force_incubator: bool) -> Result<PetSpecies, String> {
+        let mut st = self.companion_state();
+        let sp = st.hatch_into_pet(force_incubator)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("破壳诞生！#{} {} 来陪你写代码了", sp.id, sp.name)),
+                0,
+                true,
+                10,
+            );
+        }
+        Ok(sp)
+    }
+
+    pub fn dismiss_companion_onboarding(&self) -> Result<()> {
+        let mut st = self.companion_state();
+        st.dismissed_onboarding = true;
+        self.save_companion_state(&st)
+    }
+
+    pub fn pet_companion(&self) -> String {
+        let mut st = self.companion_state();
+        let line = st.pet_greeting();
+        if st.adopted {
+            let (evolved, evo_line) = st.award_merit(CompanionAction::Idle, 2, GeneAxis::Explore, None);
+            let _ = self.save_companion_state(&st);
+            let out = if evolved { evo_line } else { line };
+            if let Ok(mut rt) = self.companion_rt.lock() {
+                rt.heart_pop_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                rt.trigger_action(
+                    if evolved { CompanionAction::Celebrating } else { CompanionAction::Idle },
+                    Some(out.clone()),
+                    2,
+                    evolved,
+                    4,
+                );
+            }
+            out
+        } else {
+            line
+        }
+    }
+
+    pub fn record_companion_merit(
+        &self,
+        action: CompanionAction,
+        delta_xp: u64,
+        gene: GeneAxis,
+        detail: Option<&str>,
+    ) {
+        let mut st = self.companion_state();
+        if !st.adopted {
+            return;
+        }
+        let (evolved, line) = st.award_merit(action, delta_xp, gene, detail);
+        let _ = self.save_companion_state(&st);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            let bubble = if st.muted && !evolved { None } else { Some(line) };
+            rt.trigger_action(action, bubble, delta_xp, evolved, if evolved { 10 } else { 5 });
+        }
+    }
+
+    pub fn set_companion_live_action(&self, action: CompanionAction, hold_secs: u64) {
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(action, None, 0, false, hold_secs);
+        }
+    }
+
+    pub fn ascend_companion_new_egg(
+        &self,
+        next_archetype: EggArchetype,
+        next_nickname: String,
+    ) -> Result<CompanionState, String> {
+        let mut st = self.companion_state();
+        st.ascend_new_generation(next_archetype, next_nickname)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("传代成功！第 {} 代新蛋「{}」已就位", st.generation, st.display_name())),
+                0,
+                true,
+                10,
+            );
+        }
+        Ok(st)
+    }
+
+    pub fn ascend_companion_new_family(
+        &self,
+        next_family: PetFamily,
+        next_nickname: String,
+    ) -> Result<CompanionState, String> {
+        let next_archetype = match next_family {
+            PetFamily::Ember | PetFamily::Volt | PetFamily::Dawn => EggArchetype::EmberDragon,
+            PetFamily::Frost | PetFamily::Tide | PetFamily::Verdant => EggArchetype::ZenCat,
+            PetFamily::Astral | PetFamily::Shade => EggArchetype::StarFox,
+            PetFamily::Iron | PetFamily::Terra => EggArchetype::IronGolem,
+        };
+        let mut st = self.companion_state();
+        st.ascend_new_family(next_family, next_archetype, next_nickname)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("传代成功！第 {} 代「{}」已入巢", st.generation, st.display_name())),
+                0,
+                true,
+                10,
+            );
+        }
+        Ok(st)
+    }
+
+    // ---- High-Retention Pet Systems: Chests, Decor, Accessories, Focus Timer, Jogress, Card ----
+
+    pub fn open_companion_chest(&self) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = open_mystery_chest(&mut st)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, false, 8);
+        }
+        Ok(msg)
+    }
+
+    pub fn buy_or_toggle_decor(&self, decor: HabitatDecor) -> Result<String, String> {
+        let mut st = self.companion_state();
+        if st.unlocked_decors.contains(&decor) {
+            if let Some(pos) = st.equipped_decors.iter().position(|d| *d == decor) {
+                st.equipped_decors.remove(pos);
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已收起窝棚软装「{}」", decor.label()));
+            } else {
+                st.equipped_decors.push(decor);
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已摆上窝棚软装「{}」", decor.label()));
+            }
+        }
+        let cost = decor.cost();
+        if st.stardust < cost {
+            return Err(format!("星尘不足：解锁「{}」需要 {} 星尘（当前 {}）", decor.label(), cost, st.stardust));
+        }
+        st.stardust -= cost;
+        st.unlocked_decors.push(decor);
+        st.equipped_decors.push(decor);
+        st.push_diary(format!("用 {} 星尘解锁并摆上了「{}」", cost, decor.label()));
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(format!("已解锁并摆上「{}」(-{} 星尘)", decor.label(), cost))
+    }
+
+    pub fn buy_or_toggle_accessory(&self, acc: PetAccessory) -> Result<String, String> {
+        let mut st = self.companion_state();
+        if st.unlocked_accessories.contains(&acc) {
+            if st.equipped_accessory == Some(acc) {
+                st.equipped_accessory = None;
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已取下配饰「{}」", acc.label()));
+            } else {
+                st.equipped_accessory = Some(acc);
+                self.save_companion_state(&st).map_err(|e| e.to_string())?;
+                return Ok(format!("已为伙伴戴上「{}」", acc.label()));
+            }
+        }
+        let cost = acc.cost();
+        if st.stardust < cost {
+            return Err(format!("星尘不足：解锁「{}」需要 {} 星尘（当前 {}）", acc.label(), cost, st.stardust));
+        }
+        st.stardust -= cost;
+        st.unlocked_accessories.push(acc);
+        st.equipped_accessory = Some(acc);
+        st.push_diary(format!("用 {} 星尘解锁并戴上了「{}」", cost, acc.label()));
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(format!("已解锁并戴上「{}」(-{} 星尘)", acc.label(), cost))
+    }
+
+    pub fn start_companion_focus_timer(&self, minutes: u32) {
+        let mins = minutes.clamp(1, 90);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.focus_timer_mins = mins;
+            rt.focus_timer_end = Some(std::time::Instant::now() + std::time::Duration::from_secs(mins as u64 * 60));
+            rt.trigger_action(
+                CompanionAction::Thinking,
+                Some(format!("戴上耳机陪你专注 {} 分钟，期间静默免打扰", mins)),
+                0,
+                false,
+                6,
+            );
+        }
+    }
+
+    pub fn cancel_companion_focus_timer(&self) {
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.focus_timer_end = None;
+        }
+    }
+
+    /// Checks whether an active Focus Timer just hit 0; if so, awards rewards automatically.
+    pub fn poll_companion_focus_timer(&self) -> Option<String> {
+        let done_mins = {
+            let mut rt = self.companion_rt.lock().ok()?;
+            if rt.focus_remaining_secs() == Some(0) {
+                rt.focus_timer_end = None;
+                Some(rt.focus_timer_mins)
+            } else {
+                None
+            }
+        };
+        done_mins.map(|m| self.complete_companion_focus_session(m))
+    }
+
+    pub fn complete_companion_focus_session(&self, minutes: u32) -> String {
+        let mut st = self.companion_state();
+        st.focus_sessions_done = st.focus_sessions_done.saturating_add(1);
+        let xp_bonus = (minutes as u64).max(10) * 2;
+        let base_dust = if st.unlocked_skills.contains(&PetSkill::OracleTuner) { 35 } else { 30 };
+        st.stardust = st.stardust.saturating_add(base_dust);
+        st.pending_chests = st.pending_chests.saturating_add(1);
+        let _ = mark_daily_delight(&mut st, DailyTaskKind::Focus);
+        let _ = advance_adventure(&mut st, 50);
+        let (evolved, _) = st.award_merit(
+            CompanionAction::Celebrating,
+            xp_bonus,
+            GeneAxis::Guard,
+            Some(&format!("完成 {} 分钟宠物陪读专注钟", minutes)),
+        );
+        let _ = evaluate_secret_recipes(&mut st, chrono::Local::now().hour());
+        let _ = self.save_companion_state(&st);
+        let msg = format!(
+            "{} 分钟专注陪读完成！获 +{} XP、+{} 星尘与 1 个工坊礼盒，起身喝口水歇 2 分钟吧",
+            minutes, xp_bonus, base_dust
+        );
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.focus_timer_end = None;
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), xp_bonus, evolved, 10);
+        }
+        msg
+    }
+
+    // ---- Ecosystem v2 APIs: Snacks/Visitors, Pasture/Breeding, Git Feast, Rubber Duck, Skills, Ball ----
+
+    pub fn place_companion_snack(&self, snack: SnackItem) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = place_snack_in_bowl(&mut st, snack)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(msg)
+    }
+
+    pub fn check_companion_visitor(&self) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = check_or_invite_visitor(&mut st)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, false, 8);
+        }
+        Ok(msg)
+    }
+
+    pub fn toggle_companion_pasture(&self, species_id: u16) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = toggle_pasture_member(&mut st, species_id)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(msg)
+    }
+
+    pub fn breed_companion_chroma_egg(&self, parent_a: u16, parent_b: u16) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = breed_chroma_egg(&mut st, parent_a, parent_b)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, true, 10);
+        }
+        Ok(msg)
+    }
+
+    pub fn feed_companion_from_git(&self) -> Result<Option<CommitFeastReport>, String> {
+        let mut st = self.companion_state();
+        if !st.adopted {
+            return Ok(None);
+        }
+        let rpt = feed_pet_from_git_commit(&mut st, &self.workspace_dir())?;
+        if let Some(ref r) = rpt {
+            self.save_companion_state(&st).map_err(|e| e.to_string())?;
+            if let Ok(mut rt) = self.companion_rt.lock() {
+                rt.trigger_action(
+                    if r.is_spaghetti_feast { CompanionAction::Celebrating } else { CompanionAction::Coding },
+                    Some(r.message.clone()),
+                    if r.is_spaghetti_feast { 28 } else { 14 },
+                    false,
+                    8,
+                );
+            }
+        }
+        Ok(rpt)
+    }
+
+    pub fn rubber_duck_with_companion(&self, issue: &str) -> RubberDuckReply {
+        let st = self.companion_state();
+        let reply = rubber_duck_analyze(&st, issue);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Thinking, Some(reply.opening.clone()), 0, false, 6);
+        }
+        reply
+    }
+
+    pub fn unlock_companion_skill(&self, skill: PetSkill) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = unlock_pet_skill(&mut st, skill)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(msg)
+    }
+
+    pub fn has_companion_skill(&self, skill: PetSkill) -> bool {
+        self.companion_state().unlocked_skills.contains(&skill)
+    }
+
+    /// AutoForager skill: opens all pending mystery chests in one click!
+    pub fn forage_all_companion_chests(&self) -> Result<String, String> {
+        let mut st = self.companion_state();
+        if !st.unlocked_skills.contains(&PetSkill::AutoForager) {
+            return Err("需先学会「静默拾荒」技能后才可一键连开全部礼盒".into());
+        }
+        let n = st.pending_chests;
+        if n == 0 {
+            return Ok("当前暂无待拾取的礼盒".into());
+        }
+        let mut last = String::new();
+        for _ in 0..n {
+            if let Ok(m) = open_mystery_chest(&mut st) {
+                last = m;
+            }
+        }
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        Ok(format!("静默拾荒完成：已自动连开 {} 个礼盒（最新：{}）", n, last))
+    }
+
+    /// PitfallSentinel skill: checks whether text overlaps with any known Dead-End tombstone.
+    pub fn check_pitfall_sentinel(&self, text: &str) -> Option<String> {
+        if !self.has_companion_skill(PetSkill::PitfallSentinel) {
+            return None;
+        }
+        let low = text.to_lowercase();
+        for de in self.store.list_dead_ends().into_iter().take(20) {
+            let sig = de.problem.to_lowercase();
+            let kw: String = sig.chars().take(12).collect();
+            if kw.len() >= 4 && low.contains(&kw) {
+                return Some(format!("防踩坑哨兵提醒：此前踩过类似坑「{}」→ 原因：{}", de.problem, de.reason));
+            }
+        }
+        None
+    }
+
+    pub fn record_ball_juggle_score(&self, bounces: u32) -> Option<String> {
+        let mut st = self.companion_state();
+        if bounces > st.ball_best_bounces {
+            st.ball_best_bounces = bounces;
+            let bonus = (bounces * 2).min(20);
+            st.stardust = st.stardust.saturating_add(bonus);
+            let _ = self.save_companion_state(&st);
+            return Some(format!("颠球新纪录 {} 连击！获 +{} 星尘", bounces, bonus));
+        }
+        None
+    }
+
+    pub fn companion_jogress_code(&self) -> String {
+        encode_jogress_code(&self.companion_state())
+    }
+
+    pub fn apply_companion_jogress_code(&self, code: &str) -> Result<String, String> {
+        let mut st = self.companion_state();
+        let msg = apply_jogress_code(&mut st, code)?;
+        self.save_companion_state(&st).map_err(|e| e.to_string())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(CompanionAction::Celebrating, Some(msg.clone()), 0, true, 10);
+        }
+        Ok(msg)
+    }
+
+    pub fn companion_profile_markdown(&self) -> String {
+        render_profile_markdown(&self.companion_state())
+    }
+
+    pub fn export_companion_card_svg(&self, custom_path: Option<&Path>) -> Result<PathBuf, String> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("xyzcode-pet-card.svg"));
+        export_profile_svg(&self.companion_state(), &path)
+    }
+
+    // ========================================================================
+}
