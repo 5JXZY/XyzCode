@@ -2,7 +2,7 @@
 
 use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_textures, Palette};
 use eframe::egui;
-use focusdeck_core::companion::EvolutionStage;
+use focusdeck_core::companion::{EvolutionStage, GeneAxis};
 use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::oracle::MoveCondition;
 use focusdeck_core::pet_dex::PetFamily;
@@ -163,6 +163,9 @@ pub(crate) struct FocusDeckApp {
     pub(crate) jogress_code_input: String,
     pub(crate) duck_issue_input: String,
     pub(crate) duck_reply: Option<focusdeck_core::pet_ecosystem::RubberDuckReply>,
+    pub(crate) roadmap_preview_stage: Option<EvolutionStage>,
+    pub(crate) roadmap_branch_filter: Option<GeneAxis>,
+    pub(crate) roadmap_fx_preview_until: f64,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -388,6 +391,17 @@ impl FocusDeckApp {
             jogress_code_input: String::new(),
             duck_issue_input: String::new(),
             duck_reply: None,
+            roadmap_preview_stage: if std::env::var("FOCUSDECK_SNAPSHOT_VFX").ok().as_deref() == Some("1") {
+                Some(EvolutionStage::Ascended)
+            } else {
+                None
+            },
+            roadmap_branch_filter: None,
+            roadmap_fx_preview_until: if std::env::var("FOCUSDECK_SNAPSHOT_VFX").ok().as_deref() == Some("1") {
+                9999.0
+            } else {
+                0.0
+            },
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

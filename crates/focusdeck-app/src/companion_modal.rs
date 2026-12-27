@@ -192,7 +192,7 @@ impl FocusDeckApp {
         let time_secs = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
-        let (live_action, live_bubble, show_heart, evolve_flash, focus_rem) = self
+        let (live_action, live_bubble, show_heart, mut evolve_flash, focus_rem) = self
             .orch
             .companion_rt
             .lock()
@@ -207,14 +207,17 @@ impl FocusDeckApp {
                 )
             })
             .unwrap_or((CompanionAction::Idle, None, false, false, None));
+        if time_secs < self.roadmap_fx_preview_until {
+            evolve_flash = true;
+        }
 
         let mut open = self.show_companion_hall;
         egui::Window::new("companion_hall_sheet")
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
-            .default_width(740.0)
-            .default_height(590.0)
+            .default_width(768.0)
+            .default_height(700.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -494,6 +497,10 @@ impl FocusDeckApp {
                 // ============================================================
                 // CURRENT PARTNER, HATCHING INCUBATOR & 8-STAGE EVOLUTION MAP
                 // ============================================================
+                egui::ScrollArea::vertical()
+                    .id_salt("pet_partner_roadmap_scroll")
+                    .max_height(618.0)
+                    .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     Frame::NONE
                         .fill(p.card)
@@ -642,39 +649,8 @@ impl FocusDeckApp {
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
 
-                ui.label(RichText::new("8 阶进化路线（每系 24 种，10 系共 240 种）").color(p.fg).strong().size(12.2));
-                ui.add_space(6.0);
-                for row in EvolutionStage::all().chunks(4) {
-                    ui.columns(4, |cols| {
-                        for (ci, s) in row.iter().enumerate() {
-                            let reached = stage >= *s;
-                            let is_cur = stage == *s;
-                            let (lo, _) = s.threshold_range();
-                            let xp_lbl = if lo >= 1000 { format!("{}k", lo / 1000) } else { format!("{}", lo) };
-                            let preview_sp = resolve_species(st.family, *s, &st.genes);
-                            Frame::NONE
-                                .fill(if is_cur { p.card_selected } else { p.card })
-                                .corner_radius(CornerRadius::same(7))
-                                .stroke(Stroke::new(1.0_f32, if is_cur { primary } else { p.border }))
-                                .inner_margin(Margin::symmetric(8, 5))
-                                .show(&mut cols[ci], |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(truncate_chars(&preview_sp.name, 6))
-                                                .color(if is_cur || reached { p.fg } else { p.fg_muted })
-                                                .strong()
-                                                .size(11.0),
-                                        );
-                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(RichText::new(format!("{}·{}", s.label(), xp_lbl)).color(p.fg_subtle).size(9.6));
-                                        });
-                                    });
-                                });
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
+                // Interactive Visual 8-Stage Evolution Roadmap & 4-Gene Branch Simulator
+                self.render_evolution_roadmap_section(ui, p, &st, primary, time_secs);
 
                 ui.add_space(8.0);
                 ui.columns(2, |cols| {
@@ -777,6 +753,7 @@ impl FocusDeckApp {
                 if changed {
                     let _ = self.orch.save_companion_state(&st);
                 }
+                    });
             });
 
         if !open {

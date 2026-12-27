@@ -3,6 +3,7 @@
 //! Zero external PNG/GIF bloat — calm, tactile human-crafted visual restraint.
 
 use super::luxury_egg::paint_luxury_collectible_egg;
+use super::pet_vfx::{paint_pet_back_vfx, paint_pet_front_vfx};
 use super::{btn_ghost, truncate_chars};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -154,23 +155,15 @@ pub fn paint_species_creature_tiered(
         );
     }
 
+    // Layer 1 Back VFX: Stage-tiered ambient aura, 3D orbital star-rings & Evolution Ceremony Sunburst
+    paint_pet_back_vfx(painter, c, radius, sp.stage, primary, accent, time_secs, evolve_flash);
+
     // Soft matte contact shadow
     painter.circle_filled(
         Pos2::new(center.x, center.y + radius * 0.78),
         radius * 0.36,
         Color32::from_rgba_unmultiplied(0, 0, 0, 38),
     );
-
-    // Stage 4+ subtle ambient halo
-    if stage_idx >= 4 || evolve_flash {
-        let pulse = 1.0 + 0.06 * (t * 3.0).sin();
-        let glow = if sp.stage == EvolutionStage::Ascended || evolve_flash {
-            Color32::from_rgba_unmultiplied(245, 206, 118, 42)
-        } else {
-            Color32::from_rgba_unmultiplied(primary.r(), primary.g(), primary.b(), 34)
-        };
-        painter.circle_filled(c, radius * 1.12 * pulse, glow);
-    }
 
     // Stage 7 Ascended cosmic halo
     if sp.stage == EvolutionStage::Ascended {
@@ -546,33 +539,18 @@ pub fn paint_species_creature_tiered(
         );
     }
 
-    // Minimalist live action cue
-    match action {
-        CompanionAction::Guarding => {
-            painter.circle_stroke(c, radius * 1.02, Stroke::new(1.8_f32, Color32::from_rgb(230, 160, 74)));
-        }
-        CompanionAction::RunningShell => {
-            let lx = c.x + radius * 0.74;
-            let ly = c.y - radius * 0.20;
-            painter.line_segment([Pos2::new(lx + 2.5, ly - 5.0), Pos2::new(lx - 2.0, ly)], Stroke::new(1.8_f32, Color32::from_rgb(240, 194, 88)));
-            painter.line_segment([Pos2::new(lx - 2.0, ly), Pos2::new(lx + 2.5, ly + 5.0)], Stroke::new(1.8_f32, Color32::from_rgb(240, 194, 88)));
-        }
-        CompanionAction::Exploring => {
-            painter.circle_stroke(Pos2::new(c.x + radius * 0.62, c.y - radius * 0.36), 4.0, Stroke::new(1.5_f32, accent));
-        }
-        _ => {}
-    }
-
-    if show_heart {
-        let hy = c.y - radius * 0.88 - ((t * 2.4) % 1.0) * 5.0;
-        painter.text(
-            Pos2::new(c.x, hy),
-            egui::Align2::CENTER_CENTER,
-            "♥",
-            egui::FontId::proportional(11.0),
-            Color32::from_rgb(224, 118, 138),
-        );
-    }
+    // Layer 2 Front VFX: Orbiting stars, Action-reactive micro-VFX, Multi-heart bloom & Evolution Burst!
+    paint_pet_front_vfx(
+        painter,
+        c,
+        radius,
+        sp.stage,
+        action,
+        accent,
+        time_secs,
+        show_heart,
+        evolve_flash,
+    );
 }
 
 /// Draws wearable accessories (Scarf / Goggles / Headphones / LeafSprout / TinyCrown / StarCape) + Shiny sparkles.
