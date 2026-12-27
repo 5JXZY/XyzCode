@@ -113,6 +113,81 @@ pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
     }
 }
 
+/// T3 Code `#67114` upgrade: reads an image directly from OS clipboard (Windows `Clipboard::GetImage()`)
+/// and converts it into a Vision `ImageAttachment` for instant 1-click / `Ctrl+V` multimodal paste!
+pub fn paste_clipboard_image_attachment(cwd: &Path) -> Result<super::vision::ImageAttachment, String> {
+    if !cfg!(target_os = "windows") {
+        return Err("剪贴板贴图当前优先支持 Windows 桌面环境".into());
+    }
+    let cap_dir = cwd.join(".focusdeck-captures");
+    let _ = std::fs::create_dir_all(&cap_dir);
+    let fname = format!("clip_{}.png", &Uuid::new_v4().to_string()[..8]);
+    let out_path = cap_dir.join(&fname);
+    let escaped = out_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+         $img = [System.Windows.Forms.Clipboard]::GetImage(); \
+         if ($null -eq $img) {{ Write-Output 'NO_CLIPBOARD_IMAGE'; exit 3 }}; \
+         $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); \
+         $img.Dispose(); Write-Output 'OK'",
+        escaped
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+        .output()
+        .map_err(|e| format!("读取剪贴板图片失败: {}", e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if stdout.contains("NO_CLIPBOARD_IMAGE") || !out_path.exists() {
+        return Err("剪贴板中当前没有图片（请先截图或复制一张图片）".into());
+    }
+    load_image_attachment(&out_path, Some(&fname))
+}
+
+/// DSH Desktop `#1003` defense: opens native OS file manager selecting `target_path`,
+/// NEVER hiding the Explorer window and cleanly handling non-ASCII / Chinese file paths!
+pub fn reveal_in_file_manager(target_path: &Path) -> Result<String, String> {
+    if !target_path.exists() {
+        return Err(format!("路径不存在: {}", target_path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let p_str = target_path.to_string_lossy().replace('/', "\\");
+        let mut cmd = Command::new("explorer.exe");
+        if target_path.is_file() {
+            cmd.arg(format!("/select,{}", p_str));
+        } else {
+            cmd.arg(&p_str);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("打开资源管理器失败: {}", e))?;
+        Ok(format!("已在文件资源管理器中定位：{}", target_path.display()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        if target_path.is_file() {
+            cmd.arg("-R").arg(target_path);
+        } else {
+            cmd.arg(target_path);
+        }
+        cmd.spawn().map_err(|e| format!("打开 Finder 失败: {}", e))?;
+        Ok(format!("已在 Finder 中打开：{}", target_path.display()))
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let dir = if target_path.is_file() {
+            target_path.parent().unwrap_or(target_path)
+        } else {
+            target_path
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {}", e))?;
+        Ok(format!("已在文件管理器中打开：{}", dir.display()))
+    }
+}
+
 /// Safe OS clipboard read/write (`action: "read" | "write"`).
 pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
     if !cfg!(target_os = "windows") {

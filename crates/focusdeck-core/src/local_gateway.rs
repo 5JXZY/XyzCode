@@ -630,6 +630,46 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
             return Ok(());
         }
 
+        // ZCode `#973` defense: full-state snapshot resync endpoint so mobile/remote clients
+        // always recover cleanly after disconnect without `replayGraceExceeded` dead-ends!
+        if req.method == "GET" && req.path == "/remote/snapshot" {
+            let pending = orch.store.list_outbox(true);
+            let tasks = orch.store.list_tasks();
+            let recent_msgs = orch
+                .store
+                .list_messages(crate::types::COORDINATOR_SESSION_ID, true, 12);
+            let comp = orch.companion_state();
+            let roi = orch.compute_roi();
+            write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "ok": true,
+                    "snapshot_version": Utc::now().timestamp_millis(),
+                    "device": dev.device_name,
+                    "workspace": orch.workspace_dir().to_string_lossy(),
+                    "mode": format!("{:?}", orch.mode()),
+                    "role_mode": orch.active_role_mode().id,
+                    "busy": orch.coordinator_busy.load(Ordering::SeqCst),
+                    "active_workers": tasks.iter().filter(|t| t.status.is_active()).count(),
+                    "tasks": tasks.iter().take(8).map(|t| json!({
+                        "id": t.id, "title": t.title, "status": t.status.as_str(), "model": t.routed_model, "tau": t.token_ledger.weighted_tau
+                    })).collect::<Vec<_>>(),
+                    "pending_l2": pending.iter().map(|o| json!({
+                        "id": o.id, "title": o.title, "summary": o.summary
+                    })).collect::<Vec<_>>(),
+                    "recent_messages": recent_msgs.iter().map(|m| json!({
+                        "turn": m.turn, "role": m.role, "content": m.content.chars().take(280).collect::<String>()
+                    })).collect::<Vec<_>>(),
+                    "pet": { "name": comp.display_name(), "stage": comp.stage().label(), "xp": comp.xp },
+                    "roi": { "first_pass_pct": roi.first_pass_rate_pct, "avg_tau": roi.avg_tau_per_accepted }
+                }),
+            )
+            .await;
+            return Ok(());
+        }
+
         if req.method == "POST"
             && req.path.starts_with("/remote/outbox/")
             && req.path.ends_with("/decide")

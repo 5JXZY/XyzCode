@@ -198,7 +198,12 @@ impl FocusDeckApp {
                                                 }
                                             });
                                         });
-                                        ui.label(RichText::new(&srv.last_status).color(p.fg_subtle).size(10.4));
+                                        let safe_ep = if srv.transport == McpTransport::StreamableHttp {
+                                            format!("{} · {}", srv.safe_display_url(), srv.last_status)
+                                        } else {
+                                            srv.last_status.clone()
+                                        };
+                                        ui.label(RichText::new(safe_ep).color(p.fg_subtle).size(10.4));
                                     });
                                 ui.add_space(4.0);
                             }

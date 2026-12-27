@@ -100,6 +100,26 @@ impl FocusDeckApp {
                         .size(11.4),
                     );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let lock_lbl = if self.speculative_queue_paused {
+                            "已锁队列 · 解锁"
+                        } else {
+                            "编辑防误发锁"
+                        };
+                        if (if self.speculative_queue_paused {
+                            btn_accent(ui, p, lock_lbl)
+                        } else {
+                            btn_ghost(ui, p, lock_lbl)
+                        })
+                        .on_hover_text("T3 PR#67154 防护：编辑预排指令期间暂锁触发，避免半截指令被提前发出")
+                        .clicked()
+                        {
+                            self.speculative_queue_paused = !self.speculative_queue_paused;
+                            self.set_toast(if self.speculative_queue_paused {
+                                "已暂锁预排队列（安心编辑，不会误发）"
+                            } else {
+                                "已恢复预排队列自动触发"
+                            });
+                        }
                         if cal.samples > 0 && btn_ghost(ui, p, "重置校准").clicked() {
                             let _ = self.orch.reset_oracle_calibration();
                             self.set_toast("已重置预言机 EWMA 校准基线");
@@ -553,7 +573,14 @@ impl FocusDeckApp {
                         });
                     }
                     ui.add_space(8.0);
-                    rich_markdown_block(ui, p, &item.summary);
+                    // DS-Bot `#4751` defense: bound L2 summary inside scrollable area so Approve/Rework/Dismiss
+                    // buttons at the bottom NEVER get pushed off-screen on long summaries!
+                    egui::ScrollArea::vertical()
+                        .id_salt(format!("l2_summary_scroll_{}", item.id))
+                        .max_height(210.0)
+                        .show(ui, |ui| {
+                            rich_markdown_block(ui, p, &item.summary);
+                        });
 
                     // F2 (FIG. 03): Live Workspace Drift Guard (W@v1 -> W@v2) & Dual Continuation Semantics
                     let drift_opt = self.orch.check_outbox_drift(&item.id);

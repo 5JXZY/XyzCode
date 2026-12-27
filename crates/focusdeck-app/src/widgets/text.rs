@@ -1,17 +1,155 @@
-//! Rich Markdown rendering, UTF-8 safe truncation & extension-aware Pure-Rust Diff syntax highlighting.
+//! Rich Markdown rendering (hardened code fences, native tables, headings), UTF-8 safe truncation
+//! & extension-aware Pure-Rust Diff syntax highlighting.
 
 use crate::theme::Palette;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+
+fn is_table_separator(line: &str) -> bool {
+    let t = line.trim();
+    if !t.contains('|') {
+        return false;
+    }
+    let cells: Vec<&str> = t.trim_matches('|').split('|').collect();
+    !cells.is_empty()
+        && cells
+            .iter()
+            .all(|c| {
+                let s = c.trim();
+                !s.is_empty() && s.chars().all(|ch| matches!(ch, '-' | ':' | ' ')) && s.contains('-')
+            })
+}
+
+fn split_table_cells(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
+/// Hardened Pure-Rust Markdown renderer:
+/// - Orca `#86897` & `#86875` defense: trims trailing tabs/spaces on closing fences & auto-closes truncated fences!
+/// - Native Markdown Tables (`| A | B |` + `|---|---|`)
+/// - Headings (`#` / `##` / `###`), bullets, inline `**bold**` & `` `code` ``
 pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    for line in text.lines() {
-        let trimmed = line.trim();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let raw_line = lines[i];
+        let trimmed = raw_line.trim();
         if trimmed.is_empty() {
+            ui.add_space(4.0);
+            i += 1;
+            continue;
+        }
+
+        // 1. Fenced code block (handles trailing tabs/whitespace on closing ``` AND unclosed truncated fences!)
+        if let Some(after_fence) = trimmed.strip_prefix("```") {
+            let lang = after_fence.trim().split_whitespace().next().unwrap_or("txt");
+            let mut code_lines = Vec::new();
+            i += 1;
+            while i < lines.len() {
+                let close_check = lines[i].trim_end_matches(|c: char| c.is_whitespace());
+                if close_check.trim_start().starts_with("```") && close_check.trim() == "```" {
+                    i += 1;
+                    break;
+                }
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            let fake_path = format!("snippet.{}", if lang.is_empty() { "txt" } else { lang });
+            Frame::NONE
+                .fill(p.card_elevated)
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if !lang.is_empty() && lang != "txt" {
+                        ui.label(RichText::new(lang).monospace().color(p.fg_subtle).size(10.0));
+                        ui.add_space(2.0);
+                    }
+                    for cl in code_lines {
+                        let job = syntax_highlight_code_job(p, &fake_path, cl, p.fg);
+                        ui.add(egui::Label::new(job).wrap());
+                    }
+                });
             ui.add_space(5.0);
             continue;
         }
+
+        // 2. Native Markdown Table (`| col1 | col2 |` followed by `|---|---|`)
+        if trimmed.contains('|') && i + 1 < lines.len() && is_table_separator(lines[i + 1]) {
+            let header = split_table_cells(trimmed);
+            i += 2;
+            let mut rows = Vec::new();
+            while i < lines.len() {
+                let rl = lines[i].trim();
+                if rl.is_empty() || !rl.contains('|') {
+                    break;
+                }
+                rows.push(split_table_cells(rl));
+                i += 1;
+            }
+            let col_n = header.len().max(1);
+            Frame::NONE
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    egui::Grid::new(ui.make_persistent_id(format!("md_tbl_{}_{}", i, col_n)))
+                        .num_columns(col_n)
+                        .striped(true)
+                        .spacing([12.0, 5.0])
+                        .show(ui, |ui| {
+                            for h in &header {
+                                ui.label(RichText::new(h).color(p.fg).strong().size(11.6));
+                            }
+                            ui.end_row();
+                            for row in &rows {
+                                for c_idx in 0..col_n {
+                                    let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
+                                    ui.label(RichText::new(cell).color(p.fg_muted).size(11.4));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(5.0);
+            continue;
+        }
+
+        // 3. Markdown Headings (`#` / `##` / `###`)
+        if let Some(h3) = trimmed.strip_prefix("### ") {
+            ui.add_space(3.0);
+            ui.label(RichText::new(h3).color(p.fg).strong().size(13.6));
+            ui.add_space(2.0);
+            i += 1;
+            continue;
+        }
+        if let Some(h2) = trimmed.strip_prefix("## ") {
+            ui.add_space(4.0);
+            ui.label(RichText::new(h2).color(p.fg).strong().size(14.4));
+            ui.add_space(2.0);
+            i += 1;
+            continue;
+        }
+        if let Some(h1) = trimmed.strip_prefix("# ") {
+            ui.add_space(5.0);
+            ui.label(RichText::new(h1).color(p.fg).strong().size(15.4));
+            ui.add_space(3.0);
+            i += 1;
+            continue;
+        }
+
+        // 4. Bullets & Inline Rich Text
         let (is_bullet, content) = if let Some(rest) = trimmed.strip_prefix("• ") {
             (true, rest)
         } else if let Some(rest) = trimmed.strip_prefix("- ") {
+            (true, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("* ") {
             (true, rest)
         } else {
             (false, trimmed)
@@ -84,6 +222,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
         } else {
             ui.add(egui::Label::new(job).wrap());
         }
+        i += 1;
     }
 }
 

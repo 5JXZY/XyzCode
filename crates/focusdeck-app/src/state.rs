@@ -91,6 +91,10 @@ pub(crate) struct FocusDeckApp {
 
     // Chat state
     pub(crate) chat_input: String,
+    pub(crate) last_saved_draft: String,
+    pub(crate) show_archived_chat: bool,
+    pub(crate) expanded_thinking_msgs: HashSet<String>,
+    pub(crate) expanded_tool_calls: HashSet<String>,
     pub(crate) selected_cli: String,
     pub(crate) pending_images: Vec<ImageAttachment>,
     // Ephemeral `/side` (`/btw`) Side-Chat drawer (zero main-thread pollution)
@@ -142,6 +146,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) d_flagship: bool,
     pub(crate) d_compute_profile: ComputeProfile,
     pub(crate) d_remote_target: String,
+    pub(crate) d_ssh_jump_host: String,
+    pub(crate) speculative_queue_paused: bool,
 
     // Digest modal
     pub(crate) digest_modal: Option<String>,
@@ -294,6 +300,7 @@ impl FocusDeckApp {
         let worktrees = list_git_worktrees(&cwd);
         let flat_files = orch.list_workspace_files_flat(240);
         let rules_report = orch.evaluate_workspace_rules(&[]);
+        let saved_draft = orch.store.get_meta("ui_chat_draft").unwrap_or_default();
         let all_provs_init = orch.store.list_providers();
         let init_arena_a = all_provs_init.first().map(|x| x.id.clone()).unwrap_or_default();
         let init_arena_b = all_provs_init
@@ -361,7 +368,11 @@ impl FocusDeckApp {
             onboarding_dismissed: false,
             ob_preset_idx: 0,
             ob_api_key: String::new(),
-            chat_input: String::new(),
+            chat_input: saved_draft.clone(),
+            last_saved_draft: saved_draft,
+            show_archived_chat: false,
+            expanded_thinking_msgs: HashSet::new(),
+            expanded_tool_calls: HashSet::new(),
             selected_cli: String::new(),
             pending_images: Vec::new(),
             show_side_drawer,
@@ -409,6 +420,8 @@ impl FocusDeckApp {
             d_flagship: false,
             d_compute_profile: ComputeProfile::IsolatedWorktree,
             d_remote_target: String::new(),
+            d_ssh_jump_host: String::new(),
+            speculative_queue_paused: false,
             digest_modal: None,
             diff_cache,
             rel_dir: String::new(),

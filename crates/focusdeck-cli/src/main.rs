@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v2.0.0 · MITNC-1.0)");
+            println!("XyzCode (Pure Rust v2.1.0 · MITNC-1.0)");
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -69,6 +69,53 @@ async fn main() -> Result<()> {
             }
             let reply = orch.send_chat(&text, None, None).await?;
             println!("[{}] {}", reply.model_label.unwrap_or_default(), reply.content);
+        }
+        "run" => {
+            // ZCode `#29` upgrade: Non-interactive scriptable single-turn execution mode (`xyzcode run [--json] <prompt>`)
+            let mut json_mode = false;
+            let mut prompt_parts = Vec::new();
+            for a in &args[1..] {
+                if a == "--json" {
+                    json_mode = true;
+                } else {
+                    prompt_parts.push(a.as_str());
+                }
+            }
+            let prompt = prompt_parts.join(" ");
+            if prompt.trim().is_empty() {
+                eprintln!("用法: xyzcode run [--json] <单轮任务指令>");
+                std::process::exit(2);
+            }
+            match orch.send_chat(&prompt, None, None).await {
+                Ok(reply) => {
+                    let (_, branch, diffs) = focusdeck_core::git::get_workspace_diff(&orch.workspace_dir());
+                    if json_mode {
+                        let out = json!({
+                            "ok": true,
+                            "exit_code": 0,
+                            "workspace": orch.workspace_dir().to_string_lossy(),
+                            "branch": branch,
+                            "model": reply.model_label,
+                            "turn": reply.turn,
+                            "content": reply.content,
+                            "reasoning_summary": reply.reasoning_summary,
+                            "tool_calls": reply.tool_calls.len(),
+                            "changed_files": diffs.iter().map(|d| d.path.clone()).collect::<Vec<_>>()
+                        });
+                        println!("{}", serde_json::to_string_pretty(&out)?);
+                    } else {
+                        println!("{}", reply.content);
+                    }
+                }
+                Err(e) => {
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&json!({ "ok": false, "exit_code": 1, "error": e.to_string() }))?);
+                    } else {
+                        eprintln!("执行失败: {}", e);
+                    }
+                    std::process::exit(1);
+                }
+            }
         }
         "recall" => {
             let q = args[1..].join(" ");
@@ -855,8 +902,8 @@ async fn main() -> Result<()> {
             println!("{}", rm.markdown);
         }
         _ => {
-            println!("XyzCode CLI (100% Pure Rust v2.0.0)");
-            println!("子命令: status | doctor | selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
+            println!("XyzCode CLI (100% Pure Rust v2.1.0)");
+            println!("子命令: status | doctor | run [--json] <prompt> | selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap | side <q> | new-part [title] | draft-oracle <prompt> | bank-stats | notify [inbox|policy|test] | pet-float [desktop|window|off] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke] | models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | chat <msg> | recall <query> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
         }
     }
     Ok(())

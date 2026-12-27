@@ -1,6 +1,6 @@
 //! Split workspace container + Center-Left Chat <-> Raw Terminal dual-mode pane & Orca Composer.
 
-use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
+use crate::state::{FocusDeckApp, InspectorTab, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_accent, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, btn_stable_busy,
@@ -12,7 +12,10 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, 
 use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::oracle::{MoveCondition, MoveStatus};
 use focusdeck_core::professions::get_profession;
-use focusdeck_core::tools::{desktop::run_desktop_screenshot, load_image_attachment};
+use focusdeck_core::tools::{
+    desktop::{paste_clipboard_image_attachment, run_desktop_screenshot},
+    load_image_attachment,
+};
 use focusdeck_core::types::{
     provider_presets, ComputeProfile, ComputeSpec, InteractionMode, Task, TaskStatus,
     COORDINATOR_SESSION_ID,
@@ -371,7 +374,16 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
         let composer_h = 132.0;
         let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 28.0).max(96.0);
-        let msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
+        // DS-Bot `#4715` fix: default to showing ONLY active-part messages (`!show_archived_chat`),
+        // so `/new-part` genuinely clears visual clutter while keeping 1-click history expand!
+        let active_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
+        let all_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 160);
+        let archived_hidden_count = all_msgs.len().saturating_sub(active_msgs.len());
+        let msgs = if self.show_archived_chat || active_msgs.is_empty() {
+            all_msgs
+        } else {
+            active_msgs
+        };
 
         Frame::NONE
             .inner_margin(Margin { left: 18, right: 18, top: 12, bottom: 10 })
@@ -567,24 +579,186 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             ui.add_space(12.0);
                         }
 
-                        // Borderless Orca Message Stream (zero card borders on assistant text!)
+                        // DS-Bot `#4715`: sleek 1-click toggle pill for compacted/archived history turns
+                        if archived_hidden_count > 0 {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let hist_lbl = if self.show_archived_chat {
+                                    format!("收起前序 {} 条已折叠历史", archived_hidden_count)
+                                } else {
+                                    format!("已折叠 {} 条前序分节历史 · 点击展开", archived_hidden_count)
+                                };
+                                if btn_ghost(ui, p, &hist_lbl).clicked() {
+                                    self.show_archived_chat = !self.show_archived_chat;
+                                }
+                            });
+                        }
+
+                        // Borderless Orca Message Stream + AGY Collapsible Thinking Drawer + Expandable Tool Cards!
                         for m in &msgs {
                             if m.role == "user" {
                                 orca_user_bubble(ui, p, &m.content);
                                 ui.add_space(14.0);
                             } else {
+                                // AGY-Style Collapsible Thinking Process Drawer (`reasoning_summary`)
+                                if let Some(ref think_txt) = m.reasoning_summary {
+                                    if !think_txt.trim().is_empty() {
+                                        let is_open = self.expanded_thinking_msgs.contains(&m.id);
+                                        let chars = think_txt.chars().count();
+                                        let caret = if is_open { "▾" } else { "▸" };
+                                        Frame::NONE
+                                            .fill(p.card_elevated)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .stroke(Stroke::new(1.0_f32, p.border))
+                                            .inner_margin(Margin::symmetric(9, 5))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!("{} 思考过程 ({} 字)", caret, chars))
+                                                                    .color(p.fg_muted)
+                                                                    .strong()
+                                                                    .size(11.0),
+                                                            )
+                                                            .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text("点击展开/收起模型完整推理思考过程")
+                                                        .clicked()
+                                                    {
+                                                        if is_open {
+                                                            self.expanded_thinking_msgs.remove(&m.id);
+                                                        } else {
+                                                            self.expanded_thinking_msgs.insert(m.id.clone());
+                                                        }
+                                                    }
+                                                    if is_open {
+                                                        ui.add_space(4.0);
+                                                        ui.label(
+                                                            RichText::new(think_txt)
+                                                                .color(p.fg_subtle)
+                                                                .size(11.0),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        ui.add_space(6.0);
+                                    }
+                                }
+
                                 rich_markdown_block(ui, p, &m.content);
+
+                                // Clickable File Preview Chips for workspace files mentioned inside assistant reply
+                                let mentioned_files: Vec<String> = self
+                                    .flat_files
+                                    .iter()
+                                    .filter(|f| f.len() >= 5 && m.content.contains(f.as_str()))
+                                    .take(4)
+                                    .cloned()
+                                    .collect();
+                                if !mentioned_files.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                                        for mf in mentioned_files {
+                                            let short = mf.rsplit('/').next().unwrap_or(&mf);
+                                            if btn_ghost(ui, p, &format!("↗ {}", short))
+                                                .on_hover_text(format!("点击在右侧检查器直接预览 {}", mf))
+                                                .clicked()
+                                            {
+                                                if let Ok(txt) = std::fs::read_to_string(self.orch.workspace_dir().join(&mf)) {
+                                                    self.preview_file = Some((mf, txt.chars().take(6000).collect()));
+                                                    self.inspector_open = true;
+                                                    self.inspector_tab = InspectorTab::FilesAndCkpt;
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+
+                                // AGY-Style Expandable Tool Call Detail Cards!
                                 if !m.tool_calls.is_empty() {
                                     ui.add_space(6.0);
-                                    for tc in &m.tool_calls {
+                                    for (t_idx, tc) in m.tool_calls.iter().enumerate() {
+                                        let tc_key = format!("{}_{}_{}", m.id, t_idx, tc.id);
+                                        let is_open = self.expanded_tool_calls.contains(&tc_key);
                                         let saved = tc.raw_output_chars.saturating_sub(tc.compressed_chars);
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new("›").monospace().color(p.fg_subtle).size(12.0));
-                                            ui.label(RichText::new(&tc.name).monospace().color(p.fg_muted).size(11.6));
-                                            if saved > 0 {
-                                                ui.label(RichText::new(format!("ACI -{} chars", saved)).monospace().color(p.success_fg).size(10.8));
-                                            }
-                                        });
+                                        let dot_col = match tc.status.as_str() {
+                                            "done" => p.success,
+                                            "blocked" => p.orange,
+                                            "error" => p.danger,
+                                            _ => p.warning,
+                                        };
+                                        Frame::NONE
+                                            .fill(if is_open { p.card_elevated } else { Color32::TRANSPARENT })
+                                            .corner_radius(CornerRadius::same(7))
+                                            .stroke(if is_open { Stroke::new(1.0_f32, p.border) } else { Stroke::NONE })
+                                            .inner_margin(Margin::symmetric(if is_open { 8 } else { 2 }, if is_open { 5 } else { 2 }))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    let hdr_resp = ui
+                                                        .horizontal(|ui| {
+                                                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                                                            ui.painter().circle_filled(dr.center(), 3.0, dot_col);
+                                                            let arrow = if is_open { "▾" } else { "›" };
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(format!("{} {}", arrow, tc.name))
+                                                                        .monospace()
+                                                                        .color(p.fg)
+                                                                        .size(11.4),
+                                                                )
+                                                                .sense(Sense::click()),
+                                                            )
+                                                            .on_hover_text("点击展开/收起工具入参与输出详情")
+                                                        })
+                                                        .inner;
+                                                    if hdr_resp.clicked() {
+                                                        if is_open {
+                                                            self.expanded_tool_calls.remove(&tc_key);
+                                                        } else {
+                                                            self.expanded_tool_calls.insert(tc_key.clone());
+                                                        }
+                                                    }
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("  {}ms · {}", tc.duration_ms, tc.status))
+                                                                .monospace()
+                                                                .color(p.fg_subtle)
+                                                                .size(10.2),
+                                                        );
+                                                        if saved > 0 {
+                                                            ui.label(
+                                                                RichText::new(format!("ACI -{} chars", saved))
+                                                                    .monospace()
+                                                                    .color(p.success_fg)
+                                                                    .size(10.2),
+                                                            );
+                                                        }
+                                                    });
+                                                    if is_open {
+                                                        ui.add_space(4.0);
+                                                        if !tc.args_summary.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(format!("入参: {}", tc.args_summary))
+                                                                    .monospace()
+                                                                    .color(p.fg_muted)
+                                                                    .size(10.4),
+                                                            );
+                                                        }
+                                                        if !tc.result_summary.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(format!("输出: {}", tc.result_summary))
+                                                                    .monospace()
+                                                                    .color(p.fg_subtle)
+                                                                    .size(10.4),
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            });
                                     }
                                 }
                                 ui.add_space(6.0);
@@ -658,12 +832,26 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
 
                         if is_busy {
                             let preview = self.orch.streaming_preview.lock().map(|s| s.clone()).unwrap_or_default();
+                            let live_reason = self.orch.streaming_reasoning.lock().map(|s| s.clone()).unwrap_or_default();
                             let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                                 ui.painter().circle_stroke(r.center(), 4.0, Stroke::new(1.6_f32, p.warning));
                                 ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg_muted).size(12.0));
                             });
+                            if !live_reason.is_empty() {
+                                ui.add_space(4.0);
+                                Frame::NONE
+                                    .fill(p.card_elevated)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(9, 5))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("思考中…").color(p.fg_subtle).strong().size(10.6));
+                                        let tail: String = live_reason.chars().rev().take(360).collect::<String>().chars().rev().collect();
+                                        ui.label(RichText::new(tail).color(p.fg_subtle).size(10.6));
+                                    });
+                            }
                             if !preview.is_empty() {
                                 ui.add_space(6.0);
                                 rich_markdown_block(ui, p, &preview);
@@ -942,6 +1130,12 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             let ctrl_enter = te.has_focus()
                                 && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
 
+                            // Orca `#86900` defense: auto-persist chat draft so switching tabs or restarting NEVER loses input!
+                            if self.chat_input != self.last_saved_draft {
+                                self.last_saved_draft = self.chat_input.clone();
+                                let _ = self.orch.store.set_meta("ui_chat_draft", &self.last_saved_draft);
+                            }
+
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -963,6 +1157,18 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                             }
                                             Err(e) => self.set_toast(e),
                                         }
+                                    }
+                                }
+                                if btn_ghost(ui, p, "贴图")
+                                    .on_hover_text("一键粘贴系统剪贴板中的截图进入多模态视觉上下文")
+                                    .clicked()
+                                {
+                                    match paste_clipboard_image_attachment(&self.orch.workspace_dir()) {
+                                        Ok(att) => {
+                                            self.set_toast(format!("已从剪贴板贴图：{}x{}", att.width, att.height));
+                                            self.pending_images.push(att);
+                                        }
+                                        Err(e) => self.set_toast(e),
                                     }
                                 }
                                 if btn_ghost(ui, p, "屏")
@@ -1027,6 +1233,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     let next_spec = ComputeSpec {
                                         profile: next_prof,
                                         remote_target: cur_spec.remote_target,
+                                        ssh_jump_host: cur_spec.ssh_jump_host,
                                         gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
                                     };
                                     let _ = self.orch.set_default_compute_spec(&next_spec);
@@ -1054,6 +1261,14 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     let has_text = !self.chat_input.trim().is_empty();
                                     if is_busy {
+                                        // v2.1: Explicit Instant Abort / Stop Generation Button (AGY Parity!)
+                                        if btn_secondary(ui, p, "■ 停止")
+                                            .on_hover_text("立即安全中止当前流式生成与工具循环，保留已输出内容")
+                                            .clicked()
+                                        {
+                                            self.orch.cancel_coordinator_turn();
+                                            self.set_toast("已发送停止信号，正在安全收尾本轮生成…");
+                                        }
                                         // Mid-Flight Enter-Steer: steer running agent at next tool boundary without aborting!
                                         let steer_cnt = self.orch.pending_steer_count();
                                         let steer_lbl = if steer_cnt > 0 {

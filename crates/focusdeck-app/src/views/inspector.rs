@@ -8,6 +8,7 @@ use crate::widgets::{
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::git::{create_github_pr, create_hidden_checkpoint, git_commit_all, git_push_current};
+use focusdeck_core::tools::{desktop::reveal_in_file_manager, load_image_attachment};
 use std::fs;
 
 impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list, Project Tree, Terminal, FTS5 Memory).
@@ -211,6 +212,20 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("/{}", self.rel_dir)).monospace().color(p.fg).strong().size(11.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "打开")
+                            .on_hover_text("在系统文件资源管理器中打开当前目录（完整支持中文路径）")
+                            .clicked()
+                        {
+                            let dir = if self.rel_dir.is_empty() {
+                                self.orch.workspace_dir()
+                            } else {
+                                self.orch.workspace_dir().join(&self.rel_dir)
+                            };
+                            match reveal_in_file_manager(&dir) {
+                                Ok(m) => self.set_toast(m),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
                         if btn_ghost(ui, p, "↻").clicked() {
                             self.refresh_workspace_views();
                         }
@@ -233,8 +248,43 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                             if e.is_dir {
                                 self.rel_dir = e.rel_path.clone();
                                 self.refresh_workspace_views();
-                            } else if let Ok(txt) = fs::read_to_string(self.orch.workspace_dir().join(&e.rel_path)) {
-                                self.preview_file = Some((e.rel_path.clone(), txt.chars().take(6000).collect()));
+                            } else {
+                                let full_path = self.orch.workspace_dir().join(&e.rel_path);
+                                let ext = full_path
+                                    .extension()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                let size_kb = fs::metadata(&full_path)
+                                    .map(|m| m.len() as f64 / 1024.0)
+                                    .unwrap_or(0.0);
+                                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+                                    self.preview_file = Some((
+                                        e.rel_path.clone(),
+                                        format!(
+                                            "[图像文件 · {} · {:.1} KB]\n支持点击上方「送 AI 识图」直接附带给多模态模型分析，或点「定位」在系统看图器打开。",
+                                            ext.to_uppercase(),
+                                            size_kb
+                                        ),
+                                    ));
+                                } else {
+                                    match fs::read_to_string(&full_path) {
+                                        Ok(txt) => {
+                                            self.preview_file = Some((e.rel_path.clone(), txt.chars().take(6000).collect()));
+                                        }
+                                        Err(_) => {
+                                            // Orca `#86877` defense: explicit readable notice for binary/PDF files instead of silent blank!
+                                            self.preview_file = Some((
+                                                e.rel_path.clone(),
+                                                format!(
+                                                    "[非纯文本 / 二进制文件 · {} · {:.1} KB]\n无法以 UTF-8 文本预览；可点击上方「定位」用系统默认应用打开。",
+                                                    if ext.is_empty() { "BIN".into() } else { ext.to_uppercase() },
+                                                    size_kb
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -242,11 +292,35 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                         ui.add_space(8.0);
                         hairline_divider(ui, p);
                         ui.add_space(6.0);
+                        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                        let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif");
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&path).monospace().color(p.fg).size(11.2));
+                            ui.label(RichText::new(truncate_chars(&path, 16)).monospace().color(p.fg).size(11.0))
+                                .on_hover_text(&path);
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "×").clicked() {
                                     self.preview_file = None;
+                                }
+                                if btn_ghost(ui, p, "定位")
+                                    .on_hover_text("在文件资源管理器中定位并选中此文件")
+                                    .clicked()
+                                {
+                                    let full = self.orch.workspace_dir().join(&path);
+                                    match reveal_in_file_manager(&full) {
+                                        Ok(m) => self.set_toast(m),
+                                        Err(e) => self.set_toast(e),
+                                    }
+                                }
+                                if is_img && btn_ghost(ui, p, "识图").clicked() {
+                                    let full = self.orch.workspace_dir().join(&path);
+                                    match load_image_attachment(&full, Some(&path)) {
+                                        Ok(att) => {
+                                            self.pending_images.push(att);
+                                            self.tab = MainTab::Chat;
+                                            self.set_toast(format!("已将图像 {} 附加到主对话识图区", path));
+                                        }
+                                        Err(e) => self.set_toast(e),
+                                    }
                                 }
                             });
                         });

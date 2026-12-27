@@ -85,6 +85,8 @@ impl FocusDeckApp {
                 if self.d_compute_profile == ComputeProfile::RemoteSshGpu {
                     ui.add_space(4.0);
                     studio_text_input(ui, p, &mut self.d_remote_target, "远端 SSH/GPU 目标（如 ubuntu@gpu-box）", false, f32::INFINITY);
+                    ui.add_space(4.0);
+                    studio_text_input(ui, p, &mut self.d_ssh_jump_host, "可选 SSH ProxyJump 跳板机（如 bastion@jump.corp.com）", false, f32::INFINITY);
                 }
                 // Live 0-Token Embedded Pre-Flight Task Oracle Forecast!
                 if !self.d_prompt.trim().is_empty() {
@@ -193,6 +195,7 @@ impl FocusDeckApp {
                                 let spec = ComputeSpec {
                                     profile: self.d_compute_profile,
                                     remote_target: if self.d_remote_target.trim().is_empty() { None } else { Some(self.d_remote_target.trim().to_string()) },
+                                    ssh_jump_host: if self.d_ssh_jump_host.trim().is_empty() { None } else { Some(self.d_ssh_jump_host.trim().to_string()) },
                                     gpu_required: self.d_compute_profile == ComputeProfile::RemoteSshGpu,
                                 };
                                 match self.orch.dispatch_task_with_compute(&self.d_title, &self.d_prompt, &self.d_criteria, files, checks, self.d_flagship, cli, spec, None) {

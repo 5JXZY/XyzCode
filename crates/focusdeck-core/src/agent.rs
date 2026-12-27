@@ -168,6 +168,10 @@ pub struct ByokRequest {
     pub write_globs: Vec<String>,
     /// P0-1: Optional store reference for outbound `mcp_call` & `use_pack("mcp:<id>")`.
     pub mcp_store: Option<Arc<FocusStore>>,
+    /// v2.1: Instant stream & tool-loop abort flag (explicit UI Stop button).
+    pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// v2.1: Optional live reasoning stream sink (`delta/reasoning_content`) for AGY Thinking Drawer!
+    pub reasoning_sink: Option<Arc<Mutex<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +185,8 @@ pub struct DispatchToolCall {
 pub struct ByokResult {
     pub ok: bool,
     pub content: String,
+    pub reasoning_summary: Option<String>,
+    pub cancelled: bool,
     pub tool_calls: Vec<ToolCallRecord>,
     pub dispatches: Vec<DispatchToolCall>,
     pub usage: TokenLedger,
@@ -213,6 +219,8 @@ where
             return ByokResult {
                 ok: false,
                 content: String::new(),
+                reasoning_summary: None,
+                cancelled: false,
                 tool_calls: vec![],
                 dispatches: vec![],
                 usage: TokenLedger::default(),
@@ -247,12 +255,39 @@ where
     let mut dispatches = Vec::new();
     let mut usage = TokenLedger::default();
     let mut final_text = String::new();
+    let mut final_reasoning = String::new();
     let mut max_raw_tool_chars = 0usize;
     let mut aci_chars_saved = 0u64;
 
     let endpoint = format!("{}/chat/completions", req.provider.base_url.trim_end_matches('/'));
+    let is_cancelled = || {
+        req.cancel_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::SeqCst))
+            .unwrap_or(false)
+    };
 
-    for step in 0..req.max_steps.clamp(1, 20) {
+    for step in 0..req.max_steps.clamp(1, 30) {
+        if is_cancelled() {
+            return ByokResult {
+                ok: true,
+                content: if final_text.is_empty() {
+                    "已手动停止生成。".into()
+                } else {
+                    format!("{}\n\n[已由用户手动停止生成]", final_text)
+                },
+                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                cancelled: true,
+                tool_calls: tool_records,
+                dispatches,
+                usage,
+                blocked_high_stakes: None,
+                budget_fuse_tripped: false,
+                max_raw_tool_chars,
+                aci_chars_saved,
+                error: None,
+            };
+        }
         on_heartbeat(&format!("推理中 ({} · Step {})", req.model, step + 1));
 
         let mut body = json!({
@@ -271,35 +306,72 @@ where
             body["tool_choice"] = json!("auto");
         }
 
-        let mut http_req = client.post(&endpoint).json(&body);
-        if !req.provider.api_key.trim().is_empty() {
-            http_req = http_req.bearer_auth(req.provider.api_key.trim());
+        // ZCode `#1214` + DSH Purge `PR#649` defense:
+        // Exponential backoff (800ms -> 2000ms -> 4000ms) on transient network/429/502/503/504 errors,
+        // resetting `turn_text` on every attempt so retried streams NEVER concatenate stale half-replies!
+        let backoff_ms = [800u64, 2000, 4000];
+        let mut resp_opt = None;
+        let mut last_err = String::new();
+        for attempt in 0..=backoff_ms.len() {
+            if is_cancelled() {
+                break;
+            }
+            let mut http_req = client.post(&endpoint).json(&body);
+            if !req.provider.api_key.trim().is_empty() {
+                http_req = http_req.bearer_auth(req.provider.api_key.trim());
+            }
+            match http_req.send().await {
+                Ok(r) => {
+                    let st = r.status().as_u16();
+                    if r.status().is_success() {
+                        resp_opt = Some(r);
+                        break;
+                    }
+                    let err_txt = r.text().await.unwrap_or_default();
+                    let retryable = matches!(st, 429 | 500 | 502 | 503 | 504);
+                    last_err = format!(
+                        "模型接口 HTTP {}: {}",
+                        st,
+                        err_txt.chars().take(260).collect::<String>()
+                    );
+                    if retryable && attempt < backoff_ms.len() {
+                        on_heartbeat(&format!(
+                            "上游 HTTP {} 抖动，{}ms 后第 {} 次重试...",
+                            st,
+                            backoff_ms[attempt],
+                            attempt + 1
+                        ));
+                        tokio::time::sleep(Duration::from_millis(backoff_ms[attempt])).await;
+                        continue;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("网络请求失败: {}", e);
+                    if attempt < backoff_ms.len() {
+                        on_heartbeat(&format!(
+                            "网络连接抖动，{}ms 后第 {} 次重试...",
+                            backoff_ms[attempt],
+                            attempt + 1
+                        ));
+                        tokio::time::sleep(Duration::from_millis(backoff_ms[attempt])).await;
+                        continue;
+                    }
+                    break;
+                }
+            }
         }
 
-        let resp = match http_req.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                return ByokResult {
-                    ok: false,
-                    content: final_text,
-                    tool_calls: tool_records,
-                    dispatches,
-                    usage,
-                    blocked_high_stakes: None,
-                    budget_fuse_tripped: false,
-                    max_raw_tool_chars,
-                    aci_chars_saved,
-                    error: Some(format!("网络请求失败: {}", e)),
-                };
-            }
-        };
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let err_txt = resp.text().await.unwrap_or_default();
+        if is_cancelled() {
             return ByokResult {
-                ok: false,
-                content: final_text,
+                ok: true,
+                content: if final_text.is_empty() {
+                    "已手动停止生成。".into()
+                } else {
+                    format!("{}\n\n[已由用户手动停止生成]", final_text)
+                },
+                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                cancelled: true,
                 tool_calls: tool_records,
                 dispatches,
                 usage,
@@ -307,13 +379,26 @@ where
                 budget_fuse_tripped: false,
                 max_raw_tool_chars,
                 aci_chars_saved,
-                error: Some(format!(
-                    "模型接口 HTTP {}: {}",
-                    status,
-                    err_txt.chars().take(260).collect::<String>()
-                )),
+                error: None,
             };
         }
+
+        let Some(resp) = resp_opt else {
+            return ByokResult {
+                ok: false,
+                content: final_text,
+                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                cancelled: false,
+                tool_calls: tool_records,
+                dispatches,
+                usage,
+                blocked_high_stakes: None,
+                budget_fuse_tripped: false,
+                max_raw_tool_chars,
+                aci_chars_saved,
+                error: Some(last_err),
+            };
+        };
 
         let content_type = resp
             .headers()
@@ -357,6 +442,9 @@ where
             let mut stream = resp.bytes_stream();
             let mut buf = String::new();
             while let Some(chunk_res) = stream.next().await {
+                if is_cancelled() {
+                    break;
+                }
                 let Ok(bytes) = chunk_res else { break };
                 buf.push_str(&String::from_utf8_lossy(&bytes));
                 while let Some(nl) = buf.find('\n') {
@@ -381,6 +469,16 @@ where
                     }
                     if let Some(reason_txt) = v.pointer("/choices/0/delta/reasoning_content").and_then(|x| x.as_str()) {
                         if !reason_txt.is_empty() {
+                            if final_reasoning.len() < 12_000 {
+                                final_reasoning.push_str(reason_txt);
+                            }
+                            if let Some(ref sink) = req.reasoning_sink {
+                                if let Ok(mut s) = sink.lock() {
+                                    if s.len() < 12_000 {
+                                        s.push_str(reason_txt);
+                                    }
+                                }
+                            }
                             on_heartbeat(&format!("深度思考中 ({} · Step {})", req.model, step + 1));
                         }
                     }
@@ -431,11 +529,34 @@ where
             final_text.push_str(&turn_text);
         }
 
+        if is_cancelled() {
+            return ByokResult {
+                ok: true,
+                content: if final_text.is_empty() {
+                    "已手动停止生成。".into()
+                } else {
+                    format!("{}\n\n[已由用户手动停止生成]", final_text)
+                },
+                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                cancelled: true,
+                tool_calls: tool_records,
+                dispatches,
+                usage,
+                blocked_high_stakes: None,
+                budget_fuse_tripped: false,
+                max_raw_tool_chars,
+                aci_chars_saved,
+                error: None,
+            };
+        }
+
         // Per-Task Token Fuse circuit breaker (Honest Exit #2: Budget!)
         if req.token_cap_tau > 0 && usage.weighted_tau >= req.token_cap_tau {
             return ByokResult {
                 ok: false,
                 content: final_text,
+                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                cancelled: false,
                 tool_calls: tool_records,
                 dispatches,
                 usage,
@@ -452,6 +573,8 @@ where
             return ByokResult {
                 ok: true,
                 content: if final_text.is_empty() { "已完成。".into() } else { final_text },
+                reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                cancelled: false,
                 tool_calls: tool_records,
                 dispatches,
                 usage,
@@ -750,8 +873,12 @@ where
             tool_records.push(ToolCallRecord {
                 id: tc.id.clone(),
                 name: tc.name.clone(),
-                args_summary: parsed_args.to_string().chars().take(60).collect(),
-                result_summary: out.summary.clone(),
+                args_summary: parsed_args.to_string().chars().take(160).collect(),
+                result_summary: if out.output_for_model.is_empty() {
+                    out.summary.clone()
+                } else {
+                    format!("{} | {}", out.summary, out.output_for_model.chars().take(200).collect::<String>())
+                },
                 status: status_str.into(),
                 duration_ms: t0.elapsed().as_millis() as u64,
                 raw_output_chars: out.raw_chars,
@@ -762,6 +889,8 @@ where
                 return ByokResult {
                     ok: false,
                     content: final_text,
+                    reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+                    cancelled: false,
                     tool_calls: tool_records,
                     dispatches,
                     usage,
@@ -821,6 +950,8 @@ where
     ByokResult {
         ok: true,
         content: if final_text.is_empty() { "已达本轮工具步数上限。".into() } else { final_text },
+        reasoning_summary: (!final_reasoning.trim().is_empty()).then(|| final_reasoning),
+        cancelled: false,
         tool_calls: tool_records,
         dispatches,
         usage,

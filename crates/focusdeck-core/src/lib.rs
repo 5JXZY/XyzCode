@@ -226,6 +226,7 @@ mod tests {
                     tool_calls: vec![],
                     dispatched_task_ids: vec![],
                     model_label: None,
+                    reasoning_summary: None,
                     compacted: false,
                     created_at: Utc::now().to_rfc3339(),
                 })
@@ -276,6 +277,7 @@ mod tests {
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
                 model_label: None,
+                reasoning_summary: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             })
@@ -387,6 +389,7 @@ mod tests {
         let fs_spec = ComputeSpec {
             profile: ComputeProfile::FsDirect,
             remote_target: None,
+            ssh_jump_host: None,
             gpu_required: false,
         };
         let (c0, out0) = orch.run_terminal_with_spec("echo hi", &fs_spec);
@@ -396,6 +399,7 @@ mod tests {
         let local_spec = ComputeSpec {
             profile: ComputeProfile::LocalShell,
             remote_target: None,
+            ssh_jump_host: None,
             gpu_required: false,
         };
         let _ = orch.run_terminal_with_spec("echo hello-compute", &local_spec);
@@ -873,6 +877,7 @@ mod tests {
             tool_calls: vec![],
             dispatched_task_ids: vec![],
             model_label: None,
+            reasoning_summary: None,
             compacted: false,
             created_at: now.clone(),
         };
@@ -1208,6 +1213,7 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
             compute_spec: ComputeSpec {
                 profile: ComputeProfile::IsolatedWorktree,
                 remote_target: None,
+                ssh_jump_host: None,
                 gpu_required: false,
             },
             worktree: None,
@@ -2347,5 +2353,188 @@ error[E0308]: mismatched types at crates/focusdeck-core/src/orchestrator/chat.rs
         assert!(!glob_matches("docs/**", "src/main.rs"));
 
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn test_v21_retry_on_502_reasoning_capture_cancel_and_mcp_url_redaction() {
+        use crate::mcp_client::sanitize_url_for_display;
+        use crate::types::{InteractionMode, ProviderKind};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // 1. Orca `#86834`: Query-string credentials redacted cleanly while preserving non-secret params
+        assert_eq!(
+            sanitize_url_for_display("https://mcp.example.com/sse?api_key=sk-live-9999&mode=fast&token=abc"),
+            "https://mcp.example.com/sse?api_key=***&mode=fast&token=***"
+        );
+        assert_eq!(
+            sanitize_url_for_display("http://127.0.0.1:17830/mcp"),
+            "http://127.0.0.1:17830/mcp"
+        );
+
+        // 2. ZCode `#1214` + DSH Purge `PR#649` + AGY Thinking capture:
+        // First request fails with HTTP 502 Bad Gateway; automatic backoff retries & succeeds cleanly with `reasoning_summary`!
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let body = r#"{"error":"upstream 502 bad gateway"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let sse = concat!(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Step 1: Verify retry recovery and reasoning drawer.\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"重试成功，思考过程已完整捕获。\"}}]}\n\n",
+                        "data: {\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":15}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let state = make_temp_dir("xyz_v21_retry_state");
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+        orch.set_mode(InteractionMode::Direct).unwrap();
+        orch.save_provider(
+            ProviderKind::DeepSeek,
+            "Retry Test".into(),
+            format!("http://{}/v1", addr),
+            "sk-test-retry".into(),
+            "deepseek-reasoner".into(),
+            "deepseek-chat".into(),
+            true,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let reply = orch.send_chat("测试 502 自动重试与思考过程捕获", None, None).await.unwrap();
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+            assert!(reply.content.contains("重试成功"));
+            let think = reply.reasoning_summary.expect("reasoning_summary must be captured");
+            assert!(think.contains("Verify retry recovery"));
+        });
+
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn test_v21_remote_snapshot_and_stale_l2_dismiss_safety() {
+        use crate::local_gateway::generate_remote_pairing_code;
+        use crate::types::{OutboxItem, OutboxLevel, Task, TaskStatus, TokenLedger};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let state = make_temp_dir("xyz_v21_snap");
+        let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+
+        // Orca `#86914`: dismissing a stale L2 card MUST NOT stop an actively running worker!
+        let active_task = Task {
+            id: "task_active_keep".into(),
+            session_id: "sess_keep".into(),
+            title: "Active Background Worker".into(),
+            cwd: state.to_string_lossy().to_string(),
+            prompt: "p".into(),
+            acceptance_criteria: String::new(),
+            expected_files: vec![],
+            check_commands: vec![],
+            status: TaskStatus::Running,
+            rework_count: 0,
+            escalated: false,
+            defect_history: vec![],
+            token_ledger: TokenLedger::default(),
+            token_cap_tau: 300_000,
+            routed_model: "test".into(),
+            compute_spec: ComputeSpec::default(),
+            worktree: None,
+            last_summary: "running".into(),
+            last_diagnosis: None,
+            live_heartbeat: None,
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        orch.store.save_task(&active_task).unwrap();
+        let stale_card = OutboxItem {
+            id: "out_stale_1".into(),
+            level: OutboxLevel::L2,
+            kind: "decision".into(),
+            task_id: Some("task_active_keep".into()),
+            title: "Stale L2 Card".into(),
+            summary: "old summary".into(),
+            diagnosis: None,
+            checkpoint_id: None,
+            base_tree_sha: None,
+            budget_fuse_tripped: false,
+            high_stakes_blocked: false,
+            status: "unread".into(),
+            action_note: None,
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        orch.store.save_outbox(&stale_card).unwrap();
+
+        let msg = orch.act_outbox("out_stale_1", "dismiss", "close stale").unwrap();
+        assert!(msg.contains("未受影响"));
+        assert_eq!(orch.store.get_task("task_active_keep").unwrap().status, TaskStatus::Running);
+
+        // ZCode `#973`: `/remote/snapshot` full-state resync over paired remote token
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let addr = orch.start_gateway(Some("127.0.0.1:0")).await.unwrap();
+            let ticket = generate_remote_pairing_code(&orch.state_dir).unwrap();
+            let claim_body = format!(r#"{{"code":"{}","device_name":"PhoneTest"}}"#, ticket.code);
+            let mut s1 = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            let req1 = format!(
+                "POST /remote/pair/claim HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                claim_body.len(),
+                claim_body
+            );
+            s1.write_all(req1.as_bytes()).await.unwrap();
+            let mut r1 = Vec::new();
+            s1.read_to_end(&mut r1).await.unwrap();
+            let r1_s = String::from_utf8_lossy(&r1);
+            let json_part = r1_s.split("\r\n\r\n").nth(1).unwrap_or("{}");
+            let v1: serde_json::Value = serde_json::from_str(json_part).unwrap();
+            let rem_tok = v1["remote_token"].as_str().unwrap().to_string();
+
+            let mut s2 = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            let req2 = format!(
+                "GET /remote/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                rem_tok
+            );
+            s2.write_all(req2.as_bytes()).await.unwrap();
+            let mut r2 = Vec::new();
+            s2.read_to_end(&mut r2).await.unwrap();
+            let r2_s = String::from_utf8_lossy(&r2);
+            assert!(r2_s.contains("200 OK"));
+            assert!(r2_s.contains("\"snapshot_version\""));
+            assert!(r2_s.contains("Active Background Worker"));
+            orch.stop_gateway();
+        });
+
+        let _ = fs::remove_dir_all(&state);
     }
 }

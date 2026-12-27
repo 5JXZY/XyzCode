@@ -1,6 +1,14 @@
-# XyzCode (v2.0.0 · 100% Pure Rust Native AI Focus Workbench)
+# XyzCode (v2.1.0 · 100% Pure Rust Native AI Focus Workbench)
 
-> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.9 MB` + `xyzcode.exe ~4.8 MB`），集 **出站 MCP Client、零迁移项目规则引擎、并行 Worktree 生产闭环、Hunk 级 Diff 手术刀、自定义硬权限 Mode + Boomerang 接力、Warp 级 Block 块状终端、多模型同题赛马 Arena、纯 Rust RepoMap 骨架索引、安全保险箱与 240 形态典藏电子宠物** 于一体。
+> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 单文件原生 GPU 桌面多智能体专注工作台（`xyzcode-studio.exe ~7.93 MB` + `xyzcode.exe ~4.79 MB`），集 **AGY 级思考过程折叠块与可展开工具卡、一键中止流、429/502 自动退避重试、出站 MCP Client、零迁移项目规则引擎、并行 Worktree 生产闭环、Hunk 级 Diff 手术刀、自定义硬权限 Mode + Boomerang 接力、Warp 级 Block 块状终端、多模型赛马 Arena、纯 Rust RepoMap、安全保险箱与 240 形态典藏电子宠物** 于一体。
+
+---
+
+## v2.1.0 竞品 797 条真实 Issues/PR 集中加固 & AGY 级输出体验升级
+- **AGY 级输出与交互**：可折叠 **`▸ 思考过程`** 抽屉（完整捕获 `reasoning_content`）、**可点开的工具调用详情微卡片**（入参/输出/耗时/ACI 省量）、流式生成 **一键 `■ 停止` 实时中止**、**原生 Markdown 表格渲染 + 围栏防截断加固**、回答中提及的仓库文件一键点击在右侧预览。
+- **稳定性与防误报防线**：HTTP `429/502/503/504` 与网络抖动 **3 次指数退避重试**（重试前重置缓冲杜绝拼接旧回复）；`/new-part` 换段默认清爽隐藏前序历史并提供一键展开；**防假绿灯**（明确区分“已跑 N 条单测”与“仅契约机检”）；过期 L2 卡片点忽略绝不误杀活跃 Worker；L2 长摘要独立滚动固定底部拍板按钮；聊天草稿 SQLite 自动防丢持久化。
+- **安全与跨平台细节**：远程 MCP URL Query String 凭据自动脱敏（`?api_key=***`）；剪贴板一键 **`贴图`**（Windows 原生读图送多模态）；非文本/图像文件友好预览与一键送 AI 识图；Windows 中文安全 **`explorer.exe /select`** 目录定位；Windows 8.3 短路径新建文件向上溯源规范化。
+- **脚本化与远端生态**：新增 **`xyzcode run --json <prompt>`** 非交互式 CI 管道单轮命令、`ComputeSpec` 支持 **SSH `ProxyJump` 跳板机**、本地网关新增 **`GET /remote/snapshot`** 断线重连全量快照降级同步。
 
 ---
 
@@ -56,7 +64,7 @@
 ## 快速构建与常用命令
 
 ```powershell
-# 运行全部 37 项核心单元测试与回环 E2E 测试
+# 运行全部 40 项核心单元测试与回环 E2E 测试
 cargo test --workspace
 
 # 编译单文件原生 Release 二进制（0 非 Rust 源码文件）

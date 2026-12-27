@@ -262,6 +262,7 @@ impl FocusOrchestrator {
         let spec = ComputeSpec {
             profile: ComputeProfile::IsolatedWorktree,
             remote_target: None,
+            ssh_jump_host: None,
             gpu_required: false,
         };
         let task_a = self.dispatch_task_with_provider_override(
@@ -409,6 +410,8 @@ impl FocusOrchestrator {
                 desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
                 write_globs: vec![],
                 mcp_store: Some(Arc::clone(&self.store)),
+                cancel_flag: None,
+                reasoning_sink: None,
             };
             let res = run_byok_agent(req, |_| {}, |_| {}).await;
             task.token_ledger.uncached_input += res.usage.uncached_input;
@@ -578,14 +581,24 @@ impl FocusOrchestrator {
         task.live_heartbeat = None;
         task.last_diagnosis = diagnosis.clone();
 
+        // Orca `#86946` anti-false-green guard: distinguish verified tests vs zero-check contract-only pass!
+        let checks_ran_count = task.check_commands.len();
         let headline = match exit {
-            Some(HonestExitKind::Success) => format!("验收通过：{}", task.title),
+            Some(HonestExitKind::Success) if checks_ran_count == 0 => {
+                format!("改动完成（未配置测试命令 · 仅契约机检）：{}", task.title)
+            }
+            Some(HonestExitKind::Success) => {
+                format!("验收通过（{} 条校验全绿）：{}", checks_ran_count, task.title)
+            }
             Some(HonestExitKind::Stall) => format!("收敛停滞止损 (STALL)：{}", task.title),
             Some(HonestExitKind::Budget) => format!("预算熔断 (BUDGET)：{}", task.title),
             Some(HonestExitKind::HighStakesBlocked) => format!("高危红线拦截：{}", task.title),
             _ => format!("需人工拍板：{}", task.title),
         };
         let mut summary = format!("{}\n", headline);
+        if exit == Some(HonestExitKind::Success) && checks_ran_count == 0 {
+            summary.push_str("· 注意：本任务未配置校验命令（未跑单测/CI），请人工复核 Diff 后拍板。\n");
+        }
         if !diff_audit.changed_files.is_empty() {
             summary.push_str(&format!("· 改动 {} 个文件: {}\n", diff_audit.changed_files.len(), diff_audit.changed_files.iter().take(4).cloned().collect::<Vec<_>>().join(", ")));
         }

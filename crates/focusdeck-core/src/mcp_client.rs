@@ -76,6 +76,37 @@ impl ExternalMcpServer {
     pub fn pack_key(&self) -> String {
         format!("mcp:{}", self.id)
     }
+
+    /// Orca `#86834` defense: returns a safe display URL with query-string credentials redacted!
+    pub fn safe_display_url(&self) -> String {
+        sanitize_url_for_display(&self.url)
+    }
+}
+
+/// Redacts sensitive query-string parameters (`key`, `token`, `secret`, `auth`, `pass`, `sig`, `bearer`)
+/// from remote MCP URLs so credentials NEVER leak in UI cards, logs, or prompt sections!
+pub fn sanitize_url_for_display(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Some((base, query)) = trimmed.split_once('?') else {
+        return trimmed.to_string();
+    };
+    let mut parts = Vec::new();
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let kl = k.to_ascii_lowercase();
+            let is_secret = ["key", "token", "secret", "auth", "pass", "pwd", "sig", "credential", "bearer"]
+                .iter()
+                .any(|needle| kl.contains(needle));
+            if is_secret && !v.is_empty() {
+                parts.push(format!("{}=***", k));
+            } else {
+                parts.push(pair.to_string());
+            }
+        } else {
+            parts.push(pair.to_string());
+        }
+    }
+    format!("{}?{}", base, parts.join("&"))
 }
 
 pub fn load_external_mcp_servers(store: &FocusStore) -> Vec<ExternalMcpServer> {
@@ -453,9 +484,10 @@ pub fn probe_external_mcp_server(
             Ok(updated)
         }
         Err(e) => {
-            servers[idx].last_status = format!("连接失败: {}", e.chars().take(80).collect::<String>());
+            let safe_err = e.replace(srv.url.trim(), &srv.safe_display_url());
+            servers[idx].last_status = format!("连接失败: {}", safe_err.chars().take(80).collect::<String>());
             let _ = save_external_mcp_servers(store, &servers);
-            Err(e)
+            Err(safe_err)
         }
     }
 }

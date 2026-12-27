@@ -107,8 +107,10 @@ pub struct FocusOrchestrator {
     pub state_dir: PathBuf,
     pub store: Arc<FocusStore>,
     pub coordinator_busy: AtomicBool,
+    pub coordinator_cancel: Arc<AtomicBool>,
     pub aci_chars_saved: AtomicU64,
     pub streaming_preview: Mutex<String>,
+    pub streaming_reasoning: Arc<Mutex<String>>,
     pub live_heartbeat: Mutex<String>,
     pub terminal_history: Mutex<Vec<(String, String, i32)>>, // (command, full raw output, exit_code)
     pub terminal_blocks: Mutex<Vec<TerminalBlock>>,
@@ -167,6 +169,7 @@ impl FocusOrchestrator {
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
                 model_label: Some("XyzCode".into()),
+                reasoning_summary: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             };
@@ -191,8 +194,10 @@ impl FocusOrchestrator {
             state_dir: dir,
             store,
             coordinator_busy: AtomicBool::new(false),
+            coordinator_cancel: Arc::new(AtomicBool::new(false)),
             aci_chars_saved: AtomicU64::new(0),
             streaming_preview: Mutex::new(String::new()),
+            streaming_reasoning: Arc::new(Mutex::new(String::new())),
             live_heartbeat: Mutex::new(String::new()),
             terminal_history: Mutex::new(Vec::new()),
             terminal_blocks: Mutex::new(Vec::new()),
@@ -1963,5 +1968,14 @@ impl FocusOrchestrator {
     pub fn set_repo_map_attached(&self, enabled: bool) {
         self.attach_repo_map
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// v2.1: Immediately requests cancellation of an active streaming coordinator turn.
+    pub fn cancel_coordinator_turn(&self) {
+        self.coordinator_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut hb) = self.live_heartbeat.lock() {
+            *hb = "正在停止本轮生成...".into();
+        }
     }
 }

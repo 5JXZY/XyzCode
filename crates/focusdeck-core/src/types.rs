@@ -254,6 +254,8 @@ pub struct ChatMessage {
     pub tool_calls: Vec<ToolCallRecord>,
     pub dispatched_task_ids: Vec<String>,
     pub model_label: Option<String>,
+    #[serde(default)]
+    pub reasoning_summary: Option<String>,
     pub compacted: bool,
     pub created_at: String,
 }
@@ -413,6 +415,8 @@ pub struct ComputeSpec {
     pub profile: ComputeProfile,
     #[serde(default)]
     pub remote_target: Option<String>, // e.g. "gpu-box@10.0.0.8:/workspace"
+    #[serde(default)]
+    pub ssh_jump_host: Option<String>, // P2 ZCode #105: optional SSH ProxyJump bastion (`user@bastion`)
     #[serde(default)]
     pub gpu_required: bool,
 }

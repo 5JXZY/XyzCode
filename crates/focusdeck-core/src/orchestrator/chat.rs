@@ -120,7 +120,14 @@ impl FocusOrchestrator {
             if let Some(ref host) = spec.remote_target {
                 let h = host.trim();
                 if !h.is_empty() {
-                    format!("ssh {} \"{}\"", h, command.replace('"', "\\\""))
+                    let jump_flag = spec
+                        .ssh_jump_host
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|j| format!("-J {} ", j))
+                        .unwrap_or_default();
+                    format!("ssh {}{} \"{}\"", jump_flag, h, command.replace('"', "\\\""))
                 } else {
                     command.to_string()
                 }
@@ -249,6 +256,8 @@ impl FocusOrchestrator {
             desktop_paused: None,
             write_globs: vec![],
             mcp_store: None,
+            cancel_flag: None,
+            reasoning_sink: None,
         };
         let res = run_byok_agent(req, |_| {}, |_| {}).await;
         if res.ok && !res.content.trim().is_empty() {
@@ -314,10 +323,22 @@ impl FocusOrchestrator {
             tool_calls: vec![],
             dispatched_task_ids: vec![],
             model_label: Some("XyzCode /new-part".into()),
+            reasoning_summary: None,
             compacted: false,
             created_at: Utc::now().to_rfc3339(),
         };
         self.store.append_message(&divider_msg)?;
+        // DS-Bot `#4676` defense: clear stale busy/heartbeat/streaming state on clean part rollover!
+        self.coordinator_cancel.store(false, Ordering::SeqCst);
+        if let Ok(mut sp) = self.streaming_preview.lock() {
+            sp.clear();
+        }
+        if let Ok(mut sr) = self.streaming_reasoning.lock() {
+            sr.clear();
+        }
+        if let Ok(mut hb) = self.live_heartbeat.lock() {
+            hb.clear();
+        }
         self.record_companion_merit(
             CompanionAction::Compacting,
             10,
@@ -396,6 +417,7 @@ impl FocusOrchestrator {
             tool_calls: vec![],
             dispatched_task_ids: vec![],
             model_label: None,
+            reasoning_summary: None,
             compacted: false,
             created_at: Utc::now().to_rfc3339(),
         };
@@ -421,10 +443,14 @@ impl FocusOrchestrator {
         }
         recall_hits.truncate(4);
 
+        self.coordinator_cancel.store(false, Ordering::SeqCst);
         self.coordinator_busy.store(true, Ordering::SeqCst);
         self.set_companion_live_action(CompanionAction::Thinking, 12);
         if let Ok(mut sp) = self.streaming_preview.lock() {
             sp.clear();
+        }
+        if let Ok(mut sr) = self.streaming_reasoning.lock() {
+            sr.clear();
         }
 
         // 0-Token Habit Learner: silently track repeatable phrases across sessions
@@ -460,6 +486,7 @@ impl FocusOrchestrator {
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
                 model_label: Some(format!("CLI: {}", cli_id)),
+                reasoning_summary: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -552,7 +579,7 @@ impl FocusOrchestrator {
                 allow_dispatch: mode == InteractionMode::Steward && role_mode.allow_dispatch,
                 enforce_guardrails: g.enforce_high_stakes,
                 protect_existing_tests: g.protect_existing_tests,
-                max_steps: if mode == InteractionMode::Direct { 14 } else { 10 },
+                max_steps: if mode == InteractionMode::Direct { 20 } else { 16 },
                 token_cap_tau: g.task_token_hard_cap_tau,
                 steer_queue: Some(Arc::clone(&self.steer_queue)),
                 vault: Some(Arc::clone(&self.secrets_vault)),
@@ -561,6 +588,8 @@ impl FocusOrchestrator {
                 desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
                 write_globs: role_mode.write_globs.clone(),
                 mcp_store: Some(Arc::clone(&self.store)),
+                cancel_flag: Some(Arc::clone(&self.coordinator_cancel)),
+                reasoning_sink: Some(Arc::clone(&self.streaming_reasoning)),
             };
 
             let orch_ref = Arc::clone(self);
@@ -691,6 +720,7 @@ impl FocusOrchestrator {
                 tool_calls: res.tool_calls,
                 dispatched_task_ids: dispatched_ids,
                 model_label: Some(label),
+                reasoning_summary: res.reasoning_summary,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -705,6 +735,7 @@ impl FocusOrchestrator {
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
                 model_label: Some("XyzCode System".into()),
+                reasoning_summary: None,
                 compacted: false,
                 created_at: Utc::now().to_rfc3339(),
             }
@@ -729,6 +760,9 @@ impl FocusOrchestrator {
         self.coordinator_busy.store(false, Ordering::SeqCst);
         if let Ok(mut sp) = self.streaming_preview.lock() {
             sp.clear();
+        }
+        if let Ok(mut sr) = self.streaming_reasoning.lock() {
+            sr.clear();
         }
         if let Ok(mut hb) = self.live_heartbeat.lock() {
             hb.clear();
