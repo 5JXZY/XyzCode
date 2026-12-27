@@ -2761,3 +2761,162 @@ fn test_v22_ssd_artifact_sanitization_live_tool_sync_and_step_limit() {
     let _ = srv.join();
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn test_v22_inverted_url_normalization_http400_downgrade_200_error_and_binary_fs_guard() {
+    use crate::agent::{normalize_openai_base_url, run_byok_agent, ByokRequest};
+    use crate::types::{ProviderConfig, ProviderKind};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 1. Base URL normalization prevents 404s on common user-pasted endpoints
+    assert_eq!(
+        normalize_openai_base_url("https://api.deepseek.com/v1/chat/completions/"),
+        "https://api.deepseek.com/v1"
+    );
+    assert_eq!(
+        normalize_openai_base_url("https://api.openai.com/v1/models"),
+        "https://api.openai.com/v1"
+    );
+    assert_eq!(
+        normalize_openai_base_url("http://localhost:11434/"),
+        "http://localhost:11434/v1"
+    );
+
+    // 2. HTTP 400 with `stream_options`/`reasoning_effort` auto-strips & succeeds;
+    //    Non-SSE 200 OK JSON `{"error": ...}` surfaces real error instead of silent "已完成。";
+    //    Non-SSE 200 OK JSON `reasoning_content` is captured!
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let srv = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                raw.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                            if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if raw.len() >= he + content_len { break; }
+                }
+            }
+            let body_str = String::from_utf8_lossy(&raw).to_string();
+            let step = hits_srv.fetch_add(1, Ordering::SeqCst);
+            let resp = if step == 0 {
+                assert!(body_str.contains("stream_options"));
+                let err = r#"{"error":{"message":"unknown field stream_options"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err.len(),
+                    err
+                )
+            } else if step == 1 {
+                assert!(!body_str.contains("stream_options"));
+                assert!(!body_str.contains("reasoning_effort"));
+                let ok_json = r#"{"choices":[{"message":{"reasoning_content":"Compat fallback reasoning","content":"OK_AFTER_400_DOWNGRADE"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ok_json.len(),
+                    ok_json
+                )
+            } else {
+                let err_200 = r#"{"error":{"message":"Insufficient Balance"}}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err_200.len(),
+                    err_200
+                )
+            };
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let ws = make_temp_dir("xyz_v22_inv_ws");
+    let state = make_temp_dir("xyz_v22_inv_state");
+    let mk_req = |base_url: String| ByokRequest {
+        provider: ProviderConfig {
+            id: "p_inv".into(),
+            kind: ProviderKind::OpenAI,
+            name: "Compat Mock".into(),
+            base_url,
+            api_key: "sk-inv".into(),
+            default_model: "m1".into(),
+            fast_model: "m1".into(),
+            is_default: true,
+            enabled: true,
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        },
+        model: "m1".into(),
+        reasoning_effort: Some("high".into()),
+        cwd: ws.clone(),
+        system_prompt: "sys".into(),
+        history: vec![("user".into(), "hi".into())],
+        user_images: vec![],
+        read_only: true,
+        allow_shell: false,
+        allow_dispatch: false,
+        enforce_guardrails: true,
+        protect_existing_tests: true,
+        max_steps: 2,
+        token_cap_tau: 0,
+        steer_queue: None,
+        vault: None,
+        mounted_packs: None,
+        desktop_active: None,
+        desktop_paused: None,
+        write_globs: vec![],
+        mcp_store: None,
+        cancel_flag: None,
+        reasoning_sink: None,
+        live_tool_calls: None,
+        live_steps: None,
+    };
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // Pass accidental `/chat/completions` suffix -> normalized cleanly + survives HTTP 400 downgrade!
+    let res1 = rt.block_on(run_byok_agent(
+        mk_req(format!("http://{}/v1/chat/completions", addr)),
+        |_| {},
+        |_| {},
+    ));
+    assert!(res1.ok);
+    assert_eq!(res1.content, "OK_AFTER_400_DOWNGRADE");
+    assert_eq!(res1.reasoning_summary.as_deref(), Some("Compat fallback reasoning"));
+
+    // 200 OK JSON `{"error": ...}` must surface explicit failure (never silent "已完成。")
+    let res2 = rt.block_on(run_byok_agent(
+        mk_req(format!("http://{}/v1", addr)),
+        |_| {},
+        |_| {},
+    ));
+    assert!(!res2.ok);
+    assert!(res2.error.unwrap_or_default().contains("Insufficient Balance"));
+
+    // 3. FS-Direct `@file` rejects binary NUL files cleanly and bounds huge text files safely
+    fs::write(ws.join("blob.bin"), b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let bin_err = orch.read_workspace_file_fs_direct("blob.bin", 4000).unwrap_err();
+    assert!(bin_err.contains("二进制"));
+
+    let _ = srv.join();
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

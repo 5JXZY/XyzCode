@@ -290,10 +290,18 @@ impl FocusDeckApp {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     let hint = if self.orch.mode() == InteractionMode::Direct {
-                        "Ask anything (K=1 直聊), @ 引用文件, # 支取上下文银行..."
+                        "Enter 发送 · Shift+Enter 换行 · @ 引用文件 · # 上下文银行 (K=1 直聊)"
                     } else {
-                        "Ask anything, @ 引用文件, # 支取上下文银行, Ctrl+K 拆单并行..."
+                        "Enter 发送 · Shift+Enter 换行 · @ 引用文件 · # 上下文银行 · Ctrl+K 拆单"
                     };
+                    // Intercept Enter (without Shift/Alt) BEFORE TextEdit consumes it, so Enter sends cleanly
+                    // with zero stray trailing newline, while Shift+Enter naturally inserts a newline!
+                    let enter_send = focused
+                        && !self.chat_input.trim().is_empty()
+                        && ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                                || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                        });
                     let te = ui.add(
                         egui::TextEdit::multiline(&mut self.chat_input)
                             .id(comp_id)
@@ -302,8 +310,9 @@ impl FocusDeckApp {
                             .desired_width(f32::INFINITY)
                             .hint_text(RichText::new(hint).color(p.fg_subtle)),
                     );
-                    let ctrl_enter = te.has_focus()
-                        && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                    let ctrl_enter = enter_send
+                        || (te.has_focus()
+                            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)));
 
                     // Orca `#86900` defense: auto-persist chat draft so switching tabs or restarting NEVER loses input!
                     if self.chat_input != self.last_saved_draft {

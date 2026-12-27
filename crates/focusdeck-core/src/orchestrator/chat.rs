@@ -38,7 +38,19 @@ impl FocusOrchestrator {
         if !canon_target.starts_with(&canon_root) {
             return Err("安全拦截：禁止读取工作区之外的文件".into());
         }
-        let txt = std::fs::read_to_string(&canon_target).map_err(|e| format!("读取失败: {}", e))?;
+        // Bounded read cap (<= 256 KB) prevents OOM spikes on huge logs, and rejects binary NUL payloads cleanly.
+        use std::io::Read;
+        let max_bytes = (max_chars.saturating_mul(4)).clamp(4096, 262_144) as u64;
+        let mut f = std::fs::File::open(&canon_target).map_err(|e| format!("读取失败: {}", e))?;
+        let mut buf = Vec::new();
+        f.by_ref()
+            .take(max_bytes)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("读取失败: {}", e))?;
+        if buf.iter().take(4096).any(|&b| b == 0) {
+            return Err("该文件为二进制格式，无法作为纯文本 `@引用` 注入".into());
+        }
+        let txt = String::from_utf8_lossy(&buf);
         self.store.record_telemetry("fs_direct", "L0 FS", 0, 0);
         Ok(txt.chars().take(max_chars).collect())
     }

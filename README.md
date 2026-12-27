@@ -76,7 +76,7 @@
 ## 快速构建与常用命令
 
 ```powershell
-# 运行全部 42 项核心单元测试与回环 E2E 测试
+# 运行全部 43 项核心单元测试与回环 E2E 测试
 cargo test --workspace
 
 # 编译单文件原生 Release 二进制（0 非 Rust 源码文件）

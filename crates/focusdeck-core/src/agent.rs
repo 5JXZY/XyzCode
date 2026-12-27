@@ -263,6 +263,24 @@ impl ByokResult {
     }
 }
 
+/// Normalizes user-entered OpenAI-compatible Base URLs so common mistakes NEVER cause 404s:
+/// - Trims whitespace & trailing slashes
+/// - Strips accidental `/chat/completions`, `/completions`, or `/models` suffixes
+/// - Auto-appends `/v1` for bare local Ollama hosts (`http://localhost:11434`)
+pub fn normalize_openai_base_url(raw: &str) -> String {
+    let mut s = raw.trim().trim_end_matches('/').to_string();
+    for suffix in ["/chat/completions", "/completions", "/models"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim_end_matches('/').to_string();
+        }
+    }
+    let low = s.to_ascii_lowercase();
+    if (low == "http://localhost:11434" || low == "http://127.0.0.1:11434") && !low.ends_with("/v1") {
+        s.push_str("/v1");
+    }
+    s
+}
+
 /// Sanitizes an LLM-proposed artifact filename into a guaranteed-safe `.md` basename
 /// (blocks path traversal `..`, slashes, hidden dotfiles, and pure non-ASCII empties).
 pub fn sanitize_artifact_filename(raw_name: &str) -> String {
@@ -339,7 +357,7 @@ where
         hit_step_limit: hit_limit,
     };
 
-    let endpoint = format!("{}/chat/completions", req.provider.base_url.trim_end_matches('/'));
+    let endpoint = format!("{}/chat/completions", normalize_openai_base_url(&req.provider.base_url));
     let is_cancelled = || {
         req.cancel_flag
             .as_ref()
@@ -381,12 +399,13 @@ where
             body["tool_choice"] = json!("auto");
         }
 
-        // ZCode `#1214` + DSH Purge `PR#649` defense:
-        // Exponential backoff (800ms -> 2000ms -> 4000ms) on transient network/429/502/503/504 errors,
-        // resetting `turn_text` on every attempt so retried streams NEVER concatenate stale half-replies!
+        // ZCode `#1214` + DSH Purge `PR#649` + Inverted HTTP-400 Proxy Compat defense:
+        // 1. Exponential backoff (800ms -> 2000ms -> 4000ms) on transient network/429/500/502/503/504 errors;
+        // 2. On HTTP 400 with optional `stream_options`/`reasoning_effort`, auto-strip & retry once cleanly!
         let backoff_ms = [800u64, 2000, 4000];
         let mut resp_opt = None;
         let mut last_err = String::new();
+        let mut stripped_compat = false;
         for attempt in 0..=backoff_ms.len() {
             if is_cancelled() {
                 break;
@@ -403,6 +422,17 @@ where
                         break;
                     }
                     let err_txt = r.text().await.unwrap_or_default();
+                    if st == 400 && !stripped_compat {
+                        if let Some(obj) = body.as_object_mut() {
+                            let had_opt = obj.remove("stream_options").is_some()
+                                | obj.remove("reasoning_effort").is_some();
+                            if had_opt {
+                                stripped_compat = true;
+                                on_heartbeat("上游不兼容扩展参数，自动降级标准协议重试...");
+                                continue;
+                            }
+                        }
+                    }
                     let retryable = matches!(st, 429 | 500 | 502 | 503 | 504);
                     last_err = format!(
                         "模型接口 HTTP {}: {}",
@@ -487,6 +517,43 @@ where
 
         if content_type.contains("application/json") && !content_type.contains("event-stream") {
             let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if let Some(err_msg) = v
+                .pointer("/error/message")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("error").and_then(|x| x.as_str()))
+            {
+                return ByokResult {
+                    ok: false,
+                    content: final_text,
+                    reasoning_summary: (!final_reasoning.trim().is_empty()).then_some(final_reasoning),
+                    cancelled: false,
+                    tool_calls: tool_records,
+                    plan_steps,
+                    artifacts,
+                    turn_metrics: build_metrics(&usage, false),
+                    dispatches,
+                    usage,
+                    blocked_high_stakes: None,
+                    budget_fuse_tripped: false,
+                    max_raw_tool_chars,
+                    aci_chars_saved,
+                    error: Some(format!("上游返回错误: {}", err_msg)),
+                };
+            }
+            if let Some(rc) = v
+                .pointer("/choices/0/message/reasoning_content")
+                .or_else(|| v.pointer("/choices/0/message/reasoning"))
+                .and_then(|x| x.as_str())
+            {
+                if !rc.is_empty() {
+                    final_reasoning.push_str(rc);
+                    if let Some(ref rs) = req.reasoning_sink {
+                        if let Ok(mut s) = rs.lock() {
+                            s.push_str(rc);
+                        }
+                    }
+                }
+            }
             if let Some(c) = v.pointer("/choices/0/message/content").and_then(|x| x.as_str()) {
                 turn_text.push_str(c);
                 on_delta(c);
@@ -1200,7 +1267,7 @@ pub async fn test_provider_connectivity(p: &ProviderConfig) -> Result<String, St
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!("{}/chat/completions", p.base_url.trim_end_matches('/'));
+    let url = format!("{}/chat/completions", normalize_openai_base_url(&p.base_url));
     let model = if p.fast_model.is_empty() { &p.default_model } else { &p.fast_model };
     let mut req = client.post(&url).json(&json!({
         "model": model,
@@ -1224,7 +1291,7 @@ pub async fn test_provider_connectivity(p: &ProviderConfig) -> Result<String, St
 
 /// Fetches live model IDs from any OpenAI-compatible `GET {base_url}/models` endpoint (DeepSeek/OpenAI/MiniMax/Ollama/OpenRouter/vLLM).
 pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let base = base_url.trim().trim_end_matches('/');
+    let base = normalize_openai_base_url(base_url);
     if base.is_empty() {
         return Err("Base URL 不能为空".into());
     }
