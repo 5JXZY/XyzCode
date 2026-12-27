@@ -30,7 +30,8 @@ egui = "0.31"
 rfd = "0.15"
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = true

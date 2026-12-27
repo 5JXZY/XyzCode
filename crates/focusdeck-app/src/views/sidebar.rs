@@ -1,0 +1,490 @@
+//! Column 1 (44px Orca App Rail) and Column 2 (234px Agents & Projects/Worktrees Sidebar).
+
+use crate::state::{FocusDeckApp, InspectorTab, MainTab};
+use crate::theme::Palette;
+use crate::widgets::{
+    app_rail_icon_btn, btn_ghost, hairline_divider, orca_bot_row, orca_sub_row, studio_text_input,
+    theme_toggle_pill, truncate_chars, NavIcon,
+};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use focusdeck_core::git::remove_git_worktree;
+use focusdeck_core::professions::get_profession;
+use focusdeck_core::types::{
+    InteractionMode, NotifyChannelConfig, OutboxItem, ProviderConfig, RealRoiSummary, Task,
+};
+
+impl FocusDeckApp {
+    pub(super) fn render_app_rail(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        unread_l2: &[OutboxItem],
+        active_workers: usize,
+        providers: &[ProviderConfig],
+    ) {        // ====================================================================
+        // COLUMN 1: FAR-LEFT 44px ORCA APP RAIL (Icons Only)
+        // ====================================================================
+        egui::SidePanel::left("orca_app_rail")
+            .resizable(false)
+            .exact_width(44.0)
+            .frame(
+                Frame::NONE
+                    .fill(p.shell)
+                    .stroke(Stroke::new(1.0_f32, p.divider))
+                    .inner_margin(Margin::symmetric(6, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    // Brand Logo
+                    if let Some(ref tex) = self.logo_tex {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(Vec2::splat(26.0))
+                                .corner_radius(CornerRadius::same(6)),
+                        );
+                    }
+                    ui.add_space(10.0);
+
+                    if app_rail_icon_btn(ui, p, NavIcon::Layers, "工作台 (Ctrl+1)", self.tab == MainTab::Chat, None) {
+                        self.tab = MainTab::Chat;
+                    }
+                    ui.add_space(4.0);
+                    let l2_dot = if !unread_l2.is_empty() { Some(p.orange) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Bell, "专注拍板台 L2 (Ctrl+2)", self.tab == MainTab::Cockpit, l2_dot) {
+                        self.tab = MainTab::Cockpit;
+                    }
+                    ui.add_space(4.0);
+                    let w_dot = if active_workers > 0 { Some(p.warning) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::List, "受管会话池 (Ctrl+3)", self.tab == MainTab::Workers, w_dot) {
+                        self.tab = MainTab::Workers;
+                    }
+                    ui.add_space(4.0);
+                    if app_rail_icon_btn(ui, p, NavIcon::Shield, "7 大金矿 & 存算遥测 (Ctrl+4)", self.tab == MainTab::Goldmines, None) {
+                        self.tab = MainTab::Goldmines;
+                    }
+                    ui.add_space(4.0);
+                    if app_rail_icon_btn(ui, p, NavIcon::Grid, "14 现实职业包 & 工作流 (Ctrl+5)", self.tab == MainTab::Workflows, None) {
+                        self.tab = MainTab::Workflows;
+                    }
+                    ui.add_space(4.0);
+                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "14 渠道提醒 & 桌面弹窗 (Ctrl+6)", self.tab == MainTab::Notify, None) {
+                        self.tab = MainTab::Notify;
+                    }
+                    ui.add_space(4.0);
+                    let prov_dot = if providers.is_empty() { Some(p.warning) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Sliders, "模型 BYOK · CLI · 护栏 (Ctrl+7)", self.tab == MainTab::Providers, prov_dot) {
+                        self.tab = MainTab::Providers;
+                    }
+                });
+
+                // Bottom Rail: Theme Toggle + User Avatar
+                ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
+                    let (av, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                    ui.painter().circle_filled(av.center(), 13.0, p.card_elevated);
+                    ui.painter().text(av.center(), egui::Align2::CENTER_CENTER, "FD", egui::FontId::monospace(9.5), p.fg_muted);
+                    ui.add_space(6.0);
+                    if theme_toggle_pill(ui, p, self.dark_mode).clicked() {
+                        self.toggle_theme(ctx);
+                    }
+                });
+            });
+
+        // ====================================================================
+    }
+
+    pub(super) fn render_sidebar(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        is_busy: bool,
+        unread_l2: &[OutboxItem],
+        active_workers: usize,
+        tasks: &[Task],
+        providers: &[ProviderConfig],
+        channels: &[NotifyChannelConfig],
+        roi: &RealRoiSummary,
+    ) {        // COLUMN 2: 234px ORCA BOTS & PROJECTS SIDEBAR
+        // ====================================================================
+        if self.sidebar_open {
+            egui::SidePanel::left("orca_bots_sidebar")
+                .resizable(false)
+                .exact_width(234.0)
+                .frame(
+                    Frame::NONE
+                        .fill(p.shell)
+                        .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 8 }),
+                )
+                .show(ctx, |ui| {
+                    // Top 28px Title Bar ("FocusDeck" + collapse + dispatch)
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("FocusDeck").color(p.fg).strong().size(13.8));
+                        ui.label(RichText::new("Rust").color(p.fg_subtle).size(11.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "+").on_hover_text("派发新任务 (Ctrl+K)").clicked() {
+                                self.show_dispatch_modal = true;
+                            }
+                            if btn_ghost(ui, p, "‹").on_hover_text("收起侧栏").clicked() {
+                                self.sidebar_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    // Orca Rounded Search Box (SQLite FTS5 instant search!)
+                    let search_resp = studio_text_input(
+                        ui,
+                        p,
+                        &mut self.sidebar_search,
+                        "Search FTS5 跨月记忆...",
+                        false,
+                        f32::INFINITY,
+                    );
+                    if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.sidebar_search.trim().is_empty() {
+                        self.recall_query = self.sidebar_search.clone();
+                        self.recall_hits = self.orch.store.search_recall(&self.recall_query, None, 1);
+                        self.inspector_open = true;
+                        self.inspector_tab = InspectorTab::Memory;
+                        self.set_toast(format!("FTS5 原文回查命中 {} 条", self.recall_hits.len()));
+                    }
+                    ui.add_space(10.0);
+
+                    // Scrollable Bots + Projects Body (reserving 30px for bottom ROI strip)
+                    let list_h = (ui.available_height() - 34.0).max(160.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("orca_sidebar_scroll")
+                        .auto_shrink([false, false])
+                        .max_height(list_h)
+                        .show(ui, |ui| {
+                            // --- SECTION 1: Bots / Agents ---
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Agents").color(p.fg_subtle).strong().size(11.2));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离 Worker").clicked() {
+                                        self.show_dispatch_modal = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(3.0);
+
+                            let coord_sub = if is_busy {
+                                "流式推理中..."
+                            } else if active_workers > 0 {
+                                "后台并发推进中"
+                            } else {
+                                "休眠待命 · 0 Token"
+                            };
+                            let coord_dot = if is_busy || active_workers > 0 { Some(p.warning) } else { None };
+                            let mode_meta = if self.orch.mode() == InteractionMode::Direct { "K=1" } else { "K≥3" };
+                            if orca_bot_row(
+                                ui,
+                                p,
+                                "FD",
+                                p.warning_surface,
+                                p.warning_fg,
+                                "Steward 管家",
+                                coord_sub,
+                                mode_meta,
+                                coord_dot,
+                                self.tab == MainTab::Chat,
+                            ) {
+                                self.tab = MainTab::Chat;
+                            }
+
+                            // Indented sub-threads under Steward (exact Orca Home Chat / sub-item pattern)
+                            let l2_meta = if unread_l2.is_empty() { "0".into() } else { format!("{}待批", unread_l2.len()) };
+                            if orca_sub_row(ui, p, NavIcon::Bell, "专注拍板台 (L2)", &l2_meta, self.tab == MainTab::Cockpit) {
+                                self.tab = MainTab::Cockpit;
+                            }
+                            if orca_sub_row(ui, p, NavIcon::Shield, "7 大金矿 & 体检", "16诊", self.tab == MainTab::Goldmines) {
+                                self.tab = MainTab::Goldmines;
+                            }
+                            for t in tasks.iter().take(3) {
+                                if orca_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
+                                    self.tab = MainTab::Workers;
+                                }
+                            }
+
+                            ui.add_space(4.0);
+                            // Additional module bots (Review / Professions / Notify / Settings)
+                            let w_sub = format!("{} 运行 / {} 总任务", active_workers, tasks.len());
+                            if orca_bot_row(
+                                ui,
+                                p,
+                                "RV",
+                                p.purple_surface,
+                                p.purple_fg,
+                                "Review 会话池",
+                                &w_sub,
+                                &format!("{}/{}", active_workers, tasks.len()),
+                                if active_workers > 0 { Some(p.warning) } else { None },
+                                self.tab == MainTab::Workers,
+                            ) {
+                                self.tab = MainTab::Workers;
+                            }
+
+                            let prof = get_profession(&self.orch.profession_id());
+                            if orca_bot_row(
+                                ui,
+                                p,
+                                "PR",
+                                p.orange_surface,
+                                p.orange_fg,
+                                "职业红线包",
+                                prof.name,
+                                "14",
+                                None,
+                                self.tab == MainTab::Workflows,
+                            ) {
+                                self.tab = MainTab::Workflows;
+                            }
+
+                            let ch_sub = if channels.is_empty() {
+                                "14 开放协议 · 桌面弹窗".into()
+                            } else {
+                                format!("已连 {} 个外联渠道", channels.len())
+                            };
+                            if orca_bot_row(
+                                ui,
+                                p,
+                                "NT",
+                                p.success_surface,
+                                p.success_fg,
+                                "外联与提醒",
+                                &ch_sub,
+                                &channels.len().to_string(),
+                                None,
+                                self.tab == MainTab::Notify,
+                            ) {
+                                self.tab = MainTab::Notify;
+                            }
+
+                            let prov_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
+                                format!("{} · {}", dp.name, dp.default_model)
+                            } else {
+                                "待配置 API Key / CLI".into()
+                            };
+                            if orca_bot_row(
+                                ui,
+                                p,
+                                "AI",
+                                p.accent_surface,
+                                p.accent_fg,
+                                "模型 & CLI 护栏",
+                                &prov_sub,
+                                &providers.len().to_string(),
+                                if providers.is_empty() { Some(p.warning) } else { Some(p.success) },
+                                self.tab == MainTab::Providers,
+                            ) {
+                                self.tab = MainTab::Providers;
+                            }
+
+                            ui.add_space(10.0);
+                            hairline_divider(ui, p);
+                            ui.add_space(10.0);
+
+                            // --- SECTION 2: Projects / Worktrees (Exact Orca Projects Pattern) ---
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Projects").color(p.fg_subtle).strong().size(11.2));
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_ghost(ui, p, "+").on_hover_text("打开/切换本地工作区目录").clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new()
+                                            .set_directory(self.orch.workspace_dir())
+                                            .pick_folder()
+                                        {
+                                            let _ = self.orch.set_workspace_dir(&dir);
+                                            self.rel_dir.clear();
+                                            self.selected_diff_file = None;
+                                            self.refresh_workspace_views();
+                                            self.set_toast(format!("已切换工作区: {}", dir.display()));
+                                        }
+                                    }
+                                    if btn_ghost(ui, p, "+ 分支")
+                                        .on_hover_text("新建隔离 Git Worktree 分支（Orca 同款并行分支 + Setup 脚本）")
+                                        .clicked()
+                                    {
+                                        self.show_worktree_modal = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+
+                            let ws = self.orch.workspace_dir();
+                            let proj_name = ws
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "workspace".into());
+                            let branch = if self.diff_cache.1.is_empty() {
+                                "main".to_string()
+                            } else {
+                                self.diff_cache.1.clone()
+                            };
+
+                            ui.horizontal(|ui| {
+                                Frame::NONE
+                                    .fill(p.accent_surface)
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(4, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("WS").monospace().color(p.accent_fg).size(9.5).strong());
+                                    });
+                                ui.label(RichText::new(&proj_name).color(p.fg).strong().size(12.2))
+                                    .on_hover_text(ws.to_string_lossy().to_string());
+                            });
+                            ui.add_space(5.0);
+
+                            // Active Worktree + Live Worktree List (Orca Multi-Worktree & Multi-Project Switcher!)
+                            let total_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
+                            let total_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
+                            let cur_ws_str = ws.to_string_lossy().to_string();
+
+                            if self.worktrees.is_empty() {
+                                Frame::NONE
+                                    .fill(p.card_selected)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                                ui.painter().circle_filled(r.center(), 3.5, p.success);
+                                                ui.label(RichText::new(branch).color(p.fg).strong().size(12.2));
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    if total_add > 0 || total_del > 0 {
+                                                        ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.5));
+                                                        ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(10.5));
+                                                    } else {
+                                                        ui.label(RichText::new("clean").color(p.fg_subtle).size(10.5));
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(3.0);
+                                            ui.label(
+                                                RichText::new(format!("{} files · Pure Rust Engine", self.diff_cache.2.len()))
+                                                    .color(p.fg_subtle)
+                                                    .size(10.8),
+                                            );
+                                        });
+                                    });
+                            } else {
+                                let wts = self.worktrees.clone();
+                                for wt in wts {
+                                    let is_active_wt = wt.path.eq_ignore_ascii_case(&cur_ws_str)
+                                        || (wt.is_primary && wt.branch == branch);
+                                    let fill = if is_active_wt { p.card_selected } else { Color32::TRANSPARENT };
+                                    let stroke = if is_active_wt {
+                                        Stroke::new(1.0_f32, p.border)
+                                    } else {
+                                        Stroke::NONE
+                                    };
+                                    Frame::NONE
+                                        .fill(fill)
+                                        .corner_radius(CornerRadius::same(8))
+                                        .stroke(stroke)
+                                        .inner_margin(Margin::symmetric(9, 7))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                                    let dot_c = if is_active_wt { p.success } else { p.warning };
+                                                    ui.painter().circle_filled(r.center(), 3.4, dot_c);
+                                                    let lbl = truncate_chars(&wt.branch, 16);
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(lbl)
+                                                                    .color(if is_active_wt { p.fg } else { p.fg_muted })
+                                                                    .strong()
+                                                                    .size(12.0),
+                                                            )
+                                                            .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text(&wt.path)
+                                                        .clicked()
+                                                    {
+                                                        let _ = self.orch.set_workspace_dir(std::path::Path::new(&wt.path));
+                                                        self.rel_dir.clear();
+                                                        self.selected_diff_file = None;
+                                                        self.refresh_workspace_views();
+                                                        self.set_toast(format!("已切换 Worktree: {}", wt.branch));
+                                                    }
+                                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                        if !wt.is_primary && btn_ghost(ui, p, "×").on_hover_text("清理隔离 Worktree").clicked() {
+                                                            match remove_git_worktree(&ws, &wt.path) {
+                                                                Ok(m) => {
+                                                                    self.set_toast(m);
+                                                                    self.refresh_workspace_views();
+                                                                }
+                                                                Err(e) => self.set_toast(e),
+                                                            }
+                                                        } else if is_active_wt && (total_add > 0 || total_del > 0) {
+                                                            ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.2));
+                                                            ui.label(RichText::new(format!("+{}", total_add)).monospace().color(p.success_fg).size(10.2));
+                                                        }
+                                                    });
+                                                });
+                                                if is_active_wt {
+                                                    ui.add_space(2.0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} · {} files",
+                                                            if wt.is_primary { "primary" } else { "isolated fork" },
+                                                            self.diff_cache.2.len()
+                                                        ))
+                                                        .color(p.fg_subtle)
+                                                        .size(10.5),
+                                                    );
+                                                }
+                                            });
+                                        });
+                                    ui.add_space(3.0);
+                                }
+                            }
+
+                            // Recent projects quick switcher (if >1 project visited)
+                            let recent_ws = self.orch.recent_workspaces();
+                            if recent_ws.len() > 1 {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("RECENT").color(p.fg_subtle).size(9.8));
+                                for rpath in recent_ws.into_iter().skip(1).take(3) {
+                                    let bname = std::path::Path::new(&rpath)
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| rpath.clone());
+                                    if orca_sub_row(ui, p, NavIcon::Folder, &bname, "", false) {
+                                        let _ = self.orch.set_workspace_dir(std::path::Path::new(&rpath));
+                                        self.rel_dir.clear();
+                                        self.selected_diff_file = None;
+                                        self.refresh_workspace_views();
+                                        self.set_toast(format!("已切换项目: {}", bname));
+                                    }
+                                }
+                            }
+                        });
+
+                    // Bottom Orca Used/ROI + F4 FS-Direct Status Strip
+                    let tel = self.orch.get_decoupled_telemetry();
+                    ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("ROI").color(p.fg_subtle).size(10.6));
+                            ui.label(RichText::new(format!("{}%", roi.first_pass_rate_pct)).color(p.success_fg).strong().size(10.6));
+                            ui.label(RichText::new(format!("· FS {}%", tel.fs_direct_ratio_pct)).color(p.accent_fg).size(10.6))
+                                .on_hover_text(format!(
+                                    "FS-Direct 零进程占比 {}% | Attach {}ms | Handoff {}ms",
+                                    tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms
+                                ));
+                            ui.label(RichText::new(format!("· {}ms", tel.avg_attach_ms)).color(p.fg_muted).size(10.6));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区 Diff 与状态").clicked() {
+                                    self.refresh_workspace_views();
+                                }
+                            });
+                        });
+                        hairline_divider(ui, p);
+                    });
+                });
+        }
+    }
+}

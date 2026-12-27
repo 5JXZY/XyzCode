@@ -1,0 +1,540 @@
+//! Core UI primitives: semantic tones, vector icons, spinners, cards, buttons, inputs, KPI tiles & toasts.
+
+mod orca;
+mod text;
+
+pub use orca::{
+    app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
+    orca_sub_row, orca_user_bubble, orca_worker_update_card, theme_toggle_pill,
+};
+pub use text::{rich_markdown_block, syntax_highlight_code_job, truncate_chars};
+
+use crate::theme::Palette;
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+pub enum Tone {
+    Neutral,
+    Brand,
+    Success,
+    Warning,
+    Orange,
+    Danger,
+    Purple,
+}
+
+impl Tone {
+    pub fn colors(self, p: &Palette) -> (Color32, Color32) {
+        match self {
+            Tone::Neutral => (p.card_elevated, p.fg_muted),
+            Tone::Brand => (p.accent_surface, p.accent_fg),
+            Tone::Success => (p.success_surface, p.success_fg),
+            Tone::Warning => (p.warning_surface, p.warning_fg),
+            Tone::Orange => (p.orange_surface, p.orange_fg),
+            Tone::Danger => (p.danger_surface, p.danger_fg),
+            Tone::Purple => (p.purple_surface, p.purple_fg),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NavIcon {
+    Layers,    // Workspace / Chat + Diff
+    Bell,      // Attention / L2 拍板台
+    List,      // Workers / 受管会话池
+    Shield,    // 7 大金矿 & 体检
+    Grid,      // 职业包 & 工作流
+    Broadcast, // 14 渠道提醒
+    Sliders,   // 模型 & CLI & 护栏
+    GitBranch, // Inspector: Changes
+    Folder,    // Inspector: Files & Checkpoints
+    File,      // File entry
+    Terminal,  // Inspector: Terminal
+    Brain,     // Inspector: Memory / FTS5
+    Copy,      // Action: Copy message
+}
+
+pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: Color32) {
+    let s = Stroke::new(1.45_f32, color);
+    match icon {
+        NavIcon::Layers => {
+            // Orca stacked diamond layers icon
+            let top = vec![
+                egui::pos2(c.x, c.y - 6.0),
+                egui::pos2(c.x + 6.5, c.y - 2.2),
+                egui::pos2(c.x, c.y + 1.5),
+                egui::pos2(c.x - 6.5, c.y - 2.2),
+            ];
+            painter.add(egui::Shape::closed_line(top, s));
+            painter.line_segment([egui::pos2(c.x - 6.0, c.y + 1.8), egui::pos2(c.x, c.y + 5.2)], s);
+            painter.line_segment([egui::pos2(c.x, c.y + 5.2), egui::pos2(c.x + 6.0, c.y + 1.8)], s);
+        }
+        NavIcon::Bell => {
+            painter.circle_stroke(egui::pos2(c.x, c.y - 0.8), 4.4, s);
+            painter.line_segment([egui::pos2(c.x - 5.5, c.y + 3.8), egui::pos2(c.x + 5.5, c.y + 3.8)], s);
+            painter.circle_filled(egui::pos2(c.x, c.y + 5.8), 1.3, color);
+        }
+        NavIcon::List => {
+            for dy in [-4.0_f32, 0.0, 4.0] {
+                painter.circle_filled(egui::pos2(c.x - 5.0, c.y + dy), 1.2, color);
+                painter.line_segment([egui::pos2(c.x - 1.5, c.y + dy), egui::pos2(c.x + 5.8, c.y + dy)], s);
+            }
+        }
+        NavIcon::Shield => {
+            let pts = vec![
+                egui::pos2(c.x, c.y - 6.0),
+                egui::pos2(c.x + 5.5, c.y - 3.5),
+                egui::pos2(c.x + 4.8, c.y + 2.2),
+                egui::pos2(c.x, c.y + 6.2),
+                egui::pos2(c.x - 4.8, c.y + 2.2),
+                egui::pos2(c.x - 5.5, c.y - 3.5),
+            ];
+            painter.add(egui::Shape::closed_line(pts, s));
+        }
+        NavIcon::Grid => {
+            for (dx, dy) in [(-3.2_f32, -3.2_f32), (3.2, -3.2), (-3.2, 3.2), (3.2, 3.2)] {
+                let r = egui::Rect::from_center_size(egui::pos2(c.x + dx, c.y + dy), Vec2::splat(4.6));
+                painter.rect_stroke(r, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            }
+        }
+        NavIcon::Broadcast => {
+            painter.circle_filled(c, 1.8, color);
+            painter.circle_stroke(c, 4.5, s);
+            painter.line_segment([egui::pos2(c.x - 6.8, c.y - 2.0), egui::pos2(c.x - 6.8, c.y + 2.0)], s);
+            painter.line_segment([egui::pos2(c.x + 6.8, c.y - 2.0), egui::pos2(c.x + 6.8, c.y + 2.0)], s);
+        }
+        NavIcon::Sliders => {
+            for (dy, kx) in [(-3.8_f32, -2.0_f32), (0.0, 2.5), (3.8, -1.0)] {
+                painter.line_segment([egui::pos2(c.x - 5.8, c.y + dy), egui::pos2(c.x + 5.8, c.y + dy)], s);
+                painter.circle_filled(egui::pos2(c.x + kx, c.y + dy), 1.9, color);
+            }
+        }
+        NavIcon::GitBranch => {
+            painter.circle_stroke(egui::pos2(c.x - 3.2, c.y - 4.2), 1.8, s);
+            painter.circle_stroke(egui::pos2(c.x - 3.2, c.y + 4.2), 1.8, s);
+            painter.circle_stroke(egui::pos2(c.x + 3.5, c.y - 1.5), 1.8, s);
+            painter.line_segment([egui::pos2(c.x - 3.2, c.y - 2.4), egui::pos2(c.x - 3.2, c.y + 2.4)], s);
+            painter.line_segment([egui::pos2(c.x + 3.5, c.y + 0.3), egui::pos2(c.x - 3.2, c.y + 3.5)], s);
+        }
+        NavIcon::Folder => {
+            let body = egui::Rect::from_center_size(egui::pos2(c.x, c.y + 1.0), Vec2::new(12.0, 8.2));
+            painter.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(c.x - 5.5, c.y - 3.2), egui::pos2(c.x - 1.0, c.y - 3.2)], s);
+        }
+        NavIcon::File => {
+            let body = egui::Rect::from_center_size(c, Vec2::new(9.5, 11.5));
+            painter.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(c.x - 2.4, c.y - 1.5), egui::pos2(c.x + 2.4, c.y - 1.5)], s);
+            painter.line_segment([egui::pos2(c.x - 2.4, c.y + 1.8), egui::pos2(c.x + 1.4, c.y + 1.8)], s);
+        }
+        NavIcon::Terminal => {
+            let body = egui::Rect::from_center_size(c, Vec2::new(12.5, 10.0));
+            painter.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(c.x - 3.5, c.y - 2.0), egui::pos2(c.x - 1.2, c.y)], s);
+            painter.line_segment([egui::pos2(c.x - 1.2, c.y), egui::pos2(c.x - 3.5, c.y + 2.0)], s);
+            painter.line_segment([egui::pos2(c.x + 0.5, c.y + 2.0), egui::pos2(c.x + 3.8, c.y + 2.0)], s);
+        }
+        NavIcon::Brain => {
+            painter.circle_stroke(c, 5.4, s);
+            painter.circle_filled(egui::pos2(c.x - 1.8, c.y - 1.0), 1.1, color);
+            painter.circle_filled(egui::pos2(c.x + 1.8, c.y - 1.0), 1.1, color);
+            painter.line_segment([egui::pos2(c.x - 2.0, c.y + 2.0), egui::pos2(c.x + 2.0, c.y + 2.0)], s);
+        }
+        NavIcon::Copy => {
+            let back = egui::Rect::from_center_size(egui::pos2(c.x - 1.6, c.y - 1.6), Vec2::splat(7.2));
+            let front = egui::Rect::from_center_size(egui::pos2(c.x + 1.6, c.y + 1.6), Vec2::splat(7.2));
+            painter.rect_stroke(back, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.rect_stroke(front, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        }
+    }
+}
+
+
+pub fn pill_badge(ui: &mut egui::Ui, p: &Palette, text: &str, tone: Tone) {
+    let (bg, fg) = tone.colors(p);
+    Frame::NONE
+        .fill(bg)
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(7, 2))
+        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.25)))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(fg).size(10.8).strong());
+        });
+}
+
+pub fn hairline_divider(ui: &mut egui::Ui, p: &Palette) {
+    let w = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [egui::pos2(rect.left(), rect.center().y), egui::pos2(rect.right(), rect.center().y)],
+        Stroke::new(1.0_f32, p.divider),
+    );
+}
+
+pub fn surface_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
+    Frame::NONE
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .inner_margin(Margin::symmetric(15, 13))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        });
+}
+
+pub fn accent_card(ui: &mut egui::Ui, p: &Palette, tone: Tone, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let (_, fg) = tone.colors(p);
+    let resp = Frame::NONE
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, p.border_strong))
+        .inner_margin(Margin { left: 17, right: 15, top: 13, bottom: 13 })
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        })
+        .response;
+    let rect = resp.rect;
+    let bar = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 4.0, rect.top() + 9.0),
+        Vec2::new(2.5, (rect.height() - 18.0).max(8.0)),
+    );
+    ui.painter().rect_filled(bar, CornerRadius::same(2), fg);
+}
+
+pub fn tinted_card(ui: &mut egui::Ui, p: &Palette, tone: Tone, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let (bg, fg) = tone.colors(p);
+    Frame::NONE
+        .fill(bg)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.32)))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        });
+}
+
+/// Orca Monochrome Primary CTA (`#E6E6E6` fill + `#141414` text in dark; `#171717` + `#FAFAFA` in light).
+pub fn btn_primary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    btn_primary_kbd(ui, p, label, None, true)
+}
+
+pub fn btn_primary_kbd(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    kbd: Option<&str>,
+    enabled: bool,
+) -> egui::Response {
+    let painter = ui.painter();
+    let label_g0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.primary_fg);
+    let kbd_g = kbd.map(|k| {
+        painter.layout_no_wrap(k.to_string(), egui::FontId::monospace(10.0), if enabled { p.primary_fg } else { p.fg_subtle })
+    });
+    let kbd_w = kbd_g.as_ref().map(|g| g.size().x + 10.0 + 6.0).unwrap_or(0.0);
+    let w = (24.0 + label_g0.size().x + kbd_w).max(60.0);
+    let h = 28.0;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let (bg, fg, stroke) = if !enabled {
+            (p.card_elevated, p.fg_subtle, Stroke::new(1.0_f32, p.border))
+        } else if resp.hovered() {
+            (p.primary_hover, p.primary_fg, Stroke::new(1.0_f32, p.primary_hover))
+        } else {
+            (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
+        };
+        pnt.rect_filled(rect, CornerRadius::same(7), bg);
+        pnt.rect_stroke(rect, CornerRadius::same(7), stroke, egui::StrokeKind::Inside);
+
+        let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
+        let total = lg.size().x + kbd_w;
+        let sx = rect.center().x - total / 2.0;
+        pnt.galley(egui::pos2(sx, rect.center().y - lg.size().y / 2.0), lg.clone(), fg);
+        if let Some(kg) = kbd_g {
+            let cap_rect = egui::Rect::from_min_size(
+                egui::pos2(sx + lg.size().x + 6.0, rect.center().y - 8.5),
+                Vec2::new(kg.size().x + 8.0, 17.0),
+            );
+            pnt.rect_filled(cap_rect, CornerRadius::same(4), fg.gamma_multiply(0.14));
+            pnt.galley(
+                egui::pos2(cap_rect.center().x - kg.size().x / 2.0, cap_rect.center().y - kg.size().y / 2.0),
+                kg,
+                fg,
+            );
+        }
+    }
+    resp
+}
+
+pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(p.fg).size(12.2))
+            .fill(p.card_elevated)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(7))
+            .min_size(Vec2::new(0.0, 27.0)),
+    )
+}
+
+pub fn btn_tone(ui: &mut egui::Ui, p: &Palette, label: &str, tone: Tone) -> egui::Response {
+    let (bg, fg) = tone.colors(p);
+    ui.add(
+        egui::Button::new(RichText::new(label).color(fg).strong().size(12.0))
+            .fill(bg)
+            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.35)))
+            .corner_radius(CornerRadius::same(7))
+            .min_size(Vec2::new(0.0, 27.0)),
+    )
+}
+
+pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(p.fg_muted).size(12.0))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(6))
+            .min_size(Vec2::new(0.0, 24.0)),
+    )
+}
+
+
+pub fn studio_text_input(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut String,
+    hint: &str,
+    password: bool,
+    width: f32,
+) -> egui::Response {
+    let id = ui.make_persistent_id(hint);
+    let has_focus = ui.ctx().memory(|m| m.has_focus(id));
+    let stroke = if has_focus {
+        Stroke::new(1.2_f32, p.fg_muted)
+    } else {
+        Stroke::new(1.0_f32, p.border_strong)
+    };
+    Frame::NONE
+        .fill(p.input_bg)
+        .corner_radius(CornerRadius::same(7))
+        .stroke(stroke)
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .id(id)
+                    .frame(false)
+                    .password(password)
+                    .hint_text(RichText::new(hint).color(p.fg_subtle))
+                    .desired_width(width),
+            )
+        })
+        .inner
+}
+
+pub fn studio_multiline_input(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut String,
+    hint: &str,
+    rows: usize,
+) -> egui::Response {
+    let id = ui.make_persistent_id(hint);
+    let has_focus = ui.ctx().memory(|m| m.has_focus(id));
+    let stroke = if has_focus {
+        Stroke::new(1.2_f32, p.fg_muted)
+    } else {
+        Stroke::new(1.0_f32, p.border_strong)
+    };
+    Frame::NONE
+        .fill(p.input_bg)
+        .corner_radius(CornerRadius::same(8))
+        .stroke(stroke)
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(value)
+                    .id(id)
+                    .frame(false)
+                    .desired_rows(rows)
+                    .hint_text(RichText::new(hint).color(p.fg_subtle))
+                    .desired_width(f32::INFINITY),
+            )
+        })
+        .inner
+}
+
+pub fn studio_toggle_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    subtitle: &str,
+    value: &mut bool,
+) -> bool {
+    let mut changed = false;
+    ui.allocate_ui(Vec2::new(ui.available_width(), 42.0), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+            if resp.clicked() {
+                *value = !*value;
+                changed = true;
+            }
+            if ui.is_rect_visible(rect) {
+                let pnt = ui.painter();
+                let track = if *value { p.primary_bg } else { p.card_elevated };
+                let knob = if *value { p.primary_fg } else { p.fg_muted };
+                pnt.rect_filled(rect, CornerRadius::same(10), track);
+                pnt.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0_f32, p.border_strong), egui::StrokeKind::Inside);
+                let kx = if *value { rect.right() - 10.0 } else { rect.left() + 10.0 };
+                pnt.circle_filled(egui::pos2(kx, rect.center().y), 7.2, knob);
+            }
+            ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(title).color(p.fg).strong().size(12.8));
+                ui.label(RichText::new(subtitle).color(p.fg_muted).size(11.4));
+            });
+        });
+    });
+    changed
+}
+
+pub fn kpi_tile(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    tag: &str,
+    value: &str,
+    subtitle: &str,
+    progress: f32,
+    tone: Tone,
+) {
+    let (_, accent) = tone.colors(p);
+    Frame::NONE
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(label).color(p.fg_muted).size(11.8));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(tag).color(p.fg_subtle).size(10.5));
+                    });
+                });
+                ui.add_space(5.0);
+                ui.label(RichText::new(value).color(p.fg).strong().size(23.0));
+                ui.add_space(7.0);
+                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.5), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(bar_rect, CornerRadius::same(2), p.card_elevated);
+                let fill_w = (bar_rect.width() * progress.clamp(0.0, 1.0)).max(if progress > 0.0 { 4.0 } else { 0.0 });
+                if fill_w > 0.0 {
+                    painter.rect_filled(egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 3.5)), CornerRadius::same(2), accent);
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(subtitle).color(p.fg_subtle).size(11.2));
+            });
+        });
+}
+
+pub fn page_header(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    subtitle: &str,
+    right_slot: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).color(p.fg).strong().size(17.5));
+            ui.label(RichText::new(subtitle).color(p.fg_muted).size(12.2));
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), right_slot);
+    });
+    ui.add_space(10.0);
+}
+
+pub fn empty_state(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    headline: &str,
+    detail: &str,
+    cta_label: Option<&str>,
+) -> bool {
+    let mut clicked = false;
+    surface_card(ui, p, |ui| {
+        ui.add_space(24.0);
+        ui.with_layout(egui::Layout::top_down(Align::Center), |ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+            let c = r.center();
+            let pnt = ui.painter();
+            pnt.circle_filled(c, 20.0, p.success_surface);
+            let ck = Stroke::new(2.0_f32, p.success_fg);
+            pnt.line_segment([egui::pos2(c.x - 6.0, c.y + 0.5), egui::pos2(c.x - 1.5, c.y + 5.0)], ck);
+            pnt.line_segment([egui::pos2(c.x - 1.5, c.y + 5.0), egui::pos2(c.x + 7.0, c.y - 5.0)], ck);
+            ui.add_space(10.0);
+            ui.label(RichText::new(headline).color(p.fg).strong().size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(detail).color(p.fg_muted).size(12.5));
+            if let Some(cta) = cta_label {
+                ui.add_space(12.0);
+                if btn_primary(ui, p, cta).clicked() {
+                    clicked = true;
+                }
+            }
+        });
+        ui.add_space(24.0);
+    });
+    clicked
+}
+
+/// Orca borderless rich markdown renderer (neutral `#E8E8E8` text, crisp `#222222` inline code chips, hanging-indent bullets).
+
+pub fn floating_toast(ctx: &egui::Context, p: &Palette, msg: &str) -> bool {
+    let mut dismiss = false;
+    egui::Area::new(egui::Id::new("fd_floating_toast"))
+        .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(p.card_elevated)
+                .corner_radius(CornerRadius::same(9))
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.5, p.success);
+                        ui.label(RichText::new(msg).color(p.fg).size(12.2));
+                        if btn_ghost(ui, p, "×").clicked() {
+                            dismiss = true;
+                        }
+                    });
+                });
+        });
+    dismiss
+}
+
+
+pub fn paint_orca_spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, time_secs: f64) {
+    let start = (time_secs as f32) * 4.5;
+    let sweep = std::f32::consts::PI * 1.45;
+    let steps = 12;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for k in 0..=steps {
+        let a = start + sweep * (k as f32 / steps as f32);
+        pts.push(egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
+}
+

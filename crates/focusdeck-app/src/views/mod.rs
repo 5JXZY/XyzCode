@@ -1,0 +1,272 @@
+//! Orca 4-Column Shell Orchestration (`eframe::App::update`) & View Module Tree.
+
+mod chat;
+mod cockpit;
+mod diff;
+mod goldmines;
+mod inspector;
+mod providers;
+mod sidebar;
+mod workflows;
+
+use crate::state::{FocusDeckApp, InspectorTab, LeftPaneMode, MainTab};
+use crate::theme::Palette;
+use crate::widgets::{
+    app_rail_icon_btn, btn_ghost, btn_primary_kbd, floating_toast, hairline_divider, orca_pane_tab,
+    NavIcon,
+};
+use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Stroke, Vec2};
+use focusdeck_core::types::Task;
+use std::sync::atomic::Ordering;
+impl eframe::App for FocusDeckApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let p = self.palette;
+        let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);
+        let tasks = self.orch.store.list_tasks();
+        let active_workers = tasks.iter().filter(|t| t.status.is_active()).count();
+        let unread_l2 = self.orch.store.list_outbox(true);
+        let providers = self.orch.store.list_providers();
+        let channels = self.orch.store.list_notify_channels();
+        let roi = self.orch.compute_roi();
+
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
+            self.show_dispatch_modal = !self.show_dispatch_modal;
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
+            self.show_cmd_palette = !self.show_cmd_palette;
+            self.cmd_palette_query.clear();
+            self.cmd_palette_idx = 0;
+            self.cmd_palette_just_opened = self.show_cmd_palette;
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
+            self.sidebar_open = !self.sidebar_open;
+            self.save_ui_prefs();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Backslash)) {
+            self.tab = MainTab::Chat;
+            self.split_diff_open = !self.split_diff_open;
+            self.save_ui_prefs();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::J)) {
+            self.tab = MainTab::Chat;
+            self.left_pane_mode = if self.left_pane_mode == LeftPaneMode::Chat {
+                LeftPaneMode::Terminal
+            } else {
+                LeftPaneMode::Chat
+            };
+        }
+        if ctx.input(|i| i.modifiers.command) {
+            if ctx.input(|i| i.key_pressed(egui::Key::Num1)) { self.tab = MainTab::Chat; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num2)) { self.tab = MainTab::Cockpit; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num3)) { self.tab = MainTab::Workers; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num4)) { self.tab = MainTab::Goldmines; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num5)) { self.tab = MainTab::Workflows; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num6)) { self.tab = MainTab::Notify; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num7)) { self.tab = MainTab::Providers; }
+        }
+        if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_cmd_palette = false;
+        }
+        if is_busy || active_workers > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+
+        // Optional deterministic GPU snapshot hook
+        if let Some(out_path) = self.snapshot_out.clone() {
+            let mut captured = false;
+            ctx.input(|i| {
+                for ev in &i.raw.events {
+                    if let egui::Event::Screenshot { image, .. } = ev {
+                        let raw: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                        let _ = image::save_buffer(
+                            &out_path,
+                            &raw,
+                            image.size[0] as u32,
+                            image.size[1] as u32,
+                            image::ColorType::Rgba8,
+                        );
+                        captured = true;
+                    }
+                }
+            });
+            if captured {
+                self.snapshot_out = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.snapshot_frame += 1;
+                if self.snapshot_frame == 4 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                }
+                ctx.request_repaint();
+            }
+        }
+
+        self.render_app_rail(ctx, &p, &unread_l2, active_workers, &providers);
+        self.render_sidebar(ctx, &p, is_busy, &unread_l2, active_workers, &tasks, &providers, &channels, &roi);
+        // ====================================================================
+        // COLUMN 4: 244px ORCA RIGHT INSPECTOR (Changes Files List / Tree / Terminal / Memory)
+        // ====================================================================
+        if self.inspector_open {
+            egui::SidePanel::right("orca_right_inspector")
+                .resizable(true)
+                .default_width(248.0)
+                .min_width(210.0)
+                .max_width(420.0)
+                .frame(
+                    Frame::NONE
+                        .fill(p.shell)
+                        .inner_margin(Margin { left: 8, right: 10, top: 6, bottom: 8 }),
+                )
+                .show(ctx, |ui| {
+                    // Top 36px Icon Tab Strip (exact Orca top-right inspector icons)
+                    ui.allocate_ui(Vec2::new(ui.available_width(), 32.0), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if app_rail_icon_btn(ui, &p, NavIcon::GitBranch, "变更文件 (Git Changes)", self.inspector_tab == InspectorTab::Changes, None) {
+                                self.inspector_tab = InspectorTab::Changes;
+                            }
+                            if app_rail_icon_btn(ui, &p, NavIcon::Folder, "项目文件 & 隐式快照", self.inspector_tab == InspectorTab::FilesAndCkpt, None) {
+                                self.inspector_tab = InspectorTab::FilesAndCkpt;
+                            }
+                            if app_rail_icon_btn(ui, &p, NavIcon::Terminal, "内嵌终端", self.inspector_tab == InspectorTab::Terminal, None) {
+                                self.inspector_tab = InspectorTab::Terminal;
+                            }
+                            if app_rail_icon_btn(ui, &p, NavIcon::Brain, "SQLite FTS5 记忆 · 账本 · 墓碑", self.inspector_tab == InspectorTab::Memory, None) {
+                                self.inspector_tab = InspectorTab::Memory;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, &p, "›").on_hover_text("收起右侧检查器").clicked() {
+                                    self.inspector_open = false;
+                                }
+                            });
+                        });
+                    });
+                    hairline_divider(ui, &p);
+                    ui.add_space(8.0);
+                    self.render_inspector(ui, &p);
+                });
+        }
+
+        // ====================================================================
+        // COLUMN 3: FLOATING ROUNDED MATTE WORKSPACE CARD (Orca Shell Inset!)
+        // ====================================================================
+        egui::CentralPanel::default()
+            .frame(
+                Frame::NONE
+                    .fill(p.shell)
+                    .inner_margin(Margin { left: 2, right: 2, top: 6, bottom: 6 }),
+            )
+            .show(ctx, |ui| {
+                // The signature Orca Floating Rounded Dark/White Card
+                let card_rect = ui.available_rect_before_wrap();
+                Frame::NONE
+                    .fill(p.canvas)
+                    .corner_radius(CornerRadius::same(10))
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .show(ui, |ui| {
+                        ui.set_min_size(card_rect.size());
+                        match self.tab {
+                            MainTab::Chat => {
+                                self.render_orca_split_workspace(
+                                    ui,
+                                    ctx,
+                                    &p,
+                                    is_busy,
+                                    providers.is_empty(),
+                                    &tasks,
+                                    unread_l2.len(),
+                                );
+                            }
+                            _ => {
+                                self.render_secondary_tab_shell(ui, ctx, &p, &tasks, &unread_l2, &roi);
+                            }
+                        }
+                    });
+            });
+
+        // Floating Bottom-Right Toast
+        let toast_msg = self.toast.lock().ok().and_then(|t| t.clone());
+        if let Some(msg) = toast_msg {
+            if floating_toast(ctx, &p, &msg) {
+                if let Ok(mut t) = self.toast.lock() {
+                    *t = None;
+                }
+            }
+        }
+
+        if self.show_dispatch_modal {
+            self.render_dispatch_modal(ctx, &p);
+        }
+
+        if self.show_worktree_modal {
+            self.render_worktree_modal(ctx, &p);
+        }
+
+        if self.show_cmd_palette {
+            self.render_command_palette(ctx, &p);
+        }
+
+        self.render_digest_modal(ctx, &p);
+    }
+}
+
+impl FocusDeckApp {
+    fn render_secondary_tab_shell(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        tasks: &[Task],
+        unread_l2: &[focusdeck_core::types::OutboxItem],
+        roi: &focusdeck_core::types::RealRoiSummary,
+    ) {
+        let title = match self.tab {
+            MainTab::Cockpit => "专注拍板台 (L2)",
+            MainTab::Workers => "受管会话池",
+            MainTab::Goldmines => "7 大金矿 & 体检",
+            MainTab::Workflows => "职业包 & 工作流",
+            MainTab::Notify => "14 渠道提醒",
+            MainTab::Providers => "模型 & CLI & 护栏",
+            MainTab::Chat => "工作台",
+        };
+        Frame::NONE
+            .fill(p.tab_strip)
+            .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.allocate_ui(Vec2::new((ui.available_width() - 4.0).max(160.0), 26.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if !self.sidebar_open && btn_ghost(ui, p, "›").clicked() {
+                            self.sidebar_open = true;
+                        }
+                        if orca_pane_tab(ui, p, "← 返回对话分屏", None, false) {
+                            self.tab = MainTab::Chat;
+                        }
+                        orca_pane_tab(ui, p, title, Some(p.success), true);
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if !self.inspector_open && btn_ghost(ui, p, "‹").clicked() {
+                                self.inspector_open = true;
+                            }
+                            if btn_primary_kbd(ui, p, "+ 派发任务", Some("Ctrl K"), true).clicked() {
+                                self.show_dispatch_modal = true;
+                            }
+                        });
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        Frame::NONE
+            .inner_margin(Margin::symmetric(20, 14))
+            .show(ui, |ui| match self.tab {
+                MainTab::Cockpit => self.render_cockpit_view(ui, p, unread_l2, roi),
+                MainTab::Workers => self.render_workers_view(ui, p, tasks),
+                MainTab::Goldmines => self.render_goldmines_view(ui, p),
+                MainTab::Workflows => self.render_workflows_view(ui, p),
+                MainTab::Notify => self.render_notify_view(ui, ctx, p),
+                MainTab::Providers => self.render_providers_view(ui, ctx, p),
+                MainTab::Chat => {}
+            });
+    }
+
+}

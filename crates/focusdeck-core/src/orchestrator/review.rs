@@ -1,0 +1,381 @@
+//! L2 Outbox decisions, F1 Atomic Fork, F2 Pause Drift Guard, F5 Flat GC, L5 Evolution, ROI & Digest.
+
+use super::FocusOrchestrator;
+use crate::git::{
+    compact_hidden_checkpoints, compute_drift_diff_summary, compute_workspace_tree_sha,
+    create_hidden_checkpoint, create_isolated_worktree, fork_worktree_from_commit,
+    merge_and_cleanup_worktree, restore_hidden_checkpoint,
+};
+use crate::goldmines::{compute_real_roi, generate_l5_proposal, run_harness_decay_audit};
+use crate::types::{
+    AtomicForkResult, CheckpointGcReport, ContinueMode, DecayAuditItem, L5Proposal, RealRoiSummary,
+    Task, TaskStatus, WorkspaceDriftReport, COORDINATOR_SESSION_ID,
+};
+use anyhow::Result;
+use chrono::Utc;
+use std::sync::{atomic::Ordering, Arc};
+use std::time::Instant;
+use uuid::Uuid;
+
+impl FocusOrchestrator {
+
+    pub fn act_outbox(
+        self: &Arc<Self>,
+        outbox_id: &str,
+        decision: &str, // approve | rework | dismiss
+        note: &str,
+    ) -> Result<String> {
+        let Some(mut item) = self.store.get_outbox(outbox_id) else {
+            return Ok("未找到该拍板卡片".into());
+        };
+        item.status = if decision == "dismiss" { "dismissed" } else { "acted" }.into();
+        item.action_note = Some(note.to_string());
+        item.updated_at = Utc::now().to_rfc3339();
+        self.store.save_outbox(&item)?;
+
+        if let Some(tid) = item.task_id.clone() {
+            if let Some(mut task) = self.store.get_task(&tid) {
+                match decision {
+                    "approve" => {
+                        let mut extra = String::new();
+                        if let Some(ref mut wt) = task.worktree {
+                            if !wt.merged {
+                                match merge_and_cleanup_worktree(wt, &format!("focusdeck: {}", task.title)) {
+                                    Ok(m) => {
+                                        wt.merged = true;
+                                        extra = format!("；{}", m);
+                                    }
+                                    Err(e) => extra = format!("；Worktree 合并提示: {}", e),
+                                }
+                            }
+                        }
+                        task.status = TaskStatus::Done;
+                        task.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_task(&task)?;
+                        return Ok(format!("已拍板放行「{}」{}", task.title, extra));
+                    }
+                    "rework" => {
+                        task.rework_count += 1;
+                        task.escalated = true;
+                        task.status = TaskStatus::Reworking;
+                        self.store.save_task(&task)?;
+                        let orch = Arc::clone(self);
+                        let fb = if note.trim().is_empty() {
+                            "用户打回升模返工，请重新核查全部验收标准。".to_string()
+                        } else {
+                            note.trim().to_string()
+                        };
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                orch.run_worker_lifecycle(&tid, None, Some(fb)).await;
+                            });
+                        }
+                        return Ok(format!("已打回并升模返工「{}」", task.title));
+                    }
+                    _ => {
+                        task.status = TaskStatus::Stopped;
+                        self.store.save_task(&task)?;
+                        return Ok(format!("已忽略并止损「{}」", task.title));
+                    }
+                }
+            }
+        }
+        Ok("已处理".into())
+    }
+
+    pub fn grant_budget(self: &Arc<Self>, task_id: &str, delta_tau: u64) -> Result<String> {
+        let Some(mut task) = self.store.get_task(task_id) else {
+            return Ok("未找到任务".into());
+        };
+        task.token_cap_tau = task.token_cap_tau.max(task.token_ledger.weighted_tau) + delta_tau;
+        task.status = TaskStatus::Queued;
+        self.store.save_task(&task)?;
+        let orch = Arc::clone(self);
+        let tid = task.id.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                orch.run_worker_lifecycle(&tid, None, Some("用户已批准扩容预算，请从当前进度继续完成。".into()))
+                    .await;
+            });
+        }
+        Ok(format!("已为「{}」扩容 +{}K τ 并恢复执行", task.title, delta_tau / 1000))
+    }
+
+    pub fn rollback_checkpoint(&self, checkpoint_id: &str) -> Result<String, String> {
+        let ckpts = self.store.list_checkpoints(None);
+        let Some(ckpt) = ckpts.into_iter().find(|c| c.id == checkpoint_id) else {
+            return Err("未找到指定隐式检查点".into());
+        };
+        restore_hidden_checkpoint(&ckpt)
+    }
+
+    // ---- F1: Atomic Turn + Workspace Filesystem Fork ----
+
+    pub fn atomic_fork_at_turn(&self, turn: u32) -> Result<AtomicForkResult, String> {
+        let cwd = self.workspace_dir();
+        let fork_session_id = format!("fork-t{}-{}", turn, &Uuid::new_v4().to_string()[..6]);
+        let (messages_copied, ledger_rules_copied) = self
+            .store
+            .fork_conversation_as_of(COORDINATOR_SESSION_ID, turn, &fork_session_id)
+            .map_err(|e| format!("分叉对话状态失败: {}", e))?;
+
+        // Find checkpoint matching this turn, or capture a clean current hidden snapshot
+        let ckpts = self.store.list_checkpoints(None);
+        let matched = ckpts
+            .into_iter()
+            .find(|c| c.turn == turn)
+            .or_else(|| {
+                create_hidden_checkpoint(&cwd, COORDINATOR_SESSION_ID, turn, &format!("Atomic Fork Turn #{}", turn))
+                    .map(|c| {
+                        let _ = self.store.add_checkpoint(&c);
+                        c
+                    })
+            });
+
+        let t0 = Instant::now();
+        let (checkpoint_id, worktree) = if let Some(ckpt) = matched {
+            let wt = fork_worktree_from_commit(&cwd, &ckpt.commit_hash, &format!("t{}", turn)).ok();
+            if wt.is_some() {
+                self.store.record_telemetry(
+                    "compute_exec",
+                    "L2 Fork",
+                    t0.elapsed().as_millis().max(1) as u64,
+                    2,
+                );
+            }
+            (Some(ckpt.id), wt)
+        } else {
+            (None, None)
+        };
+
+        let summary = match &worktree {
+            Some(wt) => format!(
+                "已从 Turn #{} 原子分叉：复制 {} 条对话 + {} 条账本规则，并挂载隔离 Worktree 分支 {}",
+                turn, messages_copied, ledger_rules_copied, wt.branch
+            ),
+            None => format!(
+                "已从 Turn #{} 分叉对话与账本状态（{} 条消息 / {} 条规则）",
+                turn, messages_copied, ledger_rules_copied
+            ),
+        };
+        Ok(AtomicForkResult {
+            fork_session_id,
+            source_turn: turn,
+            messages_copied,
+            ledger_rules_copied,
+            checkpoint_id,
+            worktree,
+            summary,
+        })
+    }
+
+    // ---- F2: Pause Drift Detection & Dual-Semantic Continuation (FIG. 03) ----
+
+    pub fn check_outbox_drift(&self, outbox_id: &str) -> Option<WorkspaceDriftReport> {
+        let item = self.store.get_outbox(outbox_id)?;
+        let base_sha = item.base_tree_sha?;
+        let cwd = self.workspace_dir();
+        let current_sha = compute_workspace_tree_sha(&cwd)?;
+        let drifted = current_sha != base_sha;
+        let (changed_files, diff_summary) = if drifted {
+            if let Some(ref cid) = item.checkpoint_id {
+                if let Some(ckpt) = self.store.list_checkpoints(None).into_iter().find(|c| &c.id == cid) {
+                    compute_drift_diff_summary(&cwd, &ckpt.commit_hash)
+                } else {
+                    (vec![], "主干工作区在暂停期间发生了外部修改。".into())
+                }
+            } else {
+                (vec![], "主干工作区在暂停期间发生了外部修改。".into())
+            }
+        } else {
+            (vec![], String::new())
+        };
+        Some(WorkspaceDriftReport {
+            drifted,
+            base_tree_sha: base_sha,
+            current_tree_sha: current_sha,
+            changed_files,
+            diff_summary,
+        })
+    }
+
+    /// F2 (FIG. 03): Explicitly executes either `resume(W@v1)` on an isolated branch OR `attach(W@v2)` on latest main.
+    pub fn continue_outbox_with_semantics(
+        self: &Arc<Self>,
+        outbox_id: &str,
+        mode: ContinueMode,
+        note: &str,
+    ) -> Result<String> {
+        let Some(mut item) = self.store.get_outbox(outbox_id) else {
+            return Ok("未找到该拍板卡片".into());
+        };
+        let drift = self.check_outbox_drift(outbox_id);
+        item.status = "acted".into();
+        item.action_note = Some(format!("{:?}: {}", mode, note));
+        item.updated_at = Utc::now().to_rfc3339();
+        self.store.save_outbox(&item)?;
+
+        let cwd = self.workspace_dir();
+        match mode {
+            ContinueMode::ResumeIsolatedV1 => {
+                // Fork an isolated Worktree at W@v1 checkpoint so main W@v2 edits are NEVER overwritten!
+                let ckpt = item
+                    .checkpoint_id
+                    .as_deref()
+                    .and_then(|cid| self.store.list_checkpoints(None).into_iter().find(|c| c.id == cid));
+                let wt_info = if let Some(c) = ckpt {
+                    fork_worktree_from_commit(&cwd, &c.commit_hash, "resume-v1").ok()
+                } else {
+                    create_isolated_worktree(&cwd, &item.id)
+                };
+
+                if let Some(tid) = item.task_id.clone() {
+                    if let Some(mut task) = self.store.get_task(&tid) {
+                        if let Some(ref wt) = wt_info {
+                            task.cwd = wt.worktree_path.clone();
+                            task.worktree = Some(wt.clone());
+                        }
+                        task.rework_count += 1;
+                        task.status = TaskStatus::Reworking;
+                        task.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_task(&task)?;
+
+                        let orch = Arc::clone(self);
+                        let fb = format!(
+                            "[resume(W@v1) 隔离分支续跑] 你正在 W@v1 隔离分支上续跑，主干 W@v2 的外部新修改已受物理保护不会被覆盖。用户指示：{}",
+                            if note.trim().is_empty() { "继续完成原任务" } else { note.trim() }
+                        );
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                orch.run_worker_lifecycle(&tid, None, Some(fb)).await;
+                            });
+                        }
+                    }
+                }
+                Ok(match wt_info {
+                    Some(wt) => format!("已按 resume(W@v1) 语义在隔离分支 {} 续跑，主干 W@v2 新改动零覆盖！", wt.branch),
+                    None => "已按 resume(W@v1) 语义恢复隔离续跑。".into(),
+                })
+            }
+            ContinueMode::AttachLatestV2 => {
+                let diff_note = drift
+                    .as_ref()
+                    .map(|d| format!("暂停期间主干外部变更 ({:?}):\n{}", d.changed_files, d.diff_summary))
+                    .unwrap_or_else(|| "主干已更新至 W@v2".into());
+
+                if let Some(tid) = item.task_id.clone() {
+                    if let Some(mut task) = self.store.get_task(&tid) {
+                        task.cwd = cwd.to_string_lossy().to_string();
+                        task.rework_count += 1;
+                        task.status = TaskStatus::Reworking;
+                        task.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_task(&task)?;
+
+                        let orch = Arc::clone(self);
+                        let fb = format!(
+                            "[attach(W@v2) 挂载最新主干重接]\n{}\n用户指示：{}",
+                            diff_note,
+                            if note.trim().is_empty() { "请基于最新 W@v2 主干文件继续推进，切勿依赖旧内存假设。" } else { note.trim() }
+                        );
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                orch.run_worker_lifecycle(&tid, None, Some(fb)).await;
+                            });
+                        }
+                    }
+                }
+                Ok(format!(
+                    "已按 attach(W@v2) 语义挂载最新主干重接（已自动注入 {} 处外部变更摘要）！",
+                    drift.map(|d| d.changed_files.len()).unwrap_or(0)
+                ))
+            }
+        }
+    }
+
+    // ---- F5: GlideFS-Inspired Flat Checkpoint GC ----
+
+    pub fn toggle_checkpoint_pin(&self, checkpoint_id: &str) -> Result<bool> {
+        self.store.toggle_checkpoint_pin(checkpoint_id)
+    }
+
+    pub fn run_checkpoint_flat_gc(&self, keep_latest: usize, run_git_gc: bool) -> CheckpointGcReport {
+        let cwd = self.workspace_dir();
+        let all = self.store.list_checkpoints(None);
+        let (pruned_ids, report) = compact_hidden_checkpoints(&cwd, &all, keep_latest, run_git_gc);
+        if !pruned_ids.is_empty() {
+            let _ = self.store.delete_checkpoints_by_ids(&pruned_ids);
+        }
+        report
+    }
+
+    // ---- Goldmine #5: Harness Decay Audit & L5 Self-Harness Proposal ----
+
+    pub fn run_decay_audit(&self) -> Vec<DecayAuditItem> {
+        let model_label = self
+            .store
+            .get_default_provider()
+            .map(|p| format!("{}/{}", p.name, p.default_model))
+            .unwrap_or_else(|| "default".into());
+        run_harness_decay_audit(&self.store.list_ledger(true), &self.store.list_workflows(), &model_label)
+    }
+
+    pub fn trigger_l5_evolution(&self) -> Option<L5Proposal> {
+        let traces = self.store.list_traces(200);
+        let prop = generate_l5_proposal(&traces)?;
+        let _ = self.store.save_l5_proposal(&prop);
+        let _ = self.emit_l2_card(
+            "l5_proposal",
+            None,
+            &format!("L5 护栏自进化提案：{}", prop.title),
+            &format!(
+                "金字塔层级：{}\n依据：{}\n建议动作：{}\n（仅由人类在 L2 拍板决定是否采纳，Agent 绝不自改护栏）",
+                prop.pyramid_level, prop.rationale, prop.suggested_action
+            ),
+            None,
+            None,
+            false,
+            false,
+        );
+        Some(prop)
+    }
+
+    // ---- Goldmine #7: Real Cost-per-Accepted-Task ROI & Zero-Token Digest ----
+
+    pub fn compute_roi(&self) -> RealRoiSummary {
+        let tasks = self.store.list_tasks();
+        let de_hits: u32 = self.store.list_dead_ends().iter().map(|d| d.hit_count).sum();
+        compute_real_roi(&tasks, de_hits, self.aci_chars_saved.load(Ordering::Relaxed))
+    }
+
+    pub fn generate_zero_token_digest(&self) -> String {
+        let tasks = self.store.list_tasks();
+        let roi = self.compute_roi();
+        let done: Vec<&Task> = tasks.iter().filter(|t| t.status == TaskStatus::Done).collect();
+        let review = tasks.iter().filter(|t| t.status == TaskStatus::NeedsReview).count();
+        let stalled = tasks.iter().filter(|t| t.status == TaskStatus::Stalled).count();
+        let mut md = format!(
+            "# FocusDeck Studio 零 Token 工作日报 ({})\n\n",
+            Utc::now().format("%Y-%m-%d")
+        );
+        md.push_str(&format!(
+            "- 已验收交付：**{}** 项 · 待拍板 L2：**{}** 项 · 收敛停滞止损：**{}** 项\n",
+            done.len(),
+            review,
+            stalled
+        ));
+        md.push_str(&format!(
+            "- 一次通过率：**{}%** · 单次成功真实成本：**{} τ/项** · 浪费率：**{}%** · ACI 日志压缩节省：**{} chars**\n\n",
+            roi.first_pass_rate_pct, roi.avg_tau_per_accepted, roi.waste_ratio_pct, roi.aci_chars_saved
+        ));
+        md.push_str("## 已完成交付清单\n");
+        if done.is_empty() {
+            md.push_str("- 今日暂无已拍板完结任务。\n");
+        } else {
+            for t in done.iter().take(15) {
+                md.push_str(&format!("- [x] **{}** ({} · {} τ)\n", t.title, t.routed_model, t.token_ledger.weighted_tau));
+            }
+        }
+        md
+    }
+
+}

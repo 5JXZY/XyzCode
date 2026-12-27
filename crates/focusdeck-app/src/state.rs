@@ -1,0 +1,389 @@
+//! FocusDeckApp state container, persisted UI preferences, workspace refresh & local `/` command router.
+
+use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_texture, Palette};
+use eframe::egui;
+use focusdeck_core::git::{
+    get_workspace_diff, list_git_worktrees, list_workspace_entries, FileDiff, LiveWorktree,
+    WorkspaceEntry,
+};
+use focusdeck_core::notify::all_channel_specs;
+use focusdeck_core::orchestrator::FocusOrchestrator;
+use focusdeck_core::types::{
+    provider_presets, ComputeProfile, InteractionMode, VerbatimRecallHit, COORDINATOR_SESSION_ID,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MainTab {
+    Chat,
+    Cockpit,
+    Workers,
+    Goldmines,
+    Workflows,
+    Notify,
+    Providers,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InspectorTab {
+    Changes,
+    FilesAndCkpt,
+    Terminal,
+    Memory,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeftPaneMode {
+    Chat,
+    Terminal,
+}
+
+pub(crate) struct FocusDeckApp {
+    pub(crate) rt: tokio::runtime::Runtime,
+    pub(crate) orch: Arc<FocusOrchestrator>,
+    pub(crate) logo_tex: Option<egui::TextureHandle>,
+    pub(crate) dark_mode: bool,
+    pub(crate) palette: Palette,
+    pub(crate) tab: MainTab,
+    pub(crate) left_pane_mode: LeftPaneMode,
+    pub(crate) sidebar_open: bool,
+    pub(crate) split_diff_open: bool,
+    pub(crate) split_ratio: f32,
+    pub(crate) inspector_open: bool,
+    pub(crate) inspector_tab: InspectorTab,
+    pub(crate) selected_diff_file: Option<String>,
+    pub(crate) sidebar_search: String,
+    pub(crate) worktrees: Vec<LiveWorktree>,
+    pub(crate) flat_files: Vec<String>,
+    pub(crate) collapsed_diff_files: HashSet<String>,
+    pub(crate) diff_filter: String,
+    pub(crate) show_cmd_palette: bool,
+    pub(crate) cmd_palette_query: String,
+    pub(crate) cmd_palette_idx: usize,
+    pub(crate) cmd_palette_just_opened: bool,
+    pub(crate) toast: Arc<Mutex<Option<String>>>,
+
+    // Onboarding
+    pub(crate) onboarding_dismissed: bool,
+    pub(crate) ob_preset_idx: usize,
+    pub(crate) ob_api_key: String,
+
+    // Chat state
+    pub(crate) chat_input: String,
+    pub(crate) selected_cli: String,
+
+    // Dispatch modal
+    pub(crate) show_dispatch_modal: bool,
+    pub(crate) d_title: String,
+    pub(crate) d_prompt: String,
+    pub(crate) d_criteria: String,
+    pub(crate) d_files: String,
+    pub(crate) d_checks: String,
+    pub(crate) d_flagship: bool,
+    pub(crate) d_compute_profile: ComputeProfile,
+    pub(crate) d_remote_target: String,
+
+    // Digest modal
+    pub(crate) digest_modal: Option<String>,
+
+    // Diff / Files / Terminal / Memory
+    pub(crate) diff_cache: (bool, String, Vec<FileDiff>),
+    pub(crate) rel_dir: String,
+    pub(crate) file_entries: Vec<WorkspaceEntry>,
+    pub(crate) preview_file: Option<(String, String)>,
+    pub(crate) annotate_target: Option<(String, usize, String)>,
+    pub(crate) annotate_note: String,
+    pub(crate) term_cmd: String,
+    pub(crate) recall_query: String,
+    pub(crate) recall_hits: Vec<VerbatimRecallHit>,
+
+    // Outbox notes
+    pub(crate) outbox_notes: HashMap<String, String>,
+
+    // Provider form
+    pub(crate) editing_prov_id: Option<String>,
+    pub(crate) prov_preset_idx: usize,
+    pub(crate) prov_name: String,
+    pub(crate) prov_base_url: String,
+    pub(crate) prov_api_key: String,
+    pub(crate) prov_model: String,
+    pub(crate) prov_fast_model: String,
+    pub(crate) prov_is_default: bool,
+    pub(crate) fetched_models: Arc<Mutex<Vec<String>>>,
+    pub(crate) fetching_models: Arc<AtomicBool>,
+
+    // Orca Git / Worktree workflow
+    pub(crate) git_commit_msg: String,
+    pub(crate) show_worktree_modal: bool,
+    pub(crate) wt_branch_name: String,
+    pub(crate) wt_setup_cmd: String,
+
+    // Workflow form
+    pub(crate) wf_title: String,
+    pub(crate) wf_prompt: String,
+    pub(crate) wf_criteria: String,
+    pub(crate) wf_checks: String,
+
+    // Notify channel form
+    pub(crate) ch_spec_idx: usize,
+    pub(crate) ch_name: String,
+    pub(crate) ch_fields: HashMap<String, String>,
+    pub(crate) ch_two_way: bool,
+
+    // Optional native GPU snapshot hook (env FOCUSDECK_SNAPSHOT_OUT)
+    pub(crate) snapshot_out: Option<String>,
+    pub(crate) snapshot_frame: u32,
+}
+
+impl FocusDeckApp {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_studio_fonts(&cc.egui_ctx);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let orch = FocusOrchestrator::open(None, None).expect("open focusdeck store");
+
+        // Load persisted UI preferences from SQLite meta (env override still wins for snapshot tests)
+        let saved_dark = orch
+            .store
+            .get_meta("ui_dark_mode")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let dark_mode = match std::env::var("FOCUSDECK_SNAPSHOT_LIGHT").ok().as_deref() {
+            Some("1") => false,
+            Some("0") => true,
+            _ => saved_dark,
+        };
+        let saved_split_ratio = orch
+            .store
+            .get_meta("ui_split_ratio")
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|r| r.clamp(0.28, 0.76))
+            .unwrap_or(0.51);
+        let saved_sidebar = orch.store.get_meta("ui_sidebar_open").map(|v| v != "0").unwrap_or(true);
+        let saved_diff = orch.store.get_meta("ui_split_diff_open").map(|v| v != "0").unwrap_or(true);
+        let saved_insp = orch.store.get_meta("ui_inspector_open").map(|v| v != "0").unwrap_or(true);
+
+        let palette = Palette::from_dark(dark_mode);
+        apply_studio_theme(&cc.egui_ctx, &palette);
+        let logo_tex = load_brand_logo_texture(&cc.egui_ctx);
+        let initial_tab = match std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() {
+            Some("cockpit") => MainTab::Cockpit,
+            Some("workers") => MainTab::Workers,
+            Some("goldmines") => MainTab::Goldmines,
+            Some("workflows") => MainTab::Workflows,
+            Some("notify") => MainTab::Notify,
+            Some("providers") => MainTab::Providers,
+            _ => MainTab::Chat,
+        };
+        let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
+
+        let cwd = orch.workspace_dir();
+        let diff_cache = get_workspace_diff(&cwd);
+        let file_entries = list_workspace_entries(&cwd, "");
+        let worktrees = list_git_worktrees(&cwd);
+        let flat_files = orch.list_workspace_files_flat(240);
+        let show_cmd_palette = std::env::var("FOCUSDECK_SNAPSHOT_PALETTE").ok().as_deref() == Some("1");
+        let left_pane_mode = if std::env::var("FOCUSDECK_SNAPSHOT_TERM").ok().as_deref() == Some("1") {
+            LeftPaneMode::Terminal
+        } else {
+            LeftPaneMode::Chat
+        };
+
+        let presets = provider_presets();
+        let first = &presets[0];
+        let specs = all_channel_specs();
+
+        Self {
+            rt,
+            orch,
+            logo_tex,
+            dark_mode,
+            palette,
+            tab: initial_tab,
+            left_pane_mode,
+            sidebar_open: saved_sidebar,
+            split_diff_open: saved_diff,
+            split_ratio: saved_split_ratio,
+            inspector_open: saved_insp,
+            inspector_tab: InspectorTab::Changes,
+            selected_diff_file: None,
+            sidebar_search: String::new(),
+            worktrees,
+            flat_files,
+            collapsed_diff_files: HashSet::new(),
+            diff_filter: String::new(),
+            show_cmd_palette,
+            cmd_palette_query: String::new(),
+            cmd_palette_idx: 0,
+            cmd_palette_just_opened: show_cmd_palette,
+            toast: Arc::new(Mutex::new(None)),
+            onboarding_dismissed: false,
+            ob_preset_idx: 0,
+            ob_api_key: String::new(),
+            chat_input: String::new(),
+            selected_cli: String::new(),
+            show_dispatch_modal: false,
+            d_title: String::new(),
+            d_prompt: String::new(),
+            d_criteria: String::new(),
+            d_files: String::new(),
+            d_checks: String::new(),
+            d_flagship: false,
+            d_compute_profile: ComputeProfile::IsolatedWorktree,
+            d_remote_target: String::new(),
+            digest_modal: None,
+            diff_cache,
+            rel_dir: String::new(),
+            file_entries,
+            preview_file: None,
+            annotate_target: None,
+            annotate_note: String::new(),
+            term_cmd: String::new(),
+            recall_query: String::new(),
+            recall_hits: Vec::new(),
+            outbox_notes: HashMap::new(),
+            editing_prov_id: None,
+            prov_preset_idx: 0,
+            prov_name: first.name.into(),
+            prov_base_url: first.base_url.into(),
+            prov_api_key: String::new(),
+            prov_model: first.default_model.into(),
+            prov_fast_model: first.fast_model.into(),
+            prov_is_default: true,
+            fetched_models: Arc::new(Mutex::new(Vec::new())),
+            fetching_models: Arc::new(AtomicBool::new(false)),
+            git_commit_msg: String::new(),
+            show_worktree_modal: false,
+            wt_branch_name: String::new(),
+            wt_setup_cmd: String::new(),
+            wf_title: String::new(),
+            wf_prompt: String::new(),
+            wf_criteria: String::new(),
+            wf_checks: String::new(),
+            ch_spec_idx: 0,
+            ch_name: specs[0].label.into(),
+            ch_fields: HashMap::new(),
+            ch_two_way: specs[0].supports_two_way,
+            snapshot_out,
+            snapshot_frame: 0,
+        }
+    }
+
+    pub(crate) fn set_toast(&self, msg: impl Into<String>) {
+        if let Ok(mut t) = self.toast.lock() {
+            *t = Some(msg.into());
+        }
+    }
+
+    pub(crate) fn save_ui_prefs(&self) {
+        let _ = self.orch.store.set_meta("ui_dark_mode", if self.dark_mode { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_split_ratio", &format!("{:.3}", self.split_ratio));
+        let _ = self.orch.store.set_meta("ui_sidebar_open", if self.sidebar_open { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_split_diff_open", if self.split_diff_open { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_inspector_open", if self.inspector_open { "1" } else { "0" });
+    }
+
+    pub(crate) fn toggle_theme(&mut self, ctx: &egui::Context) {
+        self.dark_mode = !self.dark_mode;
+        self.palette = Palette::from_dark(self.dark_mode);
+        apply_studio_theme(ctx, &self.palette);
+        self.save_ui_prefs();
+    }
+
+    pub(crate) fn refresh_workspace_views(&mut self) {
+        let cwd = self.orch.workspace_dir();
+        self.diff_cache = get_workspace_diff(&cwd);
+        self.file_entries = list_workspace_entries(&cwd, &self.rel_dir);
+        self.worktrees = list_git_worktrees(&cwd);
+        self.flat_files = self.orch.list_workspace_files_flat(240);
+    }
+
+    /// Executes 0-Token local slash commands typed in the Orca composer (`/fork`, `/gc`, `/compact`, `/digest`, `/evolve`, `/mode`, `/term`).
+    pub(crate) fn try_run_slash_command(&mut self, raw: &str, ctx: &egui::Context) -> bool {
+        let trimmed = raw.trim();
+        if !trimmed.starts_with('/') {
+            return false;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let cmd = parts.next().unwrap_or("");
+        match cmd {
+            "/fork" => {
+                let turn = parts
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| self.orch.store.next_turn(COORDINATOR_SESSION_ID).saturating_sub(1).max(1));
+                match self.orch.atomic_fork_at_turn(turn) {
+                    Ok(r) => {
+                        self.set_toast(r.summary);
+                        self.refresh_workspace_views();
+                    }
+                    Err(e) => self.set_toast(e),
+                }
+                true
+            }
+            "/gc" => {
+                let r = self.orch.run_checkpoint_flat_gc(12, true);
+                self.set_toast(r.summary);
+                true
+            }
+            "/compact" => {
+                let n = self.orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
+                self.set_toast(format!("0.6E 软压完成：折叠 {} 条早期消息", n));
+                true
+            }
+            "/digest" => {
+                self.digest_modal = Some(self.orch.generate_zero_token_digest());
+                true
+            }
+            "/evolve" => {
+                match self.orch.trigger_l5_evolution() {
+                    Some(prop) => self.set_toast(format!("已生成 L5 提案「{}」并推入 L2 拍板台", prop.title)),
+                    None => self.set_toast("当前护栏处于健康状态"),
+                }
+                true
+            }
+            "/mode" => {
+                let next = if self.orch.mode() == InteractionMode::Steward {
+                    InteractionMode::Direct
+                } else {
+                    InteractionMode::Steward
+                };
+                let _ = self.orch.set_mode(next);
+                self.set_toast(format!("已切换模式：{:?}", next));
+                true
+            }
+            "/term" => {
+                self.left_pane_mode = LeftPaneMode::Terminal;
+                true
+            }
+            "/theme" => {
+                self.toggle_theme(ctx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {
+        let orch = Arc::clone(&self.orch);
+        let cli = if self.selected_cli.is_empty() {
+            None
+        } else {
+            Some(self.selected_cli.clone())
+        };
+        let toast = Arc::clone(&self.toast);
+        let ctx_clone = ctx.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = orch.send_chat(&prompt, cli.as_deref(), None).await {
+                if let Ok(mut t) = toast.lock() {
+                    *t = Some(format!("发送失败: {}", e));
+                }
+            }
+            ctx_clone.request_repaint();
+        });
+    }
+}
+

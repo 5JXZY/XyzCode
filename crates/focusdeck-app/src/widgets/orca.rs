@@ -1,0 +1,353 @@
+//! Orca-specific chrome widgets: vector icon actions, app rail, agent rows, tabs, composer send button & bubbles.
+
+use super::{paint_icon, paint_orca_spinner, truncate_chars, NavIcon};
+use crate::theme::Palette;
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+/// Subtle Orca action chip with 12x12 vector icon + label (used in message footer & composer toolbar).
+pub fn orca_icon_action(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: NavIcon,
+    label: &str,
+    color_override: Option<Color32>,
+) -> egui::Response {
+    let painter = ui.painter();
+    let g = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.4), p.fg_muted);
+    let w = g.size().x + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        if resp.hovered() {
+            pnt.rect_filled(rect, CornerRadius::same(5), p.hover_bg);
+        }
+        let col = if let Some(c) = color_override {
+            c
+        } else if resp.hovered() {
+            p.fg
+        } else {
+            p.fg_muted
+        };
+        paint_icon(pnt, egui::pos2(rect.left() + 10.0, rect.center().y), icon, col);
+        pnt.text(
+            egui::pos2(rect.left() + 20.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(11.4),
+            col,
+        );
+    }
+    resp
+}
+
+/// Orca far-left 44px App Rail icon button (32x32 hit target, subtle active surface, optional dot).
+pub fn app_rail_icon_btn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: NavIcon,
+    tooltip: &str,
+    active: bool,
+    dot_color: Option<Color32>,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let bg = if active {
+            p.card_selected
+        } else if resp.hovered() {
+            p.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        pnt.rect_filled(rect, CornerRadius::same(7), bg);
+        let col = if active { p.fg } else if resp.hovered() { p.fg } else { p.fg_muted };
+        paint_icon(pnt, rect.center(), icon, col);
+        if let Some(dc) = dot_color {
+            pnt.circle_filled(egui::pos2(rect.right() - 6.0, rect.top() + 6.0), 3.0, dc);
+        }
+    }
+    resp.on_hover_text(tooltip).clicked()
+}
+
+/// Orca signature sidebar Bot/Agent row (28x28 rounded avatar badge + title + 1-line subtitle + right meta/dot).
+pub fn orca_bot_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    monogram: &str,
+    avatar_bg: Color32,
+    avatar_fg: Color32,
+    title: &str,
+    subtitle: &str,
+    right_meta: &str,
+    status_dot: Option<Color32>,
+    active: bool,
+) -> bool {
+    let width = ui.available_width();
+    let height = 44.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let bg = if active {
+            p.card_selected
+        } else if resp.hovered() {
+            p.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        pnt.rect_filled(rect, CornerRadius::same(8), bg);
+
+        // 28x28 frosted tinted avatar badge with delicate 1px hairline border
+        let av_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 8.0, rect.center().y - 14.0),
+            Vec2::splat(28.0),
+        );
+        pnt.rect_filled(av_rect, CornerRadius::same(7), avatar_bg);
+        pnt.rect_stroke(
+            av_rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, avatar_fg.gamma_multiply(0.32)),
+            egui::StrokeKind::Inside,
+        );
+        pnt.text(
+            av_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            monogram,
+            egui::FontId::monospace(10.5),
+            avatar_fg,
+        );
+
+        let text_x = av_rect.right() + 9.0;
+        let max_text_w = (rect.right() - text_x - 36.0).max(60.0);
+        let title_str = truncate_chars(title, (max_text_w / 7.5) as usize);
+        let sub_str = truncate_chars(subtitle, (max_text_w / 6.5) as usize);
+
+        pnt.text(
+            egui::pos2(text_x, rect.top() + 14.0),
+            egui::Align2::LEFT_CENTER,
+            title_str,
+            egui::FontId::proportional(12.6),
+            if active || resp.hovered() { p.fg } else { p.fg },
+        );
+        pnt.text(
+            egui::pos2(text_x, rect.top() + 30.0),
+            egui::Align2::LEFT_CENTER,
+            sub_str,
+            egui::FontId::proportional(11.0),
+            p.fg_subtle,
+        );
+
+        if !right_meta.is_empty() {
+            pnt.text(
+                egui::pos2(rect.right() - 8.0, rect.top() + 14.0),
+                egui::Align2::RIGHT_CENTER,
+                right_meta,
+                egui::FontId::proportional(10.5),
+                p.fg_subtle,
+            );
+        }
+        if let Some(dot) = status_dot {
+            let c = egui::pos2(rect.right() - 12.0, rect.top() + 30.0);
+            paint_orca_spinner(pnt, c, 3.8, dot, ui.ctx().input(|i| i.time));
+        }
+    }
+    resp.clicked()
+}
+
+/// Orca indented child row under an Agent (e.g. Home Chat, L2 Inbox, Active Worker).
+pub fn orca_sub_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: NavIcon,
+    label: &str,
+    right_meta: &str,
+    active: bool,
+) -> bool {
+    let width = ui.available_width();
+    let height = 27.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let bg = if active {
+            p.card_selected
+        } else if resp.hovered() {
+            p.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        pnt.rect_filled(rect, CornerRadius::same(6), bg);
+        // Subtle 1px vertical hierarchy thread guide line
+        pnt.line_segment(
+            [egui::pos2(rect.left() + 14.0, rect.top()), egui::pos2(rect.left() + 14.0, rect.bottom())],
+            Stroke::new(1.0_f32, p.divider),
+        );
+        let col = if active || resp.hovered() { p.fg } else { p.fg_muted };
+        paint_icon(pnt, egui::pos2(rect.left() + 28.0, rect.center().y), icon, p.fg_subtle);
+        pnt.text(
+            egui::pos2(rect.left() + 43.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            truncate_chars(label, 19),
+            egui::FontId::proportional(12.0),
+            col,
+        );
+        if !right_meta.is_empty() {
+            pnt.text(
+                egui::pos2(rect.right() - 8.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                right_meta,
+                egui::FontId::proportional(10.5),
+                p.fg_subtle,
+            );
+        }
+    }
+    resp.clicked()
+}
+
+/// Orca 36px pane tab strip button (subtle `#262626` rounded pill when active).
+pub fn orca_pane_tab(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    dot: Option<Color32>,
+    active: bool,
+) -> bool {
+    let painter = ui.painter();
+    let g = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.fg);
+    let dot_w = if dot.is_some() { 14.0 } else { 0.0 };
+    let w = g.size().x + 20.0 + dot_w;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let bg = if active {
+            p.card_elevated
+        } else if resp.hovered() {
+            p.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        pnt.rect_filled(rect, CornerRadius::same(6), bg);
+        if active {
+            pnt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, p.border_strong), egui::StrokeKind::Inside);
+            if p.is_dark {
+                pnt.line_segment(
+                    [egui::pos2(rect.left() + 5.0, rect.top() + 1.0), egui::pos2(rect.right() - 5.0, rect.top() + 1.0)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+                );
+            }
+        }
+        let mut x = rect.left() + 10.0;
+        if let Some(dc) = dot {
+            pnt.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.3, dc);
+            x += 12.0;
+        }
+        let fg = if active || resp.hovered() { p.fg } else { p.fg_muted };
+        pnt.text(
+            egui::pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.2),
+            fg,
+        );
+    }
+    resp.clicked()
+}
+
+/// Orca signature circular up-arrow Send button (`↑`).
+pub fn orca_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), sense);
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let (bg, arrow_col) = if enabled {
+            (if resp.hovered() { p.primary_hover } else { p.primary_bg }, p.primary_fg)
+        } else {
+            (p.card_elevated, p.fg_subtle)
+        };
+        let c = rect.center();
+        pnt.circle_filled(c, 14.0, bg);
+        let st = Stroke::new(1.8_f32, arrow_col);
+        pnt.line_segment([egui::pos2(c.x, c.y + 4.8), egui::pos2(c.x, c.y - 4.8)], st);
+        pnt.line_segment([egui::pos2(c.x - 4.2, c.y - 0.8), egui::pos2(c.x, c.y - 5.0)], st);
+        pnt.line_segment([egui::pos2(c.x + 4.2, c.y - 0.8), egui::pos2(c.x, c.y - 5.0)], st);
+    }
+    resp
+}
+
+/// Orca right-aligned dark pill bubble for user messages.
+pub fn orca_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+        let max_w = (ui.available_width() * 0.78).max(160.0);
+        Frame::NONE
+            .fill(p.card_elevated)
+            .corner_radius(CornerRadius::same(14))
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .inner_margin(Margin::symmetric(14, 9))
+            .show(ui, |ui| {
+                ui.set_max_width(max_w);
+                ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).color(p.fg).size(13.2)).wrap());
+                });
+            });
+    });
+}
+
+/// Orca `Update from worker <name>` quiet bordered card.
+pub fn orca_worker_update_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    worker_title: &str,
+    meta: &str,
+    summary: &str,
+    status_col: Color32,
+) {
+    Frame::NONE
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .inner_margin(Margin::symmetric(14, 11))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.0, status_col);
+                    ui.label(RichText::new("Update from worker").color(p.fg_muted).size(11.8));
+                    ui.label(RichText::new(worker_title).color(p.fg).strong().size(12.2));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(meta).color(p.fg_subtle).size(11.0));
+                    });
+                });
+                if !summary.is_empty() {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(summary).color(p.fg).size(12.8)).wrap());
+                }
+            });
+        });
+}
+
+
+pub fn theme_toggle_pill(ui: &mut egui::Ui, p: &Palette, dark_mode: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let bg = if resp.hovered() { p.hover_bg } else { Color32::TRANSPARENT };
+        pnt.rect_filled(rect, CornerRadius::same(7), bg);
+        let c = rect.center();
+        let col = if resp.hovered() { p.fg } else { p.fg_muted };
+        let s = Stroke::new(1.4_f32, col);
+        if dark_mode {
+            pnt.circle_stroke(c, 3.4, s);
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let (dx, dy) = (ang.cos(), ang.sin());
+                pnt.line_segment(
+                    [egui::pos2(c.x + dx * 5.2, c.y + dy * 5.2), egui::pos2(c.x + dx * 7.2, c.y + dy * 7.2)],
+                    s,
+                );
+            }
+        } else {
+            pnt.circle_filled(c, 4.8, col);
+            pnt.circle_filled(egui::pos2(c.x + 2.4, c.y - 1.6), 4.1, if resp.hovered() { p.hover_bg } else { p.shell });
+        }
+    }
+    resp.on_hover_text(if dark_mode { "切换到浅色主题" } else { "切换到深色主题" })
+}
+

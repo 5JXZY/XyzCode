@@ -1,0 +1,352 @@
+//! Center-Right `All Changes` syntax-highlighted Diff pane & inline AI Note Bubble.
+
+use crate::state::FocusDeckApp;
+use crate::theme::Palette;
+use crate::widgets::{
+    btn_ghost, btn_primary_kbd, hairline_divider, orca_pane_tab, pill_badge, studio_text_input,
+    syntax_highlight_code_job, truncate_chars, Tone,
+};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use focusdeck_core::git::{revert_single_file, FileDiff};
+use std::sync::Arc;
+
+impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
+    pub(super) fn render_orca_diff_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        pane_w: f32,
+        pane_h: f32,
+    ) {
+        // 36px Tab Strip ("All Changes")
+        Frame::NONE
+            .fill(p.tab_strip)
+            .corner_radius(CornerRadius { nw: 0, ne: 10, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let tab_label = if let Some(ref sf) = self.selected_diff_file {
+                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 22)
+                        } else {
+                            "All Changes".into()
+                        };
+                        orca_pane_tab(ui, p, &tab_label, Some(p.success), true);
+                        if self.selected_diff_file.is_some() && btn_ghost(ui, p, "全部").clicked() {
+                            self.selected_diff_file = None;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, "×").on_hover_text("收起 Diff 分屏").clicked() {
+                                self.split_diff_open = false;
+                            }
+                            if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
+                                self.refresh_workspace_views();
+                            }
+                        });
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        // Sub-header: `N changed files vs main  +X -Y  [Collapse All]  [Filter]`
+        let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };
+        let sum_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
+        let sum_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
+        let all_collapsed = !self.diff_cache.2.is_empty()
+            && self.diff_cache.2.iter().all(|f| self.collapsed_diff_files.contains(&f.path));
+        Frame::NONE
+            .fill(p.canvas)
+            .inner_margin(Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(format!("{} files vs {}", self.diff_cache.2.len(), branch))
+                            .color(p.fg_muted)
+                            .size(11.5),
+                    );
+                    if sum_add > 0 || sum_del > 0 {
+                        ui.label(RichText::new(format!("+{}", sum_add)).monospace().color(p.success_fg).size(11.0));
+                        ui.label(RichText::new(format!("-{}", sum_del)).monospace().color(p.danger_fg).size(11.0));
+                    }
+                    if !self.diff_cache.2.is_empty() {
+                        if btn_ghost(ui, p, if all_collapsed { "Expand All" } else { "Collapse All" }).clicked() {
+                            if all_collapsed {
+                                self.collapsed_diff_files.clear();
+                            } else {
+                                for f in &self.diff_cache.2 {
+                                    self.collapsed_diff_files.insert(f.path.clone());
+                                }
+                            }
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        Frame::NONE
+                            .fill(p.input_bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.diff_filter)
+                                        .hint_text(RichText::new("过滤文件...").color(p.fg_subtle).size(11.2))
+                                        .font(egui::FontId::proportional(11.4))
+                                        .text_color(p.fg)
+                                        .frame(false)
+                                        .desired_width(104.0),
+                                );
+                            });
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        let body_h = (pane_h - 74.0).max(160.0);
+        egui::ScrollArea::both()
+            .id_salt("orca_all_changes_scroll")
+            .auto_shrink([false, false])
+            .max_height(body_h)
+            .show(ui, |ui| {
+                if !self.diff_cache.0 {
+                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.label(RichText::new("当前目录尚未初始化 Git 仓库。").color(p.fg_subtle));
+                    });
+                    return;
+                }
+                if self.diff_cache.2.is_empty() {
+                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.label(RichText::new("工作区干净，暂无未提交变更。").color(p.success_fg));
+                    });
+                    return;
+                }
+
+                let fq = self.diff_filter.trim().to_lowercase();
+                let files: Vec<FileDiff> = self
+                    .diff_cache
+                    .2
+                    .iter()
+                    .filter(|f| self.selected_diff_file.as_ref().map(|s| s == &f.path).unwrap_or(true))
+                    .filter(|f| fq.is_empty() || f.path.to_lowercase().contains(&fq))
+                    .cloned()
+                    .collect();
+
+                if files.is_empty() && !fq.is_empty() {
+                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("未找到匹配「{}」的变更文件。", self.diff_filter.trim()))
+                                .color(p.fg_subtle)
+                                .size(12.0),
+                        );
+                    });
+                    return;
+                }
+
+                for f in files {
+                    let is_collapsed = self.collapsed_diff_files.contains(&f.path);
+                    // Orca File Header Strip (`▾ src/checkout/total.ts     +2 -4  撤销`)
+                    Frame::NONE
+                        .fill(p.tab_strip)
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.allocate_ui(Vec2::new((pane_w - 24.0).max(140.0), 22.0), |ui| {
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if btn_ghost(ui, p, "撤销").on_hover_text("撤销此文件未提交修改").clicked() {
+                                        match revert_single_file(&self.orch.workspace_dir(), &f.path) {
+                                            Ok(m) => {
+                                                self.set_toast(m);
+                                                self.refresh_workspace_views();
+                                            }
+                                            Err(e) => self.set_toast(e),
+                                        }
+                                    }
+                                    ui.label(RichText::new(format!("-{}", f.deletions)).monospace().color(p.danger_fg).size(11.4));
+                                    ui.label(RichText::new(format!("+{}", f.additions)).monospace().color(p.success_fg).size(11.4));
+                                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                        let caret = if is_collapsed { "▸" } else { "▾" };
+                                        if ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("{} {}", caret, &f.path))
+                                                        .monospace()
+                                                        .color(p.fg)
+                                                        .size(11.6),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_text("点击展开/折叠此文件 Diff")
+                                            .clicked()
+                                        {
+                                            if is_collapsed {
+                                                self.collapsed_diff_files.remove(&f.path);
+                                            } else {
+                                                self.collapsed_diff_files.insert(f.path.clone());
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        });
+                    hairline_divider(ui, p);
+                    if is_collapsed {
+                        continue;
+                    }
+
+                    // Orca Line-Numbered Diff Rows
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut line_no: usize = 0;
+                    for (idx, dl) in f.lines.iter().take(90).enumerate() {
+                        if dl.text.starts_with("diff --git")
+                            || dl.text.starts_with("index ")
+                            || dl.text.starts_with("--- ")
+                            || dl.text.starts_with("+++ ")
+                        {
+                            continue;
+                        }
+                        if dl.kind == '@' {
+                            if let Some(plus_pos) = dl.text.find('+') {
+                                let num_str: String = dl.text[plus_pos + 1..]
+                                    .chars()
+                                    .take_while(|c| c.is_ascii_digit())
+                                    .collect();
+                                if let Ok(n) = num_str.parse::<usize>() {
+                                    line_no = n.saturating_sub(1);
+                                }
+                            }
+                        } else if dl.kind != '-' {
+                            line_no += 1;
+                        }
+
+                        let (row_bg, txt_col, gutter_sign) = match dl.kind {
+                            '+' => (p.diff_add_bg, p.diff_add_fg, "+"),
+                            '-' => (p.diff_del_bg, p.diff_del_fg, "-"),
+                            '@' => (p.diff_hunk_bg, p.diff_hunk_fg, " "),
+                            _ => (Color32::TRANSPARENT, p.fg_muted, " "),
+                        };
+                        let num_txt = if dl.kind == '@' || dl.kind == '-' {
+                            "   ".to_string()
+                        } else {
+                            format!("{:>3}", line_no)
+                        };
+
+                        let row_frame = Frame::NONE
+                            .fill(row_bg)
+                            .inner_margin(Margin { left: 8, right: 12, top: 1, bottom: 1 })
+                            .show(ui, |ui| {
+                                ui.set_min_width((pane_w - 16.0).max(140.0));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(RichText::new(&num_txt).monospace().color(p.fg_subtle).size(11.0));
+                                    // Crisp 1px vertical gutter seam between line numbers and code
+                                    let (g_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 15.0), Sense::hover());
+                                    ui.painter().line_segment(
+                                        [egui::pos2(g_rect.center().x, g_rect.top()), egui::pos2(g_rect.center().x, g_rect.bottom())],
+                                        Stroke::new(1.0_f32, p.divider),
+                                    );
+                                    ui.label(RichText::new(gutter_sign).monospace().color(txt_col).size(11.0));
+                                    let code_str = if dl.kind == '+' || dl.kind == '-' {
+                                        dl.text.get(1..).unwrap_or(&dl.text)
+                                    } else {
+                                        dl.text.as_str()
+                                    };
+                                    if dl.kind == '@' {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(code_str).monospace().color(txt_col).size(11.2),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                    } else {
+                                        let job = syntax_highlight_code_job(p, &f.path, code_str, txt_col);
+                                        ui.add(egui::Label::new(job).sense(Sense::click()))
+                                    }
+                                })
+                                .inner
+                            });
+                        // Crisp 2px left semantic gutter accent bar on + / - rows
+                        if dl.kind == '+' || dl.kind == '-' {
+                            let r = row_frame.response.rect;
+                            let bar_c = if dl.kind == '+' { p.success } else { p.danger };
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(r.min, Vec2::new(2.0, r.height())),
+                                CornerRadius::ZERO,
+                                bar_c,
+                            );
+                        }
+                        let row_resp = row_frame.inner;
+
+                        if row_resp.on_hover_text("点击写 Orca 行级批注直发 Agent").clicked() {
+                            self.annotate_target = Some((f.path.clone(), idx, dl.text.clone()));
+                        }
+
+                        // Orca Inline Floating Annotation Bubble directly under the clicked line (`orca_diff.jpg`!)
+                        if let Some((ref af, aidx, ref al)) = self.annotate_target.clone() {
+                            if af == &f.path && aidx == idx {
+                                Frame::NONE
+                                    .inner_margin(Margin::symmetric(16, 6))
+                                    .show(ui, |ui| {
+                                        Frame::NONE
+                                            .fill(p.card)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .stroke(Stroke::new(1.0_f32, p.border_strong))
+                                            .inner_margin(Margin::symmetric(12, 10))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("Note line {}", line_no.max(1)))
+                                                                .color(p.fg)
+                                                                .strong()
+                                                                .size(12.0),
+                                                        );
+                                                        pill_badge(ui, p, "AI note", Tone::Purple);
+                                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                            if btn_ghost(ui, p, "×").clicked() {
+                                                                self.annotate_target = None;
+                                                            }
+                                                        });
+                                                    });
+                                                    ui.add_space(5.0);
+                                                    studio_text_input(
+                                                        ui,
+                                                        p,
+                                                        &mut self.annotate_note,
+                                                        "输入精修意见，直发给 Agent...",
+                                                        false,
+                                                        f32::INFINITY,
+                                                    );
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal(|ui| {
+                                                        let ok = !self.annotate_note.trim().is_empty();
+                                                        if btn_primary_kbd(ui, p, "发给 Agent", None, ok).clicked() && ok {
+                                                            let note = std::mem::take(&mut self.annotate_note);
+                                                            let orch = Arc::clone(&self.orch);
+                                                            let f_path = af.clone();
+                                                            let l_txt = al.clone();
+                                                            let c = ctx.clone();
+                                                            self.rt.spawn(async move {
+                                                                let _ = orch.send_diff_line_annotation(&f_path, &l_txt, &note).await;
+                                                                c.request_repaint();
+                                                            });
+                                                            self.annotate_target = None;
+                                                            self.set_toast("已将行级批注发送给 Agent！");
+                                                        }
+                                                        if btn_ghost(ui, p, "取消").clicked() {
+                                                            self.annotate_target = None;
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                    });
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+    }
+
+}

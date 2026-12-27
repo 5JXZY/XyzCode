@@ -1,0 +1,638 @@
+//! Split workspace container + Center-Left Chat <-> Raw Terminal dual-mode pane & Orca Composer.
+
+use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
+use crate::theme::Palette;
+use crate::widgets::{
+    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider, orca_icon_action,
+    orca_pane_tab, orca_send_circle_btn, orca_user_bubble, orca_worker_update_card, pill_badge,
+    rich_markdown_block, studio_text_input, truncate_chars, NavIcon, Tone,
+};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use focusdeck_core::professions::get_profession;
+use focusdeck_core::types::{
+    provider_presets, ComputeProfile, ComputeSpec, InteractionMode, Task, TaskStatus,
+    COORDINATOR_SESSION_ID,
+};
+
+impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + Orca Composer
+    /// Right ~48%: 36px Tab Strip ("All Changes") + Line-Numbered Diff + Inline Note Bubble
+    pub(super) fn render_orca_split_workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        is_busy: bool,
+        no_providers: bool,
+        tasks: &[Task],
+        l2_count: usize,
+    ) {
+        let total_w = ui.available_width();
+        let total_h = ui.available_height();
+
+        if !self.split_diff_open || total_w < 720.0 {
+            self.render_orca_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, total_w, total_h);
+            return;
+        }
+
+        let seam_w = 5.0;
+        let left_w = ((total_w - seam_w) * self.split_ratio.clamp(0.28, 0.76)).floor().max(280.0);
+        let right_w = (total_w - left_w - seam_w).max(240.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+
+            // LEFT PANE: Chat <-> Raw Terminal Dual-Mode
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, total_h),
+                egui::Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(Vec2::new(left_w, total_h));
+                    ui.set_max_width(left_w);
+                    self.render_orca_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, left_w, total_h);
+                },
+            );
+
+            // Draggable 5px Hit-Area Vertical Split Seam (renders crisp 1px hairline + ResizeHorizontal cursor!)
+            let (seam_rect, seam_resp) = ui.allocate_exact_size(Vec2::new(seam_w, total_h), Sense::drag());
+            if seam_resp.hovered() || seam_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if seam_resp.dragged() && total_w > 400.0 {
+                let dx = seam_resp.drag_delta().x;
+                self.split_ratio = (self.split_ratio + dx / total_w).clamp(0.28, 0.76);
+            }
+            if seam_resp.drag_stopped() {
+                self.save_ui_prefs();
+            }
+            let seam_col = if seam_resp.hovered() || seam_resp.dragged() {
+                p.fg_subtle
+            } else {
+                p.divider
+            };
+            ui.painter().line_segment(
+                [egui::pos2(seam_rect.center().x, seam_rect.top()), egui::pos2(seam_rect.center().x, seam_rect.bottom())],
+                Stroke::new(if seam_resp.dragged() { 2.0_f32 } else { 1.0_f32 }, seam_col),
+            );
+
+            // RIGHT PANE: All Changes Diff Viewer
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, total_h),
+                egui::Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(Vec2::new(right_w, total_h));
+                    ui.set_max_width(right_w);
+                    self.render_orca_diff_pane(ui, ctx, p, right_w, total_h);
+                },
+            );
+        });
+    }
+
+    pub(super) fn render_orca_chat_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        is_busy: bool,
+        no_providers: bool,
+        tasks: &[Task],
+        l2_count: usize,
+        pane_w: f32,
+        pane_h: f32,
+    ) {
+        // 36px Orca Pane Tab Strip (`常驻管家主线` | `>_ 终端` | `拍板台`)
+        Frame::NONE
+            .fill(p.tab_strip)
+            .corner_radius(CornerRadius { nw: 10, ne: if self.split_diff_open { 0 } else { 10 }, sw: 0, se: 0 })
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if !self.sidebar_open && btn_ghost(ui, p, "›").on_hover_text("展开侧栏").clicked() {
+                            self.sidebar_open = true;
+                        }
+                        if orca_pane_tab(
+                            ui,
+                            p,
+                            "常驻管家",
+                            Some(if is_busy { p.warning } else { p.success }),
+                            self.left_pane_mode == LeftPaneMode::Chat,
+                        ) {
+                            self.left_pane_mode = LeftPaneMode::Chat;
+                        }
+                        if orca_pane_tab(ui, p, ">_ 终端", None, self.left_pane_mode == LeftPaneMode::Terminal) {
+                            self.left_pane_mode = LeftPaneMode::Terminal;
+                        }
+                        let l2_tab = if l2_count > 0 { format!("待拍板 ({})", l2_count) } else { "拍板台".into() };
+                        if orca_pane_tab(ui, p, &l2_tab, if l2_count > 0 { Some(p.orange) } else { None }, false) {
+                            self.tab = MainTab::Cockpit;
+                        }
+                        if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离 Worker (Ctrl+K)").clicked() {
+                            self.show_dispatch_modal = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if !self.split_diff_open && btn_ghost(ui, p, "Diff").on_hover_text("打开 All Changes 分屏").clicked() {
+                                self.split_diff_open = true;
+                            }
+                            if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
+                                self.inspector_open = true;
+                            }
+                            if btn_ghost(ui, p, "⌘P").on_hover_text("打开全局命令面板 (Ctrl+P)").clicked() {
+                                self.show_cmd_palette = true;
+                                self.cmd_palette_query.clear();
+                            }
+                            if btn_ghost(ui, p, "日报").on_hover_text("生成零 Token 工作日报").clicked() {
+                                self.digest_modal = Some(self.orch.generate_zero_token_digest());
+                            }
+                            if btn_ghost(ui, p, "软压").on_hover_text("0.6E 热缓软压").clicked() {
+                                let n = self.orch.store.soft_compact(COORDINATOR_SESSION_ID, 10);
+                                self.set_toast(format!("0.6E 软压完成：折叠 {} 条消息，FTS5 原文永久保留", n));
+                            }
+                        });
+                    });
+                });
+            });
+        hairline_divider(ui, p);
+
+        // Orca Feature #2: Raw Terminal Mode inside the exact same Left Pane!
+        if self.left_pane_mode == LeftPaneMode::Terminal {
+            let term_scroll_h = (pane_h - 152.0).max(160.0);
+            Frame::NONE
+                .inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 12 })
+                .show(ui, |ui| {
+                    ui.set_width((pane_w - 32.0).max(180.0));
+                    let cur_spec = self.orch.default_compute_spec();
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(ui, p, cur_spec.profile.label(), Tone::Brand);
+                        for quick in ["git status", "cargo check", "cargo test"] {
+                            if btn_secondary(ui, p, quick).clicked() {
+                                let _ = self.orch.run_terminal(quick);
+                                self.refresh_workspace_views();
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("orca_center_term")
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(term_scroll_h)
+                        .max_height(term_scroll_h)
+                        .show(ui, |ui| {
+                            let hist = self.orch.terminal_history.lock().map(|h| h.clone()).unwrap_or_default();
+                            if hist.is_empty() {
+                                ui.label(
+                                    RichText::new("Orca 原生终端已就绪：共享当前工作区与显式算力档位，输入命令回车执行。")
+                                        .color(p.fg_subtle)
+                                        .size(12.2),
+                                );
+                            }
+                            for (cmd, output, code) in hist {
+                                Frame::NONE
+                                    .fill(p.card)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(format!("$ {}", cmd)).monospace().color(p.fg).strong().size(11.8));
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    pill_badge(
+                                                        ui,
+                                                        p,
+                                                        &format!("exit {}", code),
+                                                        if code == 0 { Tone::Success } else { Tone::Danger },
+                                                    );
+                                                });
+                                            });
+                                            if !output.is_empty() {
+                                                ui.add_space(4.0);
+                                                ui.label(RichText::new(&output).monospace().color(p.fg_muted).size(11.0));
+                                            }
+                                        });
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let te = studio_text_input(
+                            ui,
+                            p,
+                            &mut self.term_cmd,
+                            "输入命令回车执行 (按显式算力档位附着)...",
+                            false,
+                            (ui.available_width() - 74.0).max(160.0),
+                        );
+                        let run_now = (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || btn_primary(ui, p, "运行").clicked();
+                        if run_now && !self.term_cmd.trim().is_empty() {
+                            let cmd = std::mem::take(&mut self.term_cmd);
+                            let _ = self.orch.run_terminal(&cmd);
+                            self.refresh_workspace_views();
+                        }
+                    });
+                });
+            return;
+        }
+
+        // Inner padded chat stream + bottom-docked Orca Composer (crisp bottom breathing margin)
+        let composer_h = 126.0;
+        let feed_h = (pane_h - 37.0 - composer_h - 18.0).max(160.0);
+        let msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
+
+        Frame::NONE
+            .inner_margin(Margin { left: 18, right: 18, top: 12, bottom: 10 })
+            .show(ui, |ui| {
+                ui.set_width((pane_w - 36.0).max(180.0));
+
+                egui::ScrollArea::vertical()
+                    .id_salt("orca_chat_stream")
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(feed_h)
+                    .max_height(feed_h)
+                    .stick_to_bottom(msgs.len() > 1 || is_busy)
+                    .show(ui, |ui| {
+                        // Subtle Orca Agent Context Header
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4.2, p.orange);
+                            ui.label(RichText::new("FocusDeck Steward").color(p.fg).strong().size(12.4));
+                            let prof = get_profession(&self.orch.profession_id());
+                            pill_badge(ui, p, prof.name, Tone::Neutral);
+                        });
+                        ui.add_space(8.0);
+
+                        // Quiet monochrome inline API Key setup (clean single-row 5 presets + 更多 link)
+                        if no_providers && !self.onboarding_dismissed {
+                            Frame::NONE
+                                .fill(p.card)
+                                .corner_radius(CornerRadius::same(10))
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("连接主力模型 (BYOK)").color(p.fg).strong().size(12.2));
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                if btn_ghost(ui, p, "×").clicked() {
+                                                    self.onboarding_dismissed = true;
+                                                }
+                                                if btn_ghost(ui, p, "更多模型 →").clicked() {
+                                                    self.tab = MainTab::Providers;
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                        let presets = provider_presets();
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                                            for (i, pr) in presets.iter().take(5).enumerate() {
+                                                let active = self.ob_preset_idx == i;
+                                                let short_name = match pr.name {
+                                                    "Google Gemini" => "Gemini",
+                                                    other => other,
+                                                };
+                                                let r = if active {
+                                                    btn_primary(ui, p, short_name)
+                                                } else {
+                                                    btn_secondary(ui, p, short_name)
+                                                };
+                                                if r.clicked() {
+                                                    self.ob_preset_idx = i;
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            let pr = &presets[self.ob_preset_idx];
+                                            let hint = if pr.requires_key { "粘贴 API Key (sk-...)" } else { "Ollama 离线可直接激活" };
+                                            studio_text_input(ui, p, &mut self.ob_api_key, hint, true, (ui.available_width() - 82.0).max(120.0));
+                                            let ok = !pr.requires_key || !self.ob_api_key.trim().is_empty();
+                                            if btn_primary_kbd(ui, p, "激活", None, ok).clicked() && ok {
+                                                let _ = self.orch.save_provider(
+                                                    pr.kind,
+                                                    pr.name.into(),
+                                                    pr.base_url.into(),
+                                                    self.ob_api_key.clone(),
+                                                    pr.default_model.into(),
+                                                    pr.fast_model.into(),
+                                                    true,
+                                                );
+                                                self.ob_api_key.clear();
+                                                self.onboarding_dismissed = true;
+                                                self.set_toast(format!("已激活 {} ({})", pr.name, pr.default_model));
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(12.0);
+                        }
+
+                        // Borderless Orca Message Stream (zero card borders on assistant text!)
+                        for m in &msgs {
+                            if m.role == "user" {
+                                orca_user_bubble(ui, p, &m.content);
+                                ui.add_space(14.0);
+                            } else {
+                                rich_markdown_block(ui, p, &m.content);
+                                if !m.tool_calls.is_empty() {
+                                    ui.add_space(6.0);
+                                    for tc in &m.tool_calls {
+                                        let saved = tc.raw_output_chars.saturating_sub(tc.compressed_chars);
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("›").monospace().color(p.fg_subtle).size(12.0));
+                                            ui.label(RichText::new(&tc.name).monospace().color(p.fg_muted).size(11.6));
+                                            if saved > 0 {
+                                                ui.label(RichText::new(format!("ACI -{} chars", saved)).monospace().color(p.success_fg).size(10.8));
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if orca_icon_action(ui, p, NavIcon::Copy, "复制", None).clicked() {
+                                        ctx.copy_text(m.content.clone());
+                                        self.set_toast("已复制到剪贴板");
+                                    }
+                                    if orca_icon_action(ui, p, NavIcon::GitBranch, "分叉 Turn+FS", None)
+                                        .on_hover_text("F1 原子状态分叉：同步分叉此轮对话、70/30 账本与 W@Turn 文件视图")
+                                        .clicked()
+                                    {
+                                        match self.orch.atomic_fork_at_turn(m.turn) {
+                                            Ok(res) => {
+                                                self.set_toast(res.summary);
+                                                self.refresh_workspace_views();
+                                            }
+                                            Err(e) => self.set_toast(format!("原子分叉失败: {}", e)),
+                                        }
+                                    }
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · Turn #{}",
+                                            m.model_label.as_deref().unwrap_or("Pure Rust"),
+                                            m.turn
+                                        ))
+                                        .color(p.fg_subtle)
+                                        .size(10.8),
+                                    );
+                                    if m.compacted {
+                                        pill_badge(ui, p, "0.6E 软压", Tone::Neutral);
+                                    }
+                                });
+                                ui.add_space(16.0);
+                            }
+                        }
+
+                        // Orca `Update from worker` quiet cards for recent background tasks
+                        for t in tasks.iter().take(2) {
+                            let st_col = match t.status {
+                                TaskStatus::Done => p.success,
+                                TaskStatus::Stalled | TaskStatus::Failed => p.danger,
+                                _ => p.warning,
+                            };
+                            orca_worker_update_card(
+                                ui,
+                                p,
+                                &t.title,
+                                &format!("{} · {}τ", t.routed_model, t.token_ledger.weighted_tau),
+                                if t.last_summary.is_empty() { "后台隔离 Worktree 执行中..." } else { &t.last_summary },
+                                st_col,
+                            );
+                            ui.add_space(10.0);
+                        }
+
+                        if is_busy {
+                            let preview = self.orch.streaming_preview.lock().map(|s| s.clone()).unwrap_or_default();
+                            let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().circle_stroke(r.center(), 4.0, Stroke::new(1.6_f32, p.warning));
+                                ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg_muted).size(12.0));
+                            });
+                            if !preview.is_empty() {
+                                ui.add_space(6.0);
+                                rich_markdown_block(ui, p, &preview);
+                            }
+                        }
+                    });
+
+                ui.add_space(6.0);
+
+                // Orca live `@` File Mention Autocomplete & `/` Slash Command Hint Strip
+                let trailing_at = self
+                    .chat_input
+                    .split_whitespace()
+                    .last()
+                    .and_then(|t| t.strip_prefix('@'))
+                    .filter(|_| !self.chat_input.ends_with(' '));
+                if let Some(prefix) = trailing_at {
+                    let q = prefix.to_lowercase();
+                    let matches: Vec<String> = self
+                        .flat_files
+                        .iter()
+                        .filter(|f| q.is_empty() || f.to_lowercase().contains(&q))
+                        .take(5)
+                        .cloned()
+                        .collect();
+                    if !matches.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                            ui.label(RichText::new("@FS-Direct:").color(p.fg_subtle).size(10.8));
+                            for mfile in matches {
+                                let short = mfile.rsplit('/').next().unwrap_or(&mfile);
+                                if btn_secondary(ui, p, short).on_hover_text(&mfile).clicked() {
+                                    if let Some(pos) = self.chat_input.rfind('@') {
+                                        self.chat_input.truncate(pos);
+                                    }
+                                    self.chat_input.push_str(&format!("@{} ", mfile));
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                } else if self.chat_input.trim_start().starts_with('/') {
+                    let q = self.chat_input.trim().to_lowercase();
+                    let slash_cmds = [
+                        ("/fork", "原子分叉 Turn+FS"),
+                        ("/gc", "扁平快照 GC"),
+                        ("/compact", "0.6E 软压"),
+                        ("/digest", "零 Token 日报"),
+                        ("/evolve", "L5 自进化"),
+                        ("/mode", "切换 K≥3/K=1"),
+                        ("/term", "切到终端"),
+                    ];
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                        for (sc, desc) in slash_cmds {
+                            if sc.starts_with(&q) || q == "/" {
+                                if btn_secondary(ui, p, &format!("{} {}", sc, desc)).clicked() {
+                                    self.chat_input.clear();
+                                    let _ = self.try_run_slash_command(sc, ctx);
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+
+                // ORCA SIGNATURE COMPOSER BOX (`Ask anything, @ to mention files, / for commands`)
+                let comp_id = ui.make_persistent_id("orca_composer_input");
+                let focused = ctx.memory(|m| m.has_focus(comp_id));
+                Frame::NONE
+                    .fill(p.card)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0_f32, if focused { p.fg_subtle } else { p.border_strong }))
+                    .inner_margin(Margin::symmetric(13, 10))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            let hint = if self.orch.mode() == InteractionMode::Direct {
+                                "Ask anything (K=1 单线直聊 · 零协调税), Ctrl+Enter 发送..."
+                            } else {
+                                "Ask anything, @ to mention files, Ctrl+K 拆单并行..."
+                            };
+                            let te = ui.add(
+                                egui::TextEdit::multiline(&mut self.chat_input)
+                                    .id(comp_id)
+                                    .frame(false)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text(RichText::new(hint).color(p.fg_subtle)),
+                            );
+                            let ctrl_enter = te.has_focus()
+                                && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if btn_ghost(ui, p, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
+                                    self.show_dispatch_modal = true;
+                                }
+
+                                // Orca `🛡 Full access v` style Mode/Guardrail toggle with crisp vector Shield icon!
+                                let cur_mode = self.orch.mode();
+                                let mode_lbl = if cur_mode == InteractionMode::Steward {
+                                    "管家 K≥3 ▾"
+                                } else {
+                                    "直聊 K=1 ▾"
+                                };
+                                let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
+                                if orca_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
+                                    .on_hover_text("一键切换：常驻管家 K≥3 / 单线直聊 K=1")
+                                    .clicked()
+                                {
+                                    let next = if cur_mode == InteractionMode::Steward {
+                                        InteractionMode::Direct
+                                    } else {
+                                        InteractionMode::Steward
+                                    };
+                                    let _ = self.orch.set_mode(next);
+                                    self.set_toast(if next == InteractionMode::Direct {
+                                        "已切换：单线直聊 K=1（零协调税）"
+                                    } else {
+                                        "已切换：常驻管家 K≥3（并发拆单隔离）"
+                                    });
+                                }
+
+                                // F3: Explicit ComputeProfile cycle toggle (never guessed!)
+                                let cur_spec = self.orch.default_compute_spec();
+                                if ui.add(
+                                    egui::Button::new(RichText::new(format!("{} ▾", cur_spec.profile.short_tag())).color(p.fg_muted).size(11.2))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                ).on_hover_text(format!("显式算力附着档位（当前：{}），点击轮换 L0/L1/L2/L3", cur_spec.profile.label())).clicked() {
+                                    let next_prof = match cur_spec.profile {
+                                        ComputeProfile::FsDirect => ComputeProfile::LocalShell,
+                                        ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
+                                        ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
+                                        ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
+                                    };
+                                    let next_spec = ComputeSpec {
+                                        profile: next_prof,
+                                        remote_target: cur_spec.remote_target,
+                                        gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
+                                    };
+                                    let _ = self.orch.set_default_compute_spec(&next_spec);
+                                    self.set_toast(format!("显式算力档位已切换为：{}", next_prof.label()));
+                                }
+
+                                // Orca Reasoning Effort quick cycle (`推理:默认` / `低` / `中` / `高`)
+                                let cur_effort = self.orch.reasoning_effort();
+                                if ui.add(
+                                    egui::Button::new(RichText::new(cur_effort.label()).color(p.fg_muted).size(11.0))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                ).on_hover_text("点击切换推理深度档位（reasoning_effort: 默认 / low / medium / high）").clicked() {
+                                    let next_eff = cur_effort.next();
+                                    let _ = self.orch.set_reasoning_effort(next_eff);
+                                    self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                                }
+
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let can_send = !is_busy && !self.chat_input.trim().is_empty();
+                                    let clicked = orca_send_circle_btn(ui, p, can_send).clicked();
+                                    if can_send && (clicked || ctrl_enter) {
+                                        let text = std::mem::take(&mut self.chat_input);
+                                        if !self.try_run_slash_command(&text, ctx) {
+                                            self.send_chat_async(text, ctx);
+                                        }
+                                    }
+
+                                    let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
+                                    let all_provs = self.orch.store.list_providers();
+                                    let active_prov = all_provs
+                                        .iter()
+                                        .find(|x| x.is_default)
+                                        .or_else(|| all_provs.first());
+                                    let active_model = active_prov
+                                        .map(|x| truncate_chars(&x.default_model, 14))
+                                        .unwrap_or_else(|| "BYOK".into());
+                                    let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
+                                    egui::ComboBox::from_id_salt("orca_model_combo")
+                                        .width(102.0)
+                                        .selected_text(
+                                            RichText::new(if self.selected_cli.is_empty() {
+                                                active_model
+                                            } else {
+                                                format!("CLI:{}", self.selected_cli)
+                                            })
+                                            .color(p.fg_muted)
+                                            .size(11.2),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            if all_provs.is_empty() {
+                                                if ui.selectable_label(self.selected_cli.is_empty(), "去配置 BYOK 模型...").clicked() {
+                                                    self.selected_cli.clear();
+                                                    self.tab = MainTab::Providers;
+                                                }
+                                            } else {
+                                                for pr in &all_provs {
+                                                    let sel = self.selected_cli.is_empty() && pr.id == active_prov_id;
+                                                    let lbl = format!("{} · {}", pr.name, pr.default_model);
+                                                    if ui.selectable_label(sel, lbl).clicked() {
+                                                        self.selected_cli.clear();
+                                                        let _ = self.orch.set_default_provider(&pr.id);
+                                                        self.set_toast(format!("已切换主力模型：{} ({})", pr.name, pr.default_model));
+                                                    }
+                                                }
+                                            }
+                                            for d in drivers.iter().filter(|d| d.installed) {
+                                                ui.selectable_value(&mut self.selected_cli, d.id.clone(), format!("CLI: {}", d.name));
+                                            }
+                                            ui.separator();
+                                            if ui.button("⚙ 管理模型与 CLI...").clicked() {
+                                                self.tab = MainTab::Providers;
+                                            }
+                                        });
+                                });
+                            });
+                        });
+                    });
+            });
+    }
+
+}

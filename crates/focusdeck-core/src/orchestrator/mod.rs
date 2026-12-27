@@ -1,0 +1,458 @@
+//! FocusDeck Studio Pure-Rust Orchestrator — Modularized Architecture:
+//! - `mod.rs`: State lifecycle, workspace/mode/provider/settings/ledger/workflows
+//! - `chat.rs`: Permanent single-thread chat, L0 FS-Direct `@file` mentions, Diff notes, Terminal
+//! - `workers.rs`: Isolated Worker dispatch, Worktree lifecycle, 4-stage verification & L2 emission
+//! - `review.rs`: L2 Outbox decisions, F1 Atomic Fork, F2 Drift Guard, F5 Flat GC, L5 Evolution, ROI
+
+mod chat;
+mod review;
+mod workers;
+
+use crate::agent::{detect_env_provider_keys, discover_cli_drivers};
+use crate::professions::get_profession;
+use crate::store::FocusStore;
+use crate::types::{
+    provider_presets, ChatMessage, CliDriverInfo, ComputeSpec, CustomWorkflow, DeadEndEntry,
+    DecoupledTelemetry, InteractionMode, LedgerEntry, NotifyChannelConfig, PortableSettings,
+    ProviderConfig, ProviderKind, ReasoningEffort, COORDINATOR_SESSION_ID,
+};
+use anyhow::Result;
+use chrono::Utc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64},
+    Arc, Mutex,
+};
+use uuid::Uuid;
+
+pub fn default_state_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".focusdeck-studio-rs")
+}
+
+pub struct FocusOrchestrator {
+    pub state_dir: PathBuf,
+    pub store: Arc<FocusStore>,
+    pub coordinator_busy: AtomicBool,
+    pub aci_chars_saved: AtomicU64,
+    pub streaming_preview: Mutex<String>,
+    pub live_heartbeat: Mutex<String>,
+    pub terminal_history: Mutex<Vec<(String, String, i32)>>, // (command, full raw output, exit_code)
+    pub cli_drivers: Mutex<Vec<CliDriverInfo>>,
+}
+
+impl FocusOrchestrator {
+    pub fn open(state_dir: Option<PathBuf>, default_workspace: Option<PathBuf>) -> Result<Arc<Self>> {
+        let dir = state_dir.unwrap_or_else(default_state_dir);
+        std::fs::create_dir_all(&dir)?;
+        let store = Arc::new(FocusStore::open(&dir.join("focusdeck.sqlite"))?);
+
+        if store.get_meta("workspace_dir").is_none() {
+            let ws = default_workspace
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            store.set_meta("workspace_dir", &ws.to_string_lossy())?;
+        }
+        if store.get_meta("interaction_mode").is_none() {
+            store.set_meta("interaction_mode", "steward")?;
+        }
+        if store.get_meta("profession_id").is_none() {
+            store.set_meta("profession_id", "fullstack")?;
+        }
+
+        // Seed welcome message in permanent continuous thread (NO "New Chat" button!)
+        if store.list_messages(COORDINATOR_SESSION_ID, false, 1).is_empty() {
+            let welcome = ChatMessage {
+                id: "msg_welcome_0".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 1,
+                role: "assistant".into(),
+                content: [
+                    "欢迎来到 FocusDeck Studio · 100% 纯 Rust 原生专注工作台 (v1.1.0 · MITNC-1.0)。",
+                    "",
+                    "• 零 Electron / 零 Node / 零 JS：单文件原生二进制，GPU 60fps 渲染，常驻内存 ~25 MB，0-Token 休眠待命。",
+                    "• 永久单一主线（无「新建对话」按钮）：所有决策与原文自动落盘 SQLite WAL + FTS5，0.6E 后台软压跨月不丢。",
+                    "• 全量内置 7 大逆向金矿：既有测试硬锁防作弊(#10) · 连续 2 轮收敛停滞检测(#08/#09) · 人机双轨 ACI 日志手术刀(#02) · 16 故障三层归因诊断器 · 规则防腐减法体检 · 打破致命三角隔离流水线 · 单次成功成本 ROI。",
+                    "• 吸收 Orca & T3 Code 精华：Hidden Git Ref 隐式无痕检查点 · Diff 行级批注直发 Agent · 外部 CLI 统管 (dsh/codex/gemini/opencode) · 14 渠道提醒与 14 职业包。",
+                ]
+                .join("\n"),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: Some("FocusDeck Rust Engine".into()),
+                compacted: false,
+                created_at: Utc::now().to_rfc3339(),
+            };
+            let _ = store.append_message(&welcome);
+        }
+
+        let drivers = discover_cli_drivers();
+        Ok(Arc::new(Self {
+            state_dir: dir,
+            store,
+            coordinator_busy: AtomicBool::new(false),
+            aci_chars_saved: AtomicU64::new(0),
+            streaming_preview: Mutex::new(String::new()),
+            live_heartbeat: Mutex::new(String::new()),
+            terminal_history: Mutex::new(Vec::new()),
+            cli_drivers: Mutex::new(drivers),
+        }))
+    }
+
+    pub fn workspace_dir(&self) -> PathBuf {
+        self.store
+            .get_meta("workspace_dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    }
+
+    pub fn set_workspace_dir(&self, path: &Path) -> Result<()> {
+        let s = path.to_string_lossy().to_string();
+        self.store.set_meta("workspace_dir", &s)?;
+        let mut recent = self.recent_workspaces();
+        recent.retain(|p| !p.eq_ignore_ascii_case(&s));
+        recent.insert(0, s);
+        recent.truncate(8);
+        let _ = self
+            .store
+            .set_meta("recent_workspaces", &serde_json::to_string(&recent)?);
+        Ok(())
+    }
+
+    pub fn recent_workspaces(&self) -> Vec<String> {
+        let mut list: Vec<String> = self
+            .store
+            .get_meta("recent_workspaces")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let cur = self.workspace_dir().to_string_lossy().to_string();
+        if !list.iter().any(|p| p.eq_ignore_ascii_case(&cur)) {
+            list.insert(0, cur);
+        }
+        list
+    }
+
+    pub fn mode(&self) -> InteractionMode {
+        match self.store.get_meta("interaction_mode").as_deref() {
+            Some("direct") => InteractionMode::Direct,
+            _ => InteractionMode::Steward,
+        }
+    }
+
+    pub fn set_mode(&self, m: InteractionMode) -> Result<()> {
+        let s = match m {
+            InteractionMode::Direct => "direct",
+            InteractionMode::Steward => "steward",
+        };
+        self.store.set_meta("interaction_mode", s)
+    }
+
+    pub fn profession_id(&self) -> String {
+        self.store
+            .get_meta("profession_id")
+            .unwrap_or_else(|| "fullstack".into())
+    }
+
+    pub fn set_profession_id(&self, id: &str) -> Result<()> {
+        let p = get_profession(id);
+        self.store.set_meta("profession_id", p.id)
+    }
+
+    pub fn reasoning_effort(&self) -> ReasoningEffort {
+        match self.store.get_meta("reasoning_effort").as_deref() {
+            Some("low") => ReasoningEffort::Low,
+            Some("medium") => ReasoningEffort::Medium,
+            Some("high") => ReasoningEffort::High,
+            _ => ReasoningEffort::Auto,
+        }
+    }
+
+    pub fn set_reasoning_effort(&self, effort: ReasoningEffort) -> Result<()> {
+        let s = match effort {
+            ReasoningEffort::Auto => "auto",
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        };
+        self.store.set_meta("reasoning_effort", s)
+    }
+
+    pub fn save_provider(
+        &self,
+        kind: ProviderKind,
+        name: String,
+        base_url: String,
+        api_key: String,
+        default_model: String,
+        fast_model: String,
+        is_default: bool,
+    ) -> Result<ProviderConfig> {
+        let now = Utc::now().to_rfc3339();
+        let existing = self.store.list_providers();
+        let cfg = ProviderConfig {
+            id: format!("prov_{}", &Uuid::new_v4().to_string()[..8]),
+            kind,
+            name: name.trim().to_string(),
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            api_key: api_key.trim().to_string(),
+            default_model: default_model.trim().to_string(),
+            fast_model: fast_model.trim().to_string(),
+            enabled: true,
+            is_default: is_default || existing.is_empty(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.store.upsert_provider(&cfg)?;
+        Ok(cfg)
+    }
+
+    /// Edits an existing provider in-place; leaving `api_key` blank preserves the previously saved key.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_provider(
+        &self,
+        id: &str,
+        kind: ProviderKind,
+        name: String,
+        base_url: String,
+        api_key: String,
+        default_model: String,
+        fast_model: String,
+        is_default: bool,
+    ) -> Result<ProviderConfig> {
+        let existing = self
+            .store
+            .list_providers()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("未找到提供商 {}", id))?;
+        let final_key = if api_key.trim().is_empty() {
+            existing.api_key
+        } else {
+            api_key.trim().to_string()
+        };
+        let cfg = ProviderConfig {
+            id: existing.id,
+            kind,
+            name: name.trim().to_string(),
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            api_key: final_key,
+            default_model: default_model.trim().to_string(),
+            fast_model: fast_model.trim().to_string(),
+            enabled: existing.enabled,
+            is_default,
+            created_at: existing.created_at,
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        self.store.upsert_provider(&cfg)?;
+        Ok(cfg)
+    }
+
+    /// One-click switch default flagship BYOK provider.
+    pub fn set_default_provider(&self, id: &str) -> Result<ProviderConfig> {
+        let mut target = self
+            .store
+            .list_providers()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("未找到提供商 {}", id))?;
+        target.is_default = true;
+        target.enabled = true;
+        target.updated_at = Utc::now().to_rfc3339();
+        self.store.upsert_provider(&target)?;
+        Ok(target)
+    }
+
+    /// Scans local environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.) and imports them cleanly.
+    pub fn import_env_providers(&self) -> Result<Vec<String>> {
+        let found = detect_env_provider_keys();
+        let presets = provider_presets();
+        let existing = self.store.list_providers();
+        let mut imported = Vec::new();
+        for (kind, var_name, key) in found {
+            let Some(preset) = presets.iter().find(|p| p.kind == kind) else { continue };
+            if let Some(prev) = existing.iter().find(|p| p.kind == kind) {
+                let _ = self.update_provider(
+                    &prev.id,
+                    kind,
+                    prev.name.clone(),
+                    prev.base_url.clone(),
+                    key,
+                    prev.default_model.clone(),
+                    prev.fast_model.clone(),
+                    prev.is_default,
+                )?;
+                imported.push(format!("{} (更新自 {})", prev.name, var_name));
+            } else {
+                let is_first = self.store.list_providers().is_empty();
+                let _ = self.save_provider(
+                    kind,
+                    preset.name.to_string(),
+                    preset.base_url.to_string(),
+                    key,
+                    preset.default_model.to_string(),
+                    preset.fast_model.to_string(),
+                    is_first,
+                )?;
+                imported.push(format!("{} (导入自 {})", preset.name, var_name));
+            }
+        }
+        Ok(imported)
+    }
+
+    /// Orca Dotfiles Parity: exports sanitized preferences (zero API keys) to `~/.focusdeck-studio-rs/settings.json` or custom path.
+    pub fn export_portable_settings(&self, custom_path: Option<&Path>) -> Result<PathBuf> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("settings.json"));
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let settings = PortableSettings {
+            version: "1.1.0".into(),
+            interaction_mode: self.mode(),
+            profession_id: self.profession_id(),
+            reasoning_effort: self.reasoning_effort(),
+            default_compute_spec: self.default_compute_spec(),
+            guardrails: self.store.get_guardrails(),
+            ui_dark_mode: self.store.get_meta("ui_dark_mode").map(|v| v != "0").unwrap_or(true),
+            ui_split_ratio: self
+                .store
+                .get_meta("ui_split_ratio")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.50)
+                .clamp(0.32, 0.72),
+            ui_sidebar_open: self.store.get_meta("ui_sidebar_open").map(|v| v != "0").unwrap_or(true),
+            ui_split_diff_open: self.store.get_meta("ui_split_diff_open").map(|v| v != "0").unwrap_or(true),
+            ui_inspector_open: self.store.get_meta("ui_inspector_open").map(|v| v != "0").unwrap_or(true),
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
+        Ok(path)
+    }
+
+    /// Orca Dotfiles Parity: imports sanitized preferences from `settings.json`.
+    pub fn import_portable_settings(&self, custom_path: Option<&Path>) -> Result<PortableSettings> {
+        let path = custom_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.state_dir.join("settings.json"));
+        let raw = std::fs::read_to_string(&path)?;
+        let s: PortableSettings = serde_json::from_str(&raw)?;
+        self.set_mode(s.interaction_mode)?;
+        self.set_profession_id(&s.profession_id)?;
+        self.set_reasoning_effort(s.reasoning_effort)?;
+        self.set_default_compute_spec(&s.default_compute_spec)?;
+        self.store.save_guardrails(&s.guardrails)?;
+        let _ = self.store.set_meta("ui_dark_mode", if s.ui_dark_mode { "1" } else { "0" });
+        let _ = self.store.set_meta("ui_split_ratio", &format!("{:.3}", s.ui_split_ratio.clamp(0.32, 0.72)));
+        let _ = self.store.set_meta("ui_sidebar_open", if s.ui_sidebar_open { "1" } else { "0" });
+        let _ = self.store.set_meta("ui_split_diff_open", if s.ui_split_diff_open { "1" } else { "0" });
+        let _ = self.store.set_meta("ui_inspector_open", if s.ui_inspector_open { "1" } else { "0" });
+        Ok(s)
+    }
+
+    pub fn add_ledger_rule(&self, kind: &str, content: &str) -> Result<LedgerEntry> {
+        let model_label = self
+            .store
+            .get_default_provider()
+            .map(|p| format!("{}/{}", p.name, p.default_model));
+        let entry = LedgerEntry {
+            id: format!("led_{}", &Uuid::new_v4().to_string()[..8]),
+            kind: kind.to_string(),
+            content: content.trim().to_string(),
+            status: "active".into(),
+            hit_count: 0,
+            last_hit_at: None,
+            created_model: model_label,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        self.store.save_ledger(&entry)?;
+        Ok(entry)
+    }
+
+    pub fn resolve_ledger_rule(&self, id: &str) -> Result<()> {
+        for mut e in self.store.list_ledger(true) {
+            if e.id == id {
+                e.status = "resolved".into();
+                self.store.save_ledger(&e)?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_dead_end(&self, problem: &str, approach: &str, reason: &str) -> Result<DeadEndEntry> {
+        let entry = DeadEndEntry {
+            id: format!("de_{}", &Uuid::new_v4().to_string()[..8]),
+            cwd: self.workspace_dir().to_string_lossy().to_string(),
+            problem: problem.trim().to_string(),
+            attempted_approach: approach.trim().to_string(),
+            reason: reason.trim().to_string(),
+            hit_count: 0,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        self.store.save_dead_end(&entry)?;
+        Ok(entry)
+    }
+
+    pub fn default_compute_spec(&self) -> ComputeSpec {
+        self.store
+            .get_meta("default_compute_spec")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_default_compute_spec(&self, spec: &ComputeSpec) -> Result<()> {
+        self.store
+            .set_meta("default_compute_spec", &serde_json::to_string(spec)?)
+    }
+
+    pub fn get_decoupled_telemetry(&self) -> DecoupledTelemetry {
+        self.store.compute_decoupled_telemetry()
+    }
+
+
+    pub fn save_notify_channel(
+        &self,
+        name: String,
+        channel_type: String,
+        two_way: bool,
+        config: HashMap<String, String>,
+    ) -> Result<NotifyChannelConfig> {
+        let ch = NotifyChannelConfig {
+            id: format!("ch_{}", &Uuid::new_v4().to_string()[..8]),
+            name,
+            channel_type,
+            enabled: true,
+            two_way_enabled: two_way,
+            config,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        self.store.save_notify_channel(&ch)?;
+        Ok(ch)
+    }
+
+    pub fn save_custom_workflow(
+        &self,
+        title: String,
+        prompt: String,
+        criteria: String,
+        expected_files: Vec<String>,
+        check_commands: Vec<String>,
+        force_flagship: bool,
+    ) -> Result<CustomWorkflow> {
+        let wf = CustomWorkflow {
+            id: format!("wf_{}", &Uuid::new_v4().to_string()[..8]),
+            title,
+            profession_id: self.profession_id(),
+            prompt_skeleton: prompt,
+            acceptance_criteria: criteria,
+            expected_files,
+            check_commands,
+            force_flagship,
+            use_count: 0,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        self.store.save_workflow(&wf)?;
+        Ok(wf)
+    }
+}
