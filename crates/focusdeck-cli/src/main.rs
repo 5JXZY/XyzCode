@@ -220,6 +220,8 @@ async fn main() -> Result<()> {
             let mem_units = orch.store.list_memory_units(&meta.bank_id, 500).len();
             let pages = orch.store.list_living_pages(&meta.bank_id).len();
             let last_rev = orch.latest_review_session();
+            let (gh_ok, gh_src, _) = orch.github_token_status();
+            let gh_snap = orch.latest_github_radar_snapshot();
             println!("=== XyzCode 全链路健康体检 (Pure Rust v{}) ===", env!("CARGO_PKG_VERSION"));
             println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
             println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
@@ -231,6 +233,15 @@ async fn main() -> Result<()> {
                 last_rev
                     .map(|r| format!("最近 {} · {} 分组 / {} 发现", r.id, r.groups.len(), r.findings.len()))
                     .unwrap_or_else(|| "尚未运行（可执行 `xyzcode review`）".into())
+            );
+            println!(
+                "[{}] GitHub 防漏雷达: {} ({}) · {}",
+                if gh_ok { "OK" } else { "INFO" },
+                if gh_ok { "凭证已就绪" } else { "未配置凭证" },
+                gh_src,
+                gh_snap
+                    .map(|s| format!("P0 {} / P1 {} / 智能降噪 {}", s.p0_count, s.p1_count, s.muted_count))
+                    .unwrap_or_else(|| "尚未扫描（`xyzcode github sync`）".into())
             );
             println!("[OK] 隐式检查点总数: {} (其中钉选 {} 枚)", ckpts.len(), ckpts.iter().filter(|c| c.pinned).count());
             println!("[OK] 存算分离遥测: FS-Direct {}% | Attach {}ms | Handoff {}ms", tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms);
@@ -1254,6 +1265,17 @@ async fn main() -> Result<()> {
                     let key = args.get(2).map(String::as_str).unwrap_or("");
                     let _ = orch.mute_github_item(key, false)?;
                     println!("✓ 已恢复监控 `{}`", key);
+                }
+                "reset-mutes" => {
+                    let _ = orch.reset_github_mutes_and_snoozes()?;
+                    println!("✓ 已清除所有延后与静音标记并重新分诊队列");
+                }
+                "user" => {
+                    let login = args.get(2).map(String::as_str).unwrap_or("").trim().trim_start_matches('@');
+                    let mut cfg = orch.github_radar_config();
+                    cfg.username = login.to_string();
+                    orch.save_github_radar_config(&cfg)?;
+                    println!("✓ 已设置 GitHub 用户名: {}", if login.is_empty() { "自动识别" } else { login });
                 }
                 _ => {
                     println!("用法: xyzcode github [status|token <pat>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|demo]");

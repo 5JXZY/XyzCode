@@ -64,6 +64,10 @@ impl GitHubPriorityBucket {
     }
 }
 
+fn default_true_flag() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubRadarConfig {
     pub enabled: bool,
@@ -76,6 +80,9 @@ pub struct GitHubRadarConfig {
     pub include_assigned: bool,
     pub include_mentions: bool,
     pub include_authored_prs: bool,
+    /// Scans `is:open user:<viewer>` so unassigned external Issues/PRs across ALL repos owned by your account are NEVER missed!
+    #[serde(default = "default_true_flag")]
+    pub include_owned_repos: bool,
     pub ignore_bots: bool,
     pub ignore_draft_prs: bool,
     pub stale_escalate_hours: u64,
@@ -96,6 +103,7 @@ impl Default for GitHubRadarConfig {
             include_assigned: true,
             include_mentions: true,
             include_authored_prs: true,
+            include_owned_repos: true,
             ignore_bots: true,
             ignore_draft_prs: true,
             stale_escalate_hours: 48,
@@ -328,6 +336,7 @@ pub fn evaluate_github_item(
 
     // Dimension 1: Bot & Draft smart noise filter (with Security/CVE Veto!)
     if cfg.ignore_bots && is_bot && sec_hit.is_none() && !item.mentions_me {
+        let bot_name = item.author.clone();
         return TriagedGitHubItem {
             key,
             item,
@@ -336,7 +345,7 @@ pub fn evaluate_github_item(
             ball_in_my_court: false,
             idle_hours,
             overlook_risk_label: "Bot 噪音已过滤".into(),
-            reasons: vec![format!("自动机器人 `{}` 发起且未命中安全/CVE 红线，已智能降噪", "bot")],
+            reasons: vec![format!("自动机器人 `{}` 发起且未命中安全/CVE 红线，已智能降噪", bot_name)],
             suggested_action: "可忽略或定期批量合并".into(),
             should_alert_now: false,
         };
@@ -641,6 +650,35 @@ pub fn build_steward_action_prompt(t: &TriagedGitHubItem) -> String {
         } else {
             t.item.body_excerpt.trim()
         }
+    )
+}
+
+/// Builds a batch Steward triage & action prompt for multiple P0 items at once!
+pub fn build_batch_p0_steward_prompt(p0_items: &[&TriagedGitHubItem]) -> String {
+    let lines: Vec<String> = p0_items
+        .iter()
+        .take(6)
+        .enumerate()
+        .map(|(i, t)| {
+            format!(
+                "{}. `{}` ({} · {}分 · 静置{}h) — {}\n   判定依据：{}\n   建议动作：{}\n   链接：{}",
+                i + 1,
+                t.key,
+                t.item.kind.zh_label(),
+                t.score,
+                t.idle_hours,
+                t.item.title,
+                t.reasons.join("；"),
+                t.suggested_action,
+                t.item.html_url
+            )
+        })
+        .collect();
+    format!(
+        "[GitHub 智能防漏雷达 · 批量处理全部 P0 ({} 条)]\n\
+         请按紧急度依次梳理以下被捕获的高危 PR/Issue，逐条给出：1) 核心风险评估；2) 可直接发送的回复/Review 草稿；3) 若属当前工作区请列出最小修复方案：\n\n{}",
+        lines.len(),
+        lines.join("\n\n")
     )
 }
 
@@ -993,6 +1031,9 @@ pub async fn fetch_live_github_items(
         if cfg.include_authored_prs {
             queries.push((format!("is:open is:pr author:{}", viewer), false, false, false, true));
         }
+        if cfg.include_owned_repos {
+            queries.push((format!("is:open user:{}", viewer), false, false, false, false));
+        }
     }
 
     let mut repo_set: HashSet<String> = cfg
@@ -1011,7 +1052,11 @@ pub async fn fetch_live_github_items(
     }
 
     let mut collected = Vec::new();
+    let mut rate_limited = false;
     for (q, rev, asgn, ment, auth) in queries {
+        if rate_limited {
+            break;
+        }
         let resp = client
             .get("https://api.github.com/search/issues")
             .header("Authorization", &auth_val)
@@ -1022,6 +1067,16 @@ pub async fn fetch_live_github_items(
             .await;
         match resp {
             Ok(r) if r.status().is_success() => {
+                let rem = r
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(99);
+                if rem == 0 {
+                    rate_limited = true;
+                    warnings.push("GitHub Search API 配额已达上限，已安全中止剩余查询以防限流".into());
+                }
                 if let Ok(json) = r.json::<Value>().await {
                     if let Some(arr) = json.get("items").and_then(|x| x.as_array()) {
                         for it in arr {
@@ -1032,6 +1087,13 @@ pub async fn fetch_live_github_items(
                     }
                 }
             }
+            Ok(r) if matches!(r.status().as_u16(), 403 | 429) => {
+                rate_limited = true;
+                warnings.push(format!(
+                    "触发 GitHub API 速率限制或权限不足 (HTTP {})，请稍后重试或检查 Token 权限",
+                    r.status().as_u16()
+                ));
+            }
             Ok(r) => {
                 warnings.push(format!("查询 `{}` 返回 HTTP {}", q, r.status().as_u16()));
             }
@@ -1041,15 +1103,38 @@ pub async fn fetch_live_github_items(
         }
     }
 
-    // Enrich up to 6 authored PRs with live mergeable_state (conflict detection!)
-    let mut enriched_conflicts = 0usize;
-    for item in &mut collected {
-        if enriched_conflicts >= 6 {
+    // Deduplicate before live enrichment so we never double-fetch the same PR/Issue!
+    let mut dedup: HashMap<String, RawGitHubItem> = HashMap::new();
+    for it in collected {
+        let k = it.key();
+        dedup
+            .entry(k)
+            .and_modify(|e| {
+                e.review_requested_from_me |= it.review_requested_from_me;
+                e.assigned_to_me |= it.assigned_to_me;
+                e.mentions_me |= it.mentions_me;
+                e.authored_by_me |= it.authored_by_me;
+            })
+            .or_insert(it);
+    }
+    let mut unique_items: Vec<RawGitHubItem> = dedup.into_values().collect();
+
+    // Live Signal Enrichment (strictly capped to stay far below API rate limits!):
+    // A) Up to 6 authored/involved PRs: mergeable_state (conflicts) + head check-runs (CI failed) + reviews (CHANGES_REQUESTED)
+    // B) Up to 8 active commented items: latest comment author (real live "Ball-in-my-court" detection!)
+    let mut enriched_prs = 0usize;
+    let mut enriched_comments = 0usize;
+    for item in &mut unique_items {
+        if rate_limited || !item.repo.contains('/') {
             break;
         }
-        if item.kind == GitHubItemKind::PullRequest && item.authored_by_me && item.repo.contains('/') {
-            enriched_conflicts += 1;
+        if item.kind == GitHubItemKind::PullRequest
+            && (item.authored_by_me || item.review_requested_from_me)
+            && enriched_prs < 6
+        {
+            enriched_prs += 1;
             let pr_url = format!("https://api.github.com/repos/{}/pulls/{}", item.repo, item.number);
+            let mut head_sha = String::new();
             if let Ok(r) = client
                 .get(&pr_url)
                 .header("Authorization", &auth_val)
@@ -1058,20 +1143,112 @@ pub async fn fetch_live_github_items(
                 .send()
                 .await
             {
-                if let Ok(pr_j) = r.json::<Value>().await {
-                    let mstate = pr_j.get("mergeable_state").and_then(|x| x.as_str()).unwrap_or("");
-                    if matches!(mstate, "dirty" | "behind") {
-                        item.has_conflicts = mstate == "dirty";
+                if r.status().is_success() {
+                    if let Ok(pr_j) = r.json::<Value>().await {
+                        let mstate = pr_j.get("mergeable_state").and_then(|x| x.as_str()).unwrap_or("");
+                        if mstate == "dirty" {
+                            item.has_conflicts = true;
+                        }
+                        if pr_j.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) {
+                            item.is_draft = true;
+                        }
+                        if let Some(sha) = pr_j.pointer("/head/sha").and_then(|x| x.as_str()) {
+                            head_sha = sha.to_string();
+                        }
                     }
-                    if pr_j.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) {
-                        item.is_draft = true;
+                }
+            }
+            // Check CI failure via Check Runs API
+            if !head_sha.is_empty() && item.authored_by_me {
+                let cr_url = format!(
+                    "https://api.github.com/repos/{}/commits/{}/check-runs",
+                    item.repo, head_sha
+                );
+                if let Ok(r) = client
+                    .get(&cr_url)
+                    .header("Authorization", &auth_val)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .query(&[("per_page", "12")])
+                    .send()
+                    .await
+                {
+                    if let Ok(cr_j) = r.json::<Value>().await {
+                        if let Some(runs) = cr_j.get("check_runs").and_then(|x| x.as_array()) {
+                            if runs.iter().any(|run| {
+                                matches!(
+                                    run.get("conclusion").and_then(|c| c.as_str()),
+                                    Some("failure" | "timed_out" | "action_required")
+                                )
+                            }) {
+                                item.ci_failed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            // Check latest decisive PR review state (`CHANGES_REQUESTED`)
+            if item.authored_by_me {
+                let rev_url = format!(
+                    "https://api.github.com/repos/{}/pulls/{}/reviews",
+                    item.repo, item.number
+                );
+                if let Ok(r) = client
+                    .get(&rev_url)
+                    .header("Authorization", &auth_val)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .query(&[("per_page", "15")])
+                    .send()
+                    .await
+                {
+                    if let Ok(revs) = r.json::<Vec<Value>>().await {
+                        let mut latest_by_reviewer: HashMap<String, String> = HashMap::new();
+                        for rv in revs {
+                            let st = rv.get("state").and_then(|x| x.as_str()).unwrap_or("");
+                            if matches!(st, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+                                if let Some(u) = rv.pointer("/user/login").and_then(|x| x.as_str()) {
+                                    latest_by_reviewer.insert(u.to_ascii_lowercase(), st.to_string());
+                                }
+                            }
+                        }
+                        if latest_by_reviewer.values().any(|s| s == "CHANGES_REQUESTED") {
+                            item.changes_requested = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fetch last comment author for live "Ball-in-my-court" judgment
+        if item.comments_count > 0 && enriched_comments < 8 {
+            enriched_comments += 1;
+            let cm_url = format!(
+                "https://api.github.com/repos/{}/issues/{}/comments",
+                item.repo, item.number
+            );
+            let page_n = ((item.comments_count - 1) / 30) + 1;
+            if let Ok(r) = client
+                .get(&cm_url)
+                .header("Authorization", &auth_val)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .query(&[("per_page", "30"), ("page", &page_n.to_string())])
+                .send()
+                .await
+            {
+                if let Ok(cms) = r.json::<Vec<Value>>().await {
+                    if let Some(last) = cms.last() {
+                        if let Some(login) = last.pointer("/user/login").and_then(|x| x.as_str()) {
+                            item.last_comment_author = Some(login.to_string());
+                        }
                     }
                 }
             }
         }
     }
 
-    Ok((viewer, collected, warnings))
+    Ok((viewer, unique_items, warnings))
 }
 
 /// Optional fallback to read a GitHub token from an already-authenticated local `gh` CLI.

@@ -4473,9 +4473,11 @@ fn test_v33_github_smart_radar_7dim_triage_dedup_snooze_notify_and_mcp() {
     let mut sec_bot = demo.iter().find(|x| x.number == 421).unwrap().clone();
     let muted_bot = evaluate_github_item(sec_bot.clone(), &cfg, None, chrono::Utc::now());
     assert_eq!(muted_bot.bucket, GitHubPriorityBucket::Muted);
+    assert!(muted_bot.reasons[0].contains("dependabot[bot]"), "Bot mute reason must show actual bot login");
     sec_bot.labels.push("security".into());
     let vetoed_bot = evaluate_github_item(sec_bot, &cfg, None, chrono::Utc::now());
     assert_ne!(vetoed_bot.bucket, GitHubPriorityBucket::Muted);
+    assert!(cfg.include_owned_repos, "Account-wide owned repo scanning must be enabled by default");
 
     // 3. Full Orchestrator pipeline: Demo triage -> 14-channel inbox dispatch -> Anti-spam dedup
     let ws = std::env::temp_dir().join(format!("xyz_gh_ws_{}", uuid::Uuid::new_v4()));
@@ -4512,6 +4514,17 @@ fn test_v33_github_smart_radar_7dim_triage_dedup_snooze_notify_and_mcp() {
     assert_eq!(orch.github_actionable_count(), 1);
     let _ = orch.mute_github_item("xyzcode-org/xyzcode#408", false).unwrap();
     assert_eq!(orch.github_actionable_count(), 2);
+    let _ = orch.reset_github_mutes_and_snoozes().unwrap();
+    assert_eq!(orch.github_actionable_count(), 3, "Resetting mutes/snoozes must restore full actionable queue");
+
+    // 5b. Batch P0 Steward handover prompt
+    let p0s: Vec<_> = snap1
+        .items
+        .iter()
+        .filter(|x| x.bucket == GitHubPriorityBucket::P0Critical)
+        .collect();
+    let batch_prompt = orch.build_github_batch_p0_prompt(&p0s);
+    assert!(batch_prompt.contains("批量处理全部 P0") && batch_prompt.contains("#412") && batch_prompt.contains("#408"));
 
     // 6. Token storage masking + repo watch/unwatch + Steward handover prompt
     let masked = orch.save_github_token("ghp_1234567890abcdef9999").unwrap();

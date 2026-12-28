@@ -270,6 +270,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) notify_show_github: bool,
     pub(crate) gh_token_input: String,
     pub(crate) gh_repo_input: String,
+    pub(crate) gh_user_input: String,
+    pub(crate) gh_search: String,
     pub(crate) gh_bucket_filter: String,
     pub(crate) gh_sync_busy: bool,
     pub(crate) gh_sync_rx: Option<
@@ -348,6 +350,7 @@ impl FocusDeckApp {
             let _ = orch.epistemic_recall(Some(&meta.bank_id), "PowerShell 踩坑 规则", None, 5, false);
         }
         let snap_github = std::env::var("FOCUSDECK_SNAPSHOT_GITHUB").ok().as_deref() == Some("1");
+        let gh_saved_user = orch.github_radar_config().username;
         if snap_github {
             let _ = orch.load_github_radar_demo(true);
         }
@@ -722,6 +725,8 @@ impl FocusDeckApp {
             notify_show_github: snap_github,
             gh_token_input: String::new(),
             gh_repo_input: String::new(),
+            gh_user_input: gh_saved_user,
+            gh_search: String::new(),
             gh_bucket_filter: "actionable".into(),
             gh_sync_busy: false,
             gh_sync_rx: None,

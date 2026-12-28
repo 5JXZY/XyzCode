@@ -7,9 +7,10 @@
 use super::FocusOrchestrator;
 use crate::companion::{CompanionAction, GeneAxis};
 use crate::github_radar::{
-    build_demo_github_items, build_steward_action_prompt, detect_github_repo_from_git,
-    fetch_live_github_items, triage_github_batch, try_read_gh_cli_token, GitHubItemState,
-    GitHubPriorityBucket, GitHubRadarConfig, GitHubRadarSnapshot, TriagedGitHubItem,
+    build_batch_p0_steward_prompt, build_demo_github_items, build_steward_action_prompt,
+    detect_github_repo_from_git, fetch_live_github_items, triage_github_batch,
+    try_read_gh_cli_token, GitHubItemState, GitHubPriorityBucket, GitHubRadarConfig,
+    GitHubRadarSnapshot, TriagedGitHubItem,
 };
 use crate::notify::NotifyEventKind;
 use anyhow::{anyhow, Result};
@@ -321,5 +322,20 @@ impl FocusOrchestrator {
 
     pub fn build_github_steward_prompt(&self, t: &TriagedGitHubItem) -> String {
         build_steward_action_prompt(t)
+    }
+
+    pub fn build_github_batch_p0_prompt(&self, p0_items: &[&TriagedGitHubItem]) -> String {
+        build_batch_p0_steward_prompt(p0_items)
+    }
+
+    /// Resets all user snoozes & permanent mutes while keeping notified anti-spam watermarks intact.
+    pub fn reset_github_mutes_and_snoozes(&self) -> Result<Option<GitHubRadarSnapshot>> {
+        let mut states = self.github_item_states();
+        for st in states.values_mut() {
+            st.muted_forever = false;
+            st.snoozed_until = None;
+        }
+        self.save_github_item_states(&states)?;
+        Ok(self.retriage_cached_github_snapshot())
     }
 }

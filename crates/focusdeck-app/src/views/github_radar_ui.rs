@@ -103,6 +103,7 @@ impl FocusDeckApp {
 
         let p0_n = snap.as_ref().map(|s| s.p0_count).unwrap_or(0);
         let p1_n = snap.as_ref().map(|s| s.p1_count).unwrap_or(0);
+        let p2_n = snap.as_ref().map(|s| s.p2_count).unwrap_or(0);
         let muted_n = snap.as_ref().map(|s| s.muted_count).unwrap_or(0);
         let total_n = snap.as_ref().map(|s| s.items.len()).unwrap_or(0);
 
@@ -216,6 +217,28 @@ impl FocusDeckApp {
                     }
                 });
 
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    studio_text_input(
+                        ui,
+                        p,
+                        &mut self.gh_user_input,
+                        "GitHub 用户名（留空自动通过 /user 识别）",
+                        false,
+                        (ui.available_width() - 92.0).max(120.0),
+                    );
+                    if btn_secondary(ui, p, "保存账号").clicked() {
+                        cfg.username = self.gh_user_input.trim().trim_start_matches('@').to_string();
+                        let _ = self.orch.save_github_radar_config(&cfg);
+                        let _ = self.orch.retriage_cached_github_snapshot();
+                        self.set_toast(if cfg.username.is_empty() {
+                            "已恢复为自动识别 GitHub 用户名".into()
+                        } else {
+                            format!("已保存 GitHub 用户名 @{}", cfg.username)
+                        });
+                    }
+                });
+
                 ui.add_space(8.0);
                 hairline_divider(ui, p);
                 ui.add_space(6.0);
@@ -283,6 +306,15 @@ impl FocusDeckApp {
                 ui.add_space(6.0);
 
                 let mut dirty = false;
+                if studio_toggle_row(
+                    ui,
+                    p,
+                    "全账号名下仓库自动巡检 (user:@me)",
+                    "自动兜底捕获你名下所有开源/私有仓的新进外部 PR 与 Issue，零漏网",
+                    &mut cfg.include_owned_repos,
+                ) {
+                    dirty = true;
+                }
                 if studio_toggle_row(
                     ui,
                     p,
@@ -397,15 +429,33 @@ impl FocusDeckApp {
                             Err(e) => self.set_toast(format!("演练失败: {}", e)),
                         }
                     }
+                    if p0_n >= 2
+                        && btn_secondary(ui, p, "→ 全部 P0 派主控")
+                            .on_hover_text("一键打包所有 P0 高危 PR/Issue 交给主控统一梳理与起草回复")
+                            .clicked()
+                    {
+                        if let Some(ref s) = snap {
+                            let p0s: Vec<_> = s
+                                .items
+                                .iter()
+                                .filter(|x| x.bucket == GitHubPriorityBucket::P0Critical)
+                                .collect();
+                            let prompt = self.orch.build_github_batch_p0_prompt(&p0s);
+                            self.tab = MainTab::Chat;
+                            self.send_chat_async(prompt, ctx);
+                            self.set_toast(format!("已批量派发 {} 条 P0 条目给主控处理！", p0s.len()));
+                        }
+                    }
                 });
                 ui.add_space(6.0);
 
-                // Bucket Filter Tabs
+                // Bucket Filter Tabs + Instant Search Box
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                     for &(id, lbl) in &[
                         ("actionable", &format!("待处理 ({})", p0_n + p1_n)),
                         ("p0", &format!("仅 P0 ({})", p0_n)),
+                        ("p2", &format!("P2 跟进 ({})", p2_n)),
                         ("all", &format!("全部 ({})", total_n)),
                         ("muted", &format!("已降噪 ({})", muted_n)),
                     ] {
@@ -419,8 +469,21 @@ impl FocusDeckApp {
                             self.gh_bucket_filter = id.to_string();
                         }
                     }
+                    if self.gh_bucket_filter == "muted" && muted_n > 0 && btn_ghost(ui, p, "↻ 恢复静音").clicked() {
+                        let _ = self.orch.reset_github_mutes_and_snoozes();
+                        self.set_toast("已重置所有延后与静音标记");
+                    }
                 });
-                ui.add_space(8.0);
+                ui.add_space(5.0);
+                studio_text_input(
+                    ui,
+                    p,
+                    &mut self.gh_search,
+                    "筛选仓库、#编号、标题或作者...",
+                    false,
+                    ui.available_width().max(160.0),
+                );
+                ui.add_space(7.0);
 
                 let Some(ref snap_data) = snap else {
                     ui.add(
@@ -436,17 +499,45 @@ impl FocusDeckApp {
                     return;
                 };
 
+                if !snap_data.api_warnings.is_empty() {
+                    Frame::NONE
+                        .fill(p.warning_surface)
+                        .corner_radius(CornerRadius::same(7))
+                        .stroke(Stroke::new(1.0_f32, p.warning_fg.gamma_multiply(0.35)))
+                        .inner_margin(Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("提示：{}", snap_data.api_warnings.join(" | ")))
+                                        .color(p.warning_fg)
+                                        .size(10.5),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+
+                let q_low = self.gh_search.trim().to_ascii_lowercase();
                 let shown: Vec<_> = snap_data
                     .items
                     .iter()
                     .filter(|it| match self.gh_bucket_filter.as_str() {
                         "p0" => it.bucket == GitHubPriorityBucket::P0Critical,
+                        "p2" => it.bucket == GitHubPriorityBucket::P2FollowUp,
                         "muted" => it.bucket == GitHubPriorityBucket::Muted,
                         "all" => true,
                         _ => matches!(
                             it.bucket,
                             GitHubPriorityBucket::P0Critical | GitHubPriorityBucket::P1ActionNeeded
                         ),
+                    })
+                    .filter(|it| {
+                        q_low.is_empty()
+                            || it.key.to_ascii_lowercase().contains(&q_low)
+                            || it.item.title.to_ascii_lowercase().contains(&q_low)
+                            || it.item.author.to_ascii_lowercase().contains(&q_low)
                     })
                     .take(12)
                     .collect();
@@ -494,14 +585,20 @@ impl FocusDeckApp {
                                                 Tone::Brand
                                             },
                                         );
-                                        pill_badge(ui, p, &t.overlook_risk_label, if t.ball_in_my_court { Tone::Warning } else { Tone::Neutral });
-                                        ui.label(
-                                            RichText::new(format!("{} · 静置 {}h", t.key, t.idle_hours))
-                                                .monospace()
-                                                .color(p.fg_subtle)
-                                                .size(10.2),
+                                        pill_badge(
+                                            ui,
+                                            p,
+                                            &t.overlook_risk_label,
+                                            if t.ball_in_my_court { Tone::Warning } else { Tone::Neutral },
                                         );
                                     });
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(format!("{} · @{} · 静置 {}h", t.key, t.item.author, t.idle_hours))
+                                            .monospace()
+                                            .color(p.fg_subtle)
+                                            .size(10.2),
+                                    );
                                     ui.add_space(4.0);
                                     ui.add(
                                         egui::Label::new(
