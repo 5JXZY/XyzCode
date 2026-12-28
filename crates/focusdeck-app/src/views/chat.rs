@@ -285,14 +285,16 @@ impl FocusDeckApp {
 
         let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
         let pii_h = if self.show_pii_popover { 74.0 } else { 0.0 };
-        let pop_h = if self.show_composer_params {
-            82.0
-        } else if self.show_composer_attach {
+        let pop_h = if self.show_composer_lenses {
+            let extra = (if self.lens_popover_quick_compound { 38.0 } else { 0.0 })
+                + (if self.lens_popover_ablation_line.is_some() { 26.0 } else { 0.0 });
+            356.0 + extra
+        } else if self.show_composer_params || self.show_composer_attach {
             38.0
         } else {
             0.0
         };
-        let strip_h = if !is_fresh_welcome || !self.chat_input.trim().is_empty() {
+        let strip_h = if !self.show_composer_lenses && (!is_fresh_welcome || !self.chat_input.trim().is_empty()) {
             40.0
         } else {
             0.0
@@ -506,7 +508,13 @@ impl FocusDeckApp {
 
                         // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero visual bloat!)
                         if is_fresh_welcome {
-                            ui.add_space(if no_providers && self.onboarding_dismissed { 18.0 } else { 72.0 });
+                            ui.add_space(if self.show_composer_lenses {
+                                6.0
+                            } else if no_providers && self.onboarding_dismissed {
+                                18.0
+                            } else {
+                                72.0
+                            });
                             ui.vertical_centered(|ui| {
                                 let active_logo = if self.dark_mode {
                                     self.logo_dark_tex.as_ref().or(self.logo_light_tex.as_ref())

@@ -189,7 +189,7 @@ impl FocusDeckApp {
                                 });
                                 ui.add_space(3.0);
                                 ui.label(
-                                    RichText::new(format!("适用：{}", l.when_to_use))
+                                    RichText::new(format!("大白话：{} · 举例：{}", l.plain_tagline, l.example_zh))
                                         .color(p.fg_muted)
                                         .size(11.3),
                                 );

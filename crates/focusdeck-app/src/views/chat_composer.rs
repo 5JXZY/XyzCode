@@ -447,71 +447,320 @@ impl FocusDeckApp {
                             self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
                         }
                     });
-                    ui.add_space(5.0);
-                    hairline_divider(ui, p);
-                    ui.add_space(5.0);
-                    let lens_st = self.orch.active_cognitive_lenses();
-                    let custom_lenses = self.orch.list_custom_lenses();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                        ui.label(RichText::new("思维透镜:").color(p.fg_subtle).size(10.8));
-                        for l in focusdeck_core::cognitive_lens::builtin_cognitive_lenses() {
-                            let is_active = lens_st.turn_lens.as_deref() == Some(l.id)
-                                || lens_st.base_lens.as_deref() == Some(l.id);
-                            let r = if is_active {
-                                btn_accent(ui, p, l.name)
-                            } else {
-                                btn_ghost(ui, p, l.name)
-                            };
-                            if r.on_hover_text(format!("{} — {}", l.motto, l.when_to_use)).clicked() {
-                                let next = if lens_st.turn_lens.as_deref() == Some(l.id) {
-                                    None
+                });
+            ui.add_space(4.0);
+        }
+
+        // Dedicated In-Composer Plain-Language Cognitive Lens Popover (`✦ 思维 ▾`)
+        if self.show_composer_lenses {
+            let lens_st = self.orch.active_cognitive_lenses();
+            let custom_lenses = self.orch.list_custom_lenses();
+            let scenarios = focusdeck_core::cognitive_lens::lens_scenario_presets();
+            let active_sc_recs: &[&str] = self
+                .lens_popover_scenario
+                .as_deref()
+                .and_then(|sid| scenarios.iter().find(|s| s.id == sid))
+                .map(|s| s.recommended_ids)
+                .unwrap_or(&[]);
+
+            Frame::NONE
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(12))
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .shadow(egui::Shadow {
+                    offset: [0, 4],
+                    blur: if p.is_dark { 18 } else { 14 },
+                    spread: 0,
+                    color: if p.is_dark {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+                    } else {
+                        Color32::from_rgba_unmultiplied(15, 23, 42, 18)
+                    },
+                })
+                .inner_margin(Margin::symmetric(11, 7))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+
+                        // Row 1: Plain-Language Scenario Quick-Filter ("想做什么？") + Auto-Suggest + Ablation + Close
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                            ui.label(RichText::new("想做什么？").color(p.fg).strong().size(11.4));
+                            for sc in scenarios {
+                                let sel = self.lens_popover_scenario.as_deref() == Some(sc.id);
+                                let r = if sel {
+                                    btn_accent(ui, p, sc.label)
                                 } else {
-                                    Some(l.id)
+                                    btn_ghost(ui, p, sc.label)
                                 };
-                                let _ = self.orch.set_turn_cognitive_lens(next);
-                                self.set_toast(if next.is_some() {
-                                    format!("已启用本轮思维透镜：{}（{}）", l.name, l.motto)
-                                } else {
-                                    "已取消本轮思维透镜".into()
-                                });
+                                if r.clicked() {
+                                    self.lens_popover_scenario = if sel { None } else { Some(sc.id.to_string()) };
+                                }
                             }
-                        }
-                        for cl in &custom_lenses {
-                            let is_active = lens_st.turn_lens.as_deref() == Some(cl.id.as_str())
-                                || lens_st.base_lens.as_deref() == Some(cl.id.as_str());
-                            let r = if is_active {
-                                btn_accent(ui, p, &cl.name)
-                            } else {
-                                btn_ghost(ui, p, &cl.name)
-                            };
-                            if r.on_hover_text(&cl.motto).clicked() {
-                                let next = if lens_st.turn_lens.as_deref() == Some(cl.id.as_str()) {
-                                    None
-                                } else {
-                                    Some(cl.id.as_str())
-                                };
-                                let _ = self.orch.set_turn_cognitive_lens(next);
-                                self.set_toast(if next.is_some() {
-                                    format!("已启用自定义透镜：{}", cl.name)
-                                } else {
-                                    "已取消本轮思维透镜".into()
-                                });
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "×").on_hover_text("收起思维面板").clicked() {
+                                    self.show_composer_lenses = false;
+                                }
+                                if btn_ghost(ui, p, "⚡ 消融")
+                                    .on_hover_text("一键运行 0-Token 规则消融体检，检查冗余旧规与漏防红线")
+                                    .clicked()
+                                {
+                                    let rep = self.orch.run_rule_ablation_audit();
+                                    self.lens_popover_ablation_line = Some(format!(
+                                        "消融体检：共审计 {} 条 · 保留 {} · 建议删减 {} · 建议转硬Hook {}（可省 ~{} tok）",
+                                        rep.total_audited,
+                                        rep.keep_count,
+                                        rep.prune_count,
+                                        rep.hook_upgrade_count,
+                                        rep.estimated_tokens_reclaimable
+                                    ));
+                                }
+                                let mut auto_on = lens_st.auto_suggest;
+                                if ui
+                                    .checkbox(&mut auto_on, RichText::new("智能推荐").size(10.8))
+                                    .on_hover_text("打字命中报错/学习/批量场景时自动轻提示可用原理")
+                                    .changed()
+                                {
+                                    let _ = self.orch.set_lens_auto_suggest(auto_on);
+                                }
+                            });
+                        });
+
+                        ui.add_space(4.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(4.0);
+
+                        // Row 2: 3-Column Plain-Language Grid (All 9 Principles Visible at a Glance, 0 Scrolling!)
+                        let mut hovered_this_frame: Option<String> = None;
+                        ui.columns(3, |cols| {
+                            for (cidx, stage) in focusdeck_core::cognitive_lens::LensStage::all().iter().enumerate() {
+                                let col = &mut cols[cidx];
+                                col.label(
+                                    RichText::new(stage.short_title())
+                                        .color(p.fg_subtle)
+                                        .strong()
+                                        .size(10.8),
+                                );
+                                col.add_space(4.0);
+                                for l in focusdeck_core::cognitive_lens::lenses_by_stage(*stage) {
+                                    let is_turn = lens_st.turn_lens.as_deref() == Some(l.id);
+                                    let is_base = lens_st.base_lens.as_deref() == Some(l.id);
+                                    let is_rec = active_sc_recs.contains(&l.id);
+                                    let card_fill = if is_turn || is_base {
+                                        p.card_selected
+                                    } else if is_rec {
+                                        p.accent_surface
+                                    } else {
+                                        p.card_elevated
+                                    };
+                                    let card_stroke = if is_turn || is_base || is_rec {
+                                        Stroke::new(1.1_f32, p.accent)
+                                    } else {
+                                        Stroke::new(1.0_f32, p.border)
+                                    };
+                                    let mut pin_clicked = false;
+                                    let frame_out = Frame::NONE
+                                        .fill(card_fill)
+                                        .corner_radius(CornerRadius::same(7))
+                                        .stroke(card_stroke)
+                                        .inner_margin(Margin::symmetric(7, 4))
+                                        .show(col, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    let dot_txt = if is_turn || is_base { "● " } else { "" };
+                                                    ui.label(
+                                                        RichText::new(format!("{}{}", dot_txt, l.name))
+                                                            .color(if is_turn || is_base { p.accent_fg } else { p.fg })
+                                                            .strong()
+                                                            .size(11.6),
+                                                    );
+                                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                        let pin_lbl = if is_base { "常驻✓" } else { "常驻" };
+                                                        let pin_btn = ui.add(
+                                                            egui::Button::new(
+                                                                RichText::new(pin_lbl)
+                                                                    .color(if is_base { p.accent_fg } else { p.fg_subtle })
+                                                                    .size(9.6),
+                                                            )
+                                                            .fill(if is_base { p.accent_surface } else { Color32::TRANSPARENT })
+                                                            .stroke(Stroke::NONE)
+                                                            .corner_radius(CornerRadius::same(4)),
+                                                        );
+                                                        if pin_btn
+                                                            .on_hover_text("设为跨轮常驻底色（每轮自动生效）")
+                                                            .clicked()
+                                                        {
+                                                            pin_clicked = true;
+                                                        }
+                                                    });
+                                                });
+                                                ui.label(
+                                                    RichText::new(l.plain_tagline)
+                                                        .color(p.fg_muted)
+                                                        .size(10.3),
+                                                );
+                                            });
+                                        });
+                                    let resp = frame_out
+                                        .response
+                                        .interact(egui::Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.hovered() {
+                                        hovered_this_frame = Some(l.id.to_string());
+                                    }
+                                    if pin_clicked {
+                                        let next = if is_base { None } else { Some(l.id) };
+                                        let _ = self.orch.set_base_cognitive_lens(next);
+                                        self.set_toast(if next.is_some() {
+                                            format!("已设「{}」为常驻思维底色", l.name)
+                                        } else {
+                                            format!("已取消「{}」常驻底色", l.name)
+                                        });
+                                    } else if resp.clicked() {
+                                        let next = if is_turn { None } else { Some(l.id) };
+                                        let _ = self.orch.set_turn_cognitive_lens(next);
+                                        self.show_composer_lenses = false;
+                                        self.set_toast(if next.is_some() {
+                                            format!("已选本轮思维：{} — {}", l.name, l.plain_tagline)
+                                        } else {
+                                            "已取消本轮思维透镜".into()
+                                        });
+                                    }
+                                    col.add_space(3.0);
+                                }
                             }
+                        });
+                        if hovered_this_frame.is_some() {
+                            self.lens_popover_hover_id = hovered_this_frame;
                         }
-                        if btn_ghost(ui, p, "图鉴与消融 →").clicked() {
-                            self.show_composer_params = false;
-                            self.tab = MainTab::Bank;
-                            self.bank_show_lenses = true;
-                            self.bank_show_epistemic = false;
+
+                        // Row 3: Dynamic 1-Line Plain-Language Example Strip ("举个例子")
+                        let preview_id = self
+                            .lens_popover_hover_id
+                            .as_deref()
+                            .or(lens_st.turn_lens.as_deref())
+                            .or(lens_st.base_lens.as_deref())
+                            .or_else(|| active_sc_recs.first().copied());
+                        let example_text = preview_id
+                            .and_then(focusdeck_core::cognitive_lens::find_lens_by_id)
+                            .map(|l| format!("举个例子（{}）：{}", l.name, l.example_zh))
+                            .unwrap_or_else(|| {
+                                "提示：鼠标移到任意原理上看真实举例；单击立即用于本轮，点「常驻」设为每轮默认底色。".into()
+                            });
+                        ui.add_space(3.0);
+                        Frame::NONE
+                            .fill(p.tab_strip)
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(9, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("✦").color(p.accent_fg).strong().size(10.8));
+                                    ui.label(RichText::new(example_text).color(p.fg_muted).size(10.7));
+                                });
+                            });
+
+                        // Optional 1-line inline Ablation audit result
+                        if let Some(ref ab_line) = self.lens_popover_ablation_line.clone() {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(ui, p, "消融体检", Tone::Warning);
+                                ui.label(RichText::new(ab_line).color(p.fg_muted).size(10.6));
+                                if btn_ghost(ui, p, "去处理 →").clicked() {
+                                    self.show_composer_lenses = false;
+                                    self.tab = MainTab::Bank;
+                                    self.bank_show_lenses = true;
+                                    self.bank_show_epistemic = false;
+                                    crate::widgets::set_collapsible_sections_open(ctx, &["xyz_lens_ablation_lab"], true);
+                                }
+                            });
+                        }
+
+                        ui.add_space(5.0);
+
+                        // Row 4: Golden 2-Lens Combos + Custom Lenses + Inline Quick Compound Add
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                            ui.label(RichText::new("黄金搭档:").color(p.fg_subtle).size(10.6));
+                            for cb in focusdeck_core::cognitive_lens::lens_combo_presets() {
+                                if btn_secondary(ui, p, cb.label)
+                                    .on_hover_text(cb.desc)
+                                    .clicked()
+                                {
+                                    let _ = self.orch.set_base_cognitive_lens(Some(cb.base_id));
+                                    let _ = self.orch.set_turn_cognitive_lens(Some(cb.turn_id));
+                                    self.show_composer_lenses = false;
+                                    self.set_toast(format!("已套用{}：{}", cb.label, cb.desc));
+                                }
+                            }
+                            for cl in &custom_lenses {
+                                let sel = lens_st.turn_lens.as_deref() == Some(cl.id.as_str());
+                                let r = if sel { btn_accent(ui, p, &cl.name) } else { btn_ghost(ui, p, &cl.name) };
+                                if r.on_hover_text(&cl.motto).clicked() {
+                                    let next = if sel { None } else { Some(cl.id.as_str()) };
+                                    let _ = self.orch.set_turn_cognitive_lens(next);
+                                    self.show_composer_lenses = false;
+                                }
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "全部图鉴 →").clicked() {
+                                    self.show_composer_lenses = false;
+                                    self.tab = MainTab::Bank;
+                                    self.bank_show_lenses = true;
+                                    self.bank_show_epistemic = false;
+                                }
+                                if (if self.lens_popover_quick_compound {
+                                    btn_accent(ui, p, "+ 记复利")
+                                } else {
+                                    btn_ghost(ui, p, "+ 记复利")
+                                })
+                                .on_hover_text("在对话框里直接记一条跨模型永久生效的复利原则")
+                                .clicked()
+                                {
+                                    self.lens_popover_quick_compound = !self.lens_popover_quick_compound;
+                                }
+                                if (lens_st.turn_lens.is_some() || lens_st.base_lens.is_some())
+                                    && btn_ghost(ui, p, "清空已选").clicked()
+                                {
+                                    let _ = self.orch.set_turn_cognitive_lens(None);
+                                    let _ = self.orch.set_base_cognitive_lens(None);
+                                    self.set_toast("已清空常驻与本轮思维透镜");
+                                }
+                            });
+                        });
+
+                        // Optional 1-line inline Quick Compound Handbook input (zero page switch!)
+                        if self.lens_popover_quick_compound {
+                            ui.add_space(5.0);
+                            ui.horizontal(|ui| {
+                                let te = studio_text_input(
+                                    ui,
+                                    p,
+                                    &mut self.lens_popover_quick_input,
+                                    "输入 40 字内个人复利原则（如：修 Bug 必须先给最小复现再改代码）...",
+                                    false,
+                                    (ui.available_width() - 88.0).max(120.0),
+                                );
+                                let enter = te.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                                if (enter || btn_accent(ui, p, "存入复利").clicked())
+                                    && !self.lens_popover_quick_input.trim().is_empty()
+                                {
+                                    let txt = std::mem::take(&mut self.lens_popover_quick_input);
+                                    let title: String = txt.chars().take(10).collect();
+                                    let _ = self.orch.add_compound_rule(title, "compound", txt);
+                                    let _ = self.orch.sync_compound_handbook_to_workspace();
+                                    self.lens_popover_quick_compound = false;
+                                    self.set_toast("已写入个人复利手册并同步 .xyzcode/rules/compound-handbook.md（+4 XP）");
+                                }
+                            });
                         }
                     });
                 });
             ui.add_space(4.0);
         }
 
-        // L0 Zero-Token Real-Time Cognitive Lens Suggestion Strip (single slot above composer!)
-        if show_lens_strip {
+        // L0 Zero-Token Real-Time Cognitive Lens Suggestion Strip (hidden while lens popover is already open!)
+        if show_lens_strip && !self.show_composer_lenses {
             Frame::NONE
                 .fill(p.card)
                 .corner_radius(CornerRadius::same(9))
@@ -641,6 +890,7 @@ impl FocusDeckApp {
                             self.show_composer_attach = !self.show_composer_attach;
                             if self.show_composer_attach {
                                 self.show_composer_params = false;
+                                self.show_composer_lenses = false;
                             }
                         }
 
@@ -712,34 +962,7 @@ impl FocusDeckApp {
                                 spd.context_pct
                             ));
 
-                        // Quiet active cognitive lens badge (ONLY visible when active!)
-                        let active_lens = self.orch.active_cognitive_lenses();
-                        let custom_ls = self.orch.list_custom_lenses();
-                        if let Some(ref tid) = active_lens.turn_lens {
-                            if let Some((_, name, motto, _)) =
-                                focusdeck_core::cognitive_lens::resolve_any_lens(tid, &custom_ls)
-                            {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!("✦ {} ×", name))
-                                                .color(p.accent_fg)
-                                                .size(10.6),
-                                        )
-                                        .fill(p.accent_surface)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(6)),
-                                    )
-                                    .on_hover_text(format!("本轮思维透镜：{}（点击取消）", motto))
-                                    .clicked()
-                                {
-                                    let _ = self.orch.set_turn_cognitive_lens(None);
-                                    self.set_toast("已取消本轮思维透镜");
-                                }
-                            }
-                        }
-
-                        // Bottom-Right: Send CTA + quiet Params + Mode toggle
+                        // Bottom-Right: Send CTA + quiet Params + Mode + Dedicated `✦ 思维` Slot (always 1 button!)
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let has_text = !self.chat_input.trim().is_empty();
                             if is_busy {
@@ -806,12 +1029,13 @@ impl FocusDeckApp {
                                 .corner_radius(CornerRadius::same(6)),
                             );
                             if params_btn
-                                .on_hover_text("展开执行参数与 9 大思维透镜（算力 / 推理 / 脱敏 / 步数 / 思维法）")
+                                .on_hover_text("展开执行参数（算力档位 / 推理深度 / 隐私脱敏 / 最大步数）")
                                 .clicked()
                             {
                                 self.show_composer_params = !self.show_composer_params;
                                 if self.show_composer_params {
                                     self.show_composer_attach = false;
+                                    self.show_composer_lenses = false;
                                 }
                             }
 
@@ -838,6 +1062,55 @@ impl FocusDeckApp {
                                 } else {
                                     "已切换：常驻管家（支持后台拆单隔离）"
                                 });
+                            }
+
+                            // Dedicated 1-Slot In-Dialog Cognitive Lens Button (`✦ 思维 ▾` / `✦ 第一性 ▾` / `✦ 第一性 +1 ▾`)
+                            let lens_st = self.orch.active_cognitive_lenses();
+                            let custom_ls = self.orch.list_custom_lenses();
+                            let turn_name = lens_st
+                                .turn_lens
+                                .as_deref()
+                                .and_then(|id| focusdeck_core::cognitive_lens::resolve_any_lens(id, &custom_ls))
+                                .map(|(_, n, _, _)| n);
+                            let base_name = lens_st
+                                .base_lens
+                                .as_deref()
+                                .and_then(|id| focusdeck_core::cognitive_lens::resolve_any_lens(id, &custom_ls))
+                                .map(|(_, n, _, _)| n);
+                            let has_any_lens = turn_name.is_some() || base_name.is_some();
+                            let lens_btn_lbl = match (&turn_name, &base_name) {
+                                (Some(t), Some(b)) if t != b => format!("✦ {} +1 ▾", truncate_chars(t, 4)),
+                                (Some(t), _) => format!("✦ {} ▾", truncate_chars(t, 5)),
+                                (None, Some(b)) => format!("✦ {} ▾", truncate_chars(b, 5)),
+                                (None, None) => "✦ 思维 ▾".into(),
+                            };
+                            let lens_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(lens_btn_lbl)
+                                        .color(if self.show_composer_lenses || has_any_lens {
+                                            p.accent_fg
+                                        } else {
+                                            p.fg_muted
+                                        })
+                                        .size(11.0),
+                                )
+                                .fill(if self.show_composer_lenses || has_any_lens {
+                                    p.accent_surface
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(6)),
+                            );
+                            if lens_btn
+                                .on_hover_text("直接在对话框选择 9 大经典思维法、黄金搭档、记复利或做消融体检")
+                                .clicked()
+                            {
+                                self.show_composer_lenses = !self.show_composer_lenses;
+                                if self.show_composer_lenses {
+                                    self.show_composer_params = false;
+                                    self.show_composer_attach = false;
+                                }
                             }
                         });
                     });

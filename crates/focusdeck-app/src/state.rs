@@ -258,6 +258,12 @@ pub(crate) struct FocusDeckApp {
     pub(crate) show_expert_strip: bool,
     pub(crate) show_composer_attach: bool,
     pub(crate) show_composer_params: bool,
+    pub(crate) show_composer_lenses: bool,
+    pub(crate) lens_popover_scenario: Option<String>,
+    pub(crate) lens_popover_hover_id: Option<String>,
+    pub(crate) lens_popover_quick_compound: bool,
+    pub(crate) lens_popover_quick_input: String,
+    pub(crate) lens_popover_ablation_line: Option<String>,
 
     // Task Oracle & Speculative Next-Move Queue input state
     pub(crate) oracle_target_id: String,
@@ -754,6 +760,16 @@ impl FocusDeckApp {
             show_expert_strip: false,
             show_composer_attach: false,
             show_composer_params: false,
+            show_composer_lenses: std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1"),
+            lens_popover_scenario: if std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1") {
+                Some("debug".into())
+            } else {
+                None
+            },
+            lens_popover_hover_id: None,
+            lens_popover_quick_compound: false,
+            lens_popover_quick_input: String::new(),
+            lens_popover_ablation_line: None,
             oracle_target_id: "coordinator".into(),
             oracle_move_cond: MoveCondition::OnSuccess,
             oracle_move_prompt: String::new(),
@@ -926,9 +942,12 @@ impl FocusDeckApp {
                 let arg = parts.collect::<Vec<_>>().join(" ");
                 let trimmed = arg.trim();
                 if trimmed.is_empty() {
-                    self.tab = MainTab::Bank;
-                    self.bank_show_lenses = true;
-                    self.bank_show_epistemic = false;
+                    self.tab = MainTab::Chat;
+                    self.show_composer_lenses = !self.show_composer_lenses;
+                    if self.show_composer_lenses {
+                        self.show_composer_params = false;
+                        self.show_composer_attach = false;
+                    }
                 } else if matches!(trimmed, "off" | "clear" | "关" | "清除") {
                     let _ = self.orch.set_turn_cognitive_lens(None);
                     self.set_toast("已清除本轮思维透镜");

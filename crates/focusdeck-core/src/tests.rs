@@ -4725,8 +4725,14 @@ fn test_v34_cognitive_lens_l0_guidance_and_compound_handbook() {
         LensStage,
     };
 
-    // 1. 9 principles strictly organized into 3 stages (3 + 3 + 3)
+    // 1. 9 principles strictly organized into 3 stages (3 + 3 + 3), each with plain tagline & concrete example
     assert_eq!(builtin_cognitive_lenses().len(), 9);
+    for l in builtin_cognitive_lenses() {
+        assert!(!l.plain_tagline.trim().is_empty());
+        assert!(!l.example_zh.trim().is_empty());
+    }
+    assert_eq!(crate::cognitive_lens::lens_scenario_presets().len(), 5);
+    assert_eq!(crate::cognitive_lens::lens_combo_presets().len(), 3);
     for st in LensStage::all() {
         assert_eq!(lenses_by_stage(*st).len(), 3);
     }

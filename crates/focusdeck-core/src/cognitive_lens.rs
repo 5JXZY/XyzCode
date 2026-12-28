@@ -55,9 +55,85 @@ pub struct CognitiveLens {
     pub name: &'static str,
     pub slash_alias: &'static str,
     pub motto: &'static str,
+    /// <= 12-char everyday plain Chinese subtitle so anyone understands at a glance.
+    pub plain_tagline: &'static str,
+    /// Concrete 1-sentence real-world example shown dynamically on hover.
+    pub example_zh: &'static str,
     pub when_to_use: &'static str,
     pub prompt_contract: &'static str,
     pub quick_action_prompt: &'static str,
+}
+
+/// Plain-language scenario filter ("我现在想做什么？") highlighting matching lenses.
+#[derive(Debug, Clone, Copy)]
+pub struct LensScenarioPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub recommended_ids: &'static [&'static str],
+}
+
+/// Curated 2-lens golden combo (1 base + 1 turn) for zero-friction beginners.
+#[derive(Debug, Clone, Copy)]
+pub struct LensComboPreset {
+    pub label: &'static str,
+    pub base_id: &'static str,
+    pub turn_id: &'static str,
+    pub desc: &'static str,
+}
+
+pub fn lens_scenario_presets() -> &'static [LensScenarioPreset] {
+    static SCENARIOS: &[LensScenarioPreset] = &[
+        LensScenarioPreset {
+            id: "debug",
+            label: "修报错",
+            recommended_ids: &["first_principles", "feynman"],
+        },
+        LensScenarioPreset {
+            id: "learn",
+            label: "学懂它",
+            recommended_ids: &["feynman", "pyramid"],
+        },
+        LensScenarioPreset {
+            id: "refactor",
+            label: "精简重构",
+            recommended_ids: &["occams_razor", "cross_validation"],
+        },
+        LensScenarioPreset {
+            id: "batch",
+            label: "批量活",
+            recommended_ids: &["mvp", "pareto"],
+        },
+        LensScenarioPreset {
+            id: "verify",
+            label: "验收把关",
+            recommended_ids: &["cross_validation", "ablation", "compound"],
+        },
+    ];
+    SCENARIOS
+}
+
+pub fn lens_combo_presets() -> &'static [LensComboPreset] {
+    static COMBOS: &[LensComboPreset] = &[
+        LensComboPreset {
+            label: "修Bug搭档",
+            base_id: "pyramid",
+            turn_id: "first_principles",
+            desc: "常驻金字塔（先给结论）+ 本轮第一性（先复现抓根因）",
+        },
+        LensComboPreset {
+            label: "深学搭档",
+            base_id: "feynman",
+            turn_id: "pyramid",
+            desc: "常驻费曼（大白话讲透）+ 本轮金字塔（按层次理脉络）",
+        },
+        LensComboPreset {
+            label: "合入搭档",
+            base_id: "occams_razor",
+            turn_id: "cross_validation",
+            desc: "常驻奥卡姆（删冗余抽象）+ 本轮交叉验证（独立盲审）",
+        },
+    ];
+    COMBOS
 }
 
 /// Persisted active lens selection (Occam's Razor: max 1 base + 1 turn lens).
@@ -124,6 +200,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "第一性原理",
             slash_alias: "/第一性",
             motto: "回到事物的本质",
+            plain_tagline: "先复现找真根因，不瞎猜",
+            example_zh: "修 Bug 时不让 AI 看一眼报错就乱改；要求它先跑出复现、抓到真正原因、拿实测结果说话。",
             when_to_use: "修 Bug、排查报错、定位隐蔽根因时，拒绝顺着报错表象瞎猜",
             prompt_contract: "【思维透镜·第一性原理】严禁顺着报错表象猜测。必须先在原环境复现问题、定位真实根因、拿实测运行结果验证修复；回复严格区分「已核实事实」与「待验证推断」。",
             quick_action_prompt: "请按【第一性原理】重新排查：先给出最小复现步骤与真实根因，再提供修复，并严格分开写出「已核实事实」与「待验证推断」。",
@@ -135,6 +213,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "费曼学习法",
             slash_alias: "/费曼",
             motto: "讲不明白，就是没想明白",
+            plain_tagline: "大白话讲透，绕不圆有坑",
+            example_zh: "把复杂代码或新知识当成讲给外行朋友听，不用专业黑话；哪里绕不圆，往往就藏着 Bug。",
             when_to_use: "学习新技术、读懂复杂代码、合入前检查方案是否存在逻辑漏洞",
             prompt_contract: "【思维透镜·费曼学习法】禁用晦涩术语堆砌，用外行也能听懂的大白话与直观类比讲清核心逻辑与改动链路；主动标出逻辑中可能绕不圆的脆弱点，并在文末给出 1 个检验理解的小问题。",
             quick_action_prompt: "请按【费曼学习法】把上面的方案/改动用大白话重新讲一遍：不堆术语，讲清输入→处理→结果，并诚实指出最容易藏坑的一处。",
@@ -146,6 +226,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "奥卡姆剃刀",
             slash_alias: "/奥卡姆",
             motto: "如无必要，勿增实体",
+            plain_tagline: "能复用能删，绝不乱加层",
+            example_zh: "AI 天生爱加代码不爱删；开启后它会先找仓库现成实现复用，能删就删、绝不多包无用抽象。",
             when_to_use: "重构、代码瘦身、合入前自检，防止 AI 多包一层无用抽象或假想兼容",
             prompt_contract: "【思维透镜·奥卡姆剃刀】如无必要，勿增实体。改动前先检查仓库是否有现成实现可直接复用；尽量少引入新概念、少包装抽象层、少改文件，能复用不新写，能删除不保留冗余分支。",
             quick_action_prompt: "请拿【奥卡姆剃刀】审视刚才的改动：哪些抽象层、分支或文件可以删掉或直接复用现有实现？给出最简最小改动方案。",
@@ -157,6 +239,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "金字塔原理",
             slash_alias: "/金字塔",
             motto: "先说结论，再讲依据",
+            plain_tagline: "先说结论，再讲 3 件事",
+            example_zh: "告别一大段过程流水账：第一句直接给结论，后面只讲「做了什么 / 还剩什么 / 下步计划」。",
             when_to_use: "派发复杂需求、做架构拆解、要求高效进度汇报时避免过程流水账",
             prompt_contract: "【思维透镜·金字塔原理】先定顶层原则再逐层拆解；汇报第一句必须直接给出核心结论，随后只回答三件事：1) 做了什么 2) 还剩什么 3) 整体计划，严禁流水账。",
             quick_action_prompt: "请按【金字塔原理】重整方案：首句给核心结论，随后分三段简述「做了什么 / 还剩什么 / 整体计划」。",
@@ -168,6 +252,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "二八法则",
             slash_alias: "/二八",
             motto: "关键少数决定大部分结果",
+            plain_tagline: "只问大风险，小事直通",
+            example_zh: "不用一遍遍回「按推荐」：只让 AI 在合主干、删数据、对外发送前停下问你，其余可回滚操作直接做。",
             when_to_use: "长任务推进时减少反复确认，只把不可逆高风险动作留给人工拍板",
             prompt_contract: "【思维透镜·二八法则】聚焦 20% 关键不可逆风险（合主干、删数据、对外发送、破坏性变更）提前停下请我拍板；其余 80% 可回滚的常规改动与测试按推荐方案直接推进，不必反复请示。",
             quick_action_prompt: "请按【二八法则】推进：可回滚常规项按推荐直接完成，仅列出需要我拍板的不可逆关键决策项。",
@@ -179,6 +265,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "最小可行原则",
             slash_alias: "/mvp",
             motto: "先用最小代价验证方向",
+            plain_tagline: "先出 2 个小样，对路再放量",
+            example_zh: "批量改几十个文件、生图或跑评测前，先让它只做 2–3 个小样给你看一页预览，确认对路再全量干。",
             when_to_use: "批量修改、批量生成、重型重构或长评测前，先抽样看效果再放量",
             prompt_contract: "【思维透镜·最小可行原则】面对批量或高成本任务，严禁一次性全量铺开。先用最小代价跑出 2–3 个代表性小样并输出一页清晰预览，等我确认方向无误后再批量放量。",
             quick_action_prompt: "请按【最小可行原则】先只做 2 个代表性小样给我看一页预览，确认方向对路后再全量推进。",
@@ -190,6 +278,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "交叉验证",
             slash_alias: "/盲审",
             motto: "不能既当裁判员又当运动员",
+            plain_tagline: "另开视角盲审，不信自夸",
+            example_zh: "写代码的窗口自己验收常会放水；开启后强制独立挑刺，不参考原结论，对照需求和 Diff 重新验真。",
             when_to_use: "关键改动合入前、高风险修复验收时，要求完全独立视角盲审",
             prompt_contract: "【思维透镜·交叉验证】切换为完全独立的盲审裁判视角：严禁盲信先前的自证结论，直接对照原始需求、边界用例与实际 Diff/运行输出逐条验真，重点挑出隐藏缺陷与放水测试。",
             quick_action_prompt: "请切换【交叉验证·独立盲审】视角：不要参考之前的乐观结论，完全独立地从需求、边界条件和真实 Diff 重新核验隐患。",
@@ -201,6 +291,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "消融实验",
             slash_alias: "/消融",
             motto: "拿掉一个部分，看它到底有没有用",
+            plain_tagline: "拿掉旧规测真假，没用删",
+            example_zh: "规则写太长不知哪条管用？逐条假设拿掉：拿掉后效果不变的直接删，文字管不住的改成脚本硬锁。",
             when_to_use: "清理膨胀的规则/提示词/配置，或判断某项复杂机制是否真的带来收益",
             prompt_contract: "【思维透镜·消融实验】对现有规则、依赖或配置做减法评估：逐项假设拿掉它后的真实影响——拿掉后效果不变的果断删除；文字反复强调仍管不住的，建议升级为确定性脚本或代码硬锁。",
             quick_action_prompt: "请做一次【消融实验】审计：列出当前方案/规则中拿掉也不影响效果的冗余项，以及必须转为代码硬约束的项。",
@@ -212,6 +304,8 @@ pub fn builtin_cognitive_lenses() -> &'static [CognitiveLens] {
             name: "复利效应",
             slash_alias: "/复利",
             motto: "同一纠正说两次就沉淀成规则",
+            plain_tagline: "纠正两次，写进永久手册",
+            example_zh: "同一个毛病提醒 AI 两次就提炼成一句 40 字原则存进复利手册；以后换任何模型都自动遵守，不用重教。",
             when_to_use: "踩完坑、纠偏完成后，提炼一条跨模型永久复用的简短原则",
             prompt_contract: "【思维透镜·复利效应】在解决当前问题后，额外提炼 1 条不超过 40 字、跨模型通用的个人复利原则（触发条件 + 动作准则），方便我一键存入个人复利手册。",
             quick_action_prompt: "请按【复利效应】总结本次排障/纠偏：提炼 1 条 40 字以内、以后换任何模型都能直接生效的通用原则。",
