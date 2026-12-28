@@ -421,7 +421,13 @@ impl FocusOrchestrator {
                 if let Ok(mut hb) = self.0.live_heartbeat.lock() {
                     hb.clear();
                 }
+                if let Ok(mut t0) = self.0.live_turn_started.lock() {
+                    *t0 = None;
+                }
             }
+        }
+        if let Ok(mut t0) = self.live_turn_started.lock() {
+            *t0 = Some(std::time::Instant::now());
         }
         let _busy_guard = CoordinatorBusyGuard(Arc::clone(self));
         self.send_chat_inner(content, user_images, external_cli, command_id, 0)

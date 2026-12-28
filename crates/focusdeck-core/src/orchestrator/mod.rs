@@ -113,6 +113,7 @@ pub struct FocusOrchestrator {
     pub aci_chars_saved: AtomicU64,
     pub streaming_preview: Mutex<String>,
     pub streaming_reasoning: Arc<Mutex<String>>,
+    pub live_turn_started: Mutex<Option<std::time::Instant>>,
     pub live_tool_calls: Arc<Mutex<Vec<ToolCallRecord>>>,
     pub live_plan_steps: Arc<Mutex<Vec<PlanStep>>>,
     pub live_heartbeat: Mutex<String>,
@@ -220,6 +221,7 @@ impl FocusOrchestrator {
             aci_chars_saved: AtomicU64::new(0),
             streaming_preview: Mutex::new(String::new()),
             streaming_reasoning: Arc::new(Mutex::new(String::new())),
+            live_turn_started: Mutex::new(None),
             live_tool_calls: Arc::new(Mutex::new(Vec::new())),
             live_plan_steps: Arc::new(Mutex::new(Vec::new())),
             live_heartbeat: Mutex::new(String::new()),
@@ -1476,6 +1478,54 @@ impl FocusOrchestrator {
             tr.trigger_preview(now, late_night)
         } else {
             crate::wellness::WellnessTracker::new(now).trigger_preview(now, late_night)
+        }
+    }
+
+    /// Computes live streaming TPS (while generating) or exact last-turn TPS + context waterline
+    /// for the bottom composer model switcher & TPS telemetry bar.
+    pub fn model_speed_snapshot(&self) -> crate::types::ModelSpeedSnapshot {
+        let wl = self.context_waterline();
+        let context_pct = (wl.ratio * 100.0).round().clamp(0.0, 100.0) as u32;
+
+        if self.coordinator_busy.load(std::sync::atomic::Ordering::SeqCst) {
+            let started = self.live_turn_started.lock().ok().and_then(|g| *g);
+            if let Some(t0) = started {
+                let secs = t0.elapsed().as_secs_f64();
+                let body_chars = self.streaming_preview.lock().map(|s| s.chars().count()).unwrap_or(0);
+                let think_chars = self.streaming_reasoning.lock().map(|s| s.chars().count()).unwrap_or(0);
+                let est_tok = ((body_chars + think_chars) as f64 / 2.2).round() as u64;
+                let tps = if secs >= 0.15 && est_tok > 0 { est_tok as f64 / secs } else { 0.0 };
+                return crate::types::ModelSpeedSnapshot {
+                    tps,
+                    is_live: true,
+                    cache_hit_pct: 0,
+                    context_pct,
+                    last_duration_ms: (secs * 1000.0) as u64,
+                    last_completion_tokens: est_tok,
+                };
+            }
+        }
+
+        let last_tm = self
+            .store
+            .list_messages(COORDINATOR_SESSION_ID, true, 12)
+            .into_iter()
+            .rev()
+            .find_map(|m| if m.role == "assistant" { m.turn_metrics } else { None });
+        if let Some(tm) = last_tm {
+            crate::types::ModelSpeedSnapshot {
+                tps: tm.tokens_per_sec(),
+                is_live: false,
+                cache_hit_pct: tm.cache_hit_pct(),
+                context_pct,
+                last_duration_ms: tm.duration_ms,
+                last_completion_tokens: tm.completion_tokens,
+            }
+        } else {
+            crate::types::ModelSpeedSnapshot {
+                context_pct,
+                ..Default::default()
+            }
         }
     }
 }

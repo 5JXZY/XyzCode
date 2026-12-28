@@ -276,6 +276,26 @@ impl TurnMetrics {
             ((self.cached_tokens as f64 / total_in as f64) * 100.0).round() as u32
         }
     }
+
+    /// Output throughput in tokens/sec (`tok/s`) for this turn.
+    pub fn tokens_per_sec(&self) -> f64 {
+        if self.duration_ms < 10 || self.completion_tokens == 0 {
+            0.0
+        } else {
+            self.completion_tokens as f64 / (self.duration_ms as f64 / 1000.0)
+        }
+    }
+}
+
+/// Real-time & last-turn model throughput snapshot rendered right beside the bottom model switcher.
+#[derive(Debug, Clone, Default)]
+pub struct ModelSpeedSnapshot {
+    pub tps: f64,
+    pub is_live: bool,
+    pub cache_hit_pct: u32,
+    pub context_pct: u32,
+    pub last_duration_ms: u64,
+    pub last_completion_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

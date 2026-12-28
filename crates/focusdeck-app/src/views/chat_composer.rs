@@ -302,8 +302,34 @@ impl FocusDeckApp {
             ui.add_space(6.0);
         }
 
-        // Progressive Disclosure: only surface live Mind-Read / "猜你下一招" once the user has started typing or chatting!
-        if !is_fresh_welcome || !self.chat_input.trim().is_empty() {
+        // Pre-evaluate L0 Cognitive Lens suggestion so at most 1 calm strip ever sits above the composer!
+        let changed_files_n = self.diff_cache.2.len();
+        let changed_lines_n: usize = self.diff_cache.2.iter().map(|d| d.additions + d.deletions).sum();
+        let lens_guidance = self
+            .orch
+            .suggest_cognitive_lenses(&self.chat_input, changed_files_n, changed_lines_n);
+        let lens_st_now = self.orch.active_cognitive_lenses();
+        let unapplied_sugs: Vec<_> = lens_guidance
+            .suggestions
+            .iter()
+            .filter(|s| {
+                lens_st_now.turn_lens.as_deref() != Some(s.lens_id.as_str())
+                    && lens_st_now.base_lens.as_deref() != Some(s.lens_id.as_str())
+            })
+            .collect();
+        let hint_key = format!(
+            "{}:{}:{}",
+            lens_guidance.category_hint,
+            unapplied_sugs.first().map(|s| s.lens_id.as_str()).unwrap_or(""),
+            lens_guidance.compound_candidate.is_some()
+        );
+        let has_draft_text = !self.chat_input.trim().is_empty();
+        let show_lens_strip = (!unapplied_sugs.is_empty() || lens_guidance.compound_candidate.is_some())
+            && self.lens_hint_dismissed_key != hint_key
+            && (has_draft_text || !is_fresh_welcome);
+
+        // Progressive Disclosure: show Mind-Read "猜你下一招" ONLY when lens strip isn't occupying the single slot!
+        if !show_lens_strip && (!is_fresh_welcome || has_draft_text) {
             self.render_live_mind_read_bar(ui, p, is_busy);
         }
 
@@ -461,32 +487,8 @@ impl FocusDeckApp {
             ui.add_space(4.0);
         }
 
-        // L0 Zero-Token Real-Time Cognitive Lens Suggestion Strip (calmly hidden when idle!)
-        let changed_files_n = self.diff_cache.2.len();
-        let changed_lines_n: usize = self.diff_cache.2.iter().map(|d| d.additions + d.deletions).sum();
-        let lens_guidance = self
-            .orch
-            .suggest_cognitive_lenses(&self.chat_input, changed_files_n, changed_lines_n);
-        let lens_st_now = self.orch.active_cognitive_lenses();
-        let unapplied_sugs: Vec<_> = lens_guidance
-            .suggestions
-            .iter()
-            .filter(|s| {
-                lens_st_now.turn_lens.as_deref() != Some(s.lens_id.as_str())
-                    && lens_st_now.base_lens.as_deref() != Some(s.lens_id.as_str())
-            })
-            .collect();
-        let hint_key = format!(
-            "{}:{}:{}",
-            lens_guidance.category_hint,
-            unapplied_sugs.first().map(|s| s.lens_id.as_str()).unwrap_or(""),
-            lens_guidance.compound_candidate.is_some()
-        );
-        let has_draft_text = !self.chat_input.trim().is_empty();
-        if (!unapplied_sugs.is_empty() || lens_guidance.compound_candidate.is_some())
-            && self.lens_hint_dismissed_key != hint_key
-            && (has_draft_text || !is_fresh_welcome)
-        {
+        // L0 Zero-Token Real-Time Cognitive Lens Suggestion Strip (single slot above composer!)
+        if show_lens_strip {
             Frame::NONE
                 .fill(p.card)
                 .corner_radius(CornerRadius::same(9))
@@ -600,12 +602,13 @@ impl FocusDeckApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
 
-                        // 1. Clean `+ 附件` toggle (images / clipboard / screenshot / dispatch worker)
+                        // 1. Familiar Bottom-Left: Compact `+` attach toggle
                         let att_btn = ui.add(
                             egui::Button::new(
-                                RichText::new("+ 附件")
+                                RichText::new("+")
                                     .color(if self.show_composer_attach { p.accent_fg } else { p.fg_muted })
-                                    .size(11.2),
+                                    .strong()
+                                    .size(13.0),
                             )
                             .fill(if self.show_composer_attach { p.accent_surface } else { Color32::TRANSPARENT })
                             .stroke(Stroke::NONE)
@@ -618,56 +621,76 @@ impl FocusDeckApp {
                             }
                         }
 
-                        // 2. Interaction Mode toggle (`管家` / `直聊`)
-                        let cur_mode = self.orch.mode();
-                        let mode_lbl = if cur_mode == InteractionMode::Steward {
-                            "管家 ▾"
-                        } else {
-                            "直聊 ▾"
-                        };
-                        let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
-                        if chrome_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
-                            .on_hover_text("切换：常驻管家（自动拆单隔离） / 单线直聊（零开销快答）")
-                            .clicked()
-                        {
-                            let next = if cur_mode == InteractionMode::Steward {
-                                InteractionMode::Direct
-                            } else {
-                                InteractionMode::Steward
-                            };
-                            let _ = self.orch.set_mode(next);
-                            self.set_toast(if next == InteractionMode::Direct {
-                                "已切换：单线直聊（零开销直答）"
-                            } else {
-                                "已切换：常驻管家（支持后台拆单隔离）"
-                            });
-                        }
-
-                        // 3. Clean `调参 ▾` toggle (compute level / reasoning / PII shield / step cap / cognitive lens)
-                        let pii_on = self.orch.pii_shield_enabled();
-                        let active_lens = self.orch.active_cognitive_lenses();
-                        let params_lbl = if pii_on { "调参 ●" } else { "调参 ▾" };
-                        let params_btn = ui.add(
-                            egui::Button::new(
-                                RichText::new(params_lbl)
-                                    .color(if self.show_composer_params || pii_on { p.accent_fg } else { p.fg_muted })
-                                    .size(11.2),
+                        // 2. Familiar Bottom-Left Model Switcher (aligned with mainstream AI workbench muscle memory!)
+                        let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
+                        let all_provs = self.orch.store.list_providers();
+                        let active_prov = all_provs
+                            .iter()
+                            .find(|x| x.is_default)
+                            .or_else(|| all_provs.first());
+                        let active_model = active_prov
+                            .map(|x| truncate_chars(&x.default_model, 16))
+                            .unwrap_or_else(|| "选择模型".into());
+                        let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
+                        egui::ComboBox::from_id_salt("xyz_model_combo")
+                            .width(118.0)
+                            .selected_text(
+                                RichText::new(if self.selected_cli.is_empty() {
+                                    active_model
+                                } else {
+                                    format!("CLI:{}", self.selected_cli)
+                                })
+                                .color(p.fg)
+                                .size(11.4),
                             )
-                            .fill(if self.show_composer_params { p.accent_surface } else { Color32::TRANSPARENT })
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6)),
-                        );
-                        if params_btn
-                            .on_hover_text("展开执行参数与 9 大思维透镜（算力 / 推理 / 脱敏 / 步数 / 思维法）")
-                            .clicked()
-                        {
-                            self.show_composer_params = !self.show_composer_params;
-                            if self.show_composer_params {
-                                self.show_composer_attach = false;
-                            }
-                        }
+                            .show_ui(ui, |ui| {
+                                if all_provs.is_empty() {
+                                    if ui.selectable_label(self.selected_cli.is_empty(), "去配置模型 API Key...").clicked() {
+                                        self.selected_cli.clear();
+                                        self.tab = MainTab::Providers;
+                                    }
+                                } else {
+                                    for pr in &all_provs {
+                                        let sel = self.selected_cli.is_empty() && pr.id == active_prov_id;
+                                        let lbl = format!("{} · {}", pr.name, pr.default_model);
+                                        if ui.selectable_label(sel, lbl).clicked() {
+                                            self.selected_cli.clear();
+                                            let _ = self.orch.set_default_provider(&pr.id);
+                                            self.set_toast(format!("已切换主力模型：{} ({})", pr.name, pr.default_model));
+                                        }
+                                    }
+                                }
+                                for d in drivers.iter().filter(|d| d.installed) {
+                                    ui.selectable_value(&mut self.selected_cli, d.id.clone(), format!("CLI: {}", d.name));
+                                }
+                                ui.separator();
+                                if ui.button("⚙ 管理模型与本机 CLI...").clicked() {
+                                    self.tab = MainTab::Providers;
+                                }
+                            });
 
-                        // Quiet active cognitive lens badge (ONLY visible when a lens is active — 0 clutter when idle!)
+                        // 3. Real-Time / Last-Turn TPS & Context Telemetry right beside the Model Switcher!
+                        let spd = self.orch.model_speed_snapshot();
+                        let tps_text = if spd.is_live && spd.tps > 0.0 {
+                            format!("⚡ {:.1} tok/s · {}%", spd.tps, spd.context_pct)
+                        } else if spd.tps > 0.0 {
+                            format!("{:.1} tok/s · {}%", spd.tps, spd.context_pct)
+                        } else {
+                            format!("-- tok/s · {}%", spd.context_pct)
+                        };
+                        let tps_color = if spd.is_live { p.accent_fg } else { p.fg_subtle };
+                        ui.label(RichText::new(tps_text).monospace().color(tps_color).size(10.6))
+                            .on_hover_text(format!(
+                                "实时模型吞吐 (TPS) 与上下文水位\n输出速度: {:.1} tok/s · 上轮产出: {} tok · 耗时: {:.2}s\n提示词缓存命中: {}% · 上下文水位: {}%",
+                                spd.tps,
+                                spd.last_completion_tokens,
+                                spd.last_duration_ms as f64 / 1000.0,
+                                spd.cache_hit_pct,
+                                spd.context_pct
+                            ));
+
+                        // Quiet active cognitive lens badge (ONLY visible when active!)
+                        let active_lens = self.orch.active_cognitive_lenses();
                         if let Some(ref tid) = active_lens.turn_lens {
                             if let Some(l) = focusdeck_core::cognitive_lens::find_lens_by_id(tid) {
                                 if ui
@@ -675,7 +698,7 @@ impl FocusDeckApp {
                                         egui::Button::new(
                                             RichText::new(format!("✦ {} ×", l.name))
                                                 .color(p.accent_fg)
-                                                .size(10.8),
+                                                .size(10.6),
                                         )
                                         .fill(p.accent_surface)
                                         .stroke(Stroke::NONE)
@@ -690,10 +713,10 @@ impl FocusDeckApp {
                             }
                         }
 
+                        // Bottom-Right: Send CTA + quiet Params + Mode toggle
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let has_text = !self.chat_input.trim().is_empty();
                             if is_busy {
-                                // v2.1: Explicit Instant Abort / Stop Generation Button (Stream Abort)
                                 if btn_secondary(ui, p, "■ 停止")
                                     .on_hover_text("立即安全中止当前流式生成与工具循环，保留已输出内容")
                                     .clicked()
@@ -701,7 +724,6 @@ impl FocusDeckApp {
                                     self.orch.cancel_coordinator_turn();
                                     self.set_toast("已发送停止信号，正在安全收尾本轮生成…");
                                 }
-                                // Mid-Flight Enter-Steer: steer running agent at next tool boundary without aborting!
                                 let steer_cnt = self.orch.pending_steer_count();
                                 let steer_lbl = if steer_cnt > 0 {
                                     format!("插话 ({})", steer_cnt)
@@ -719,7 +741,6 @@ impl FocusDeckApp {
                                         self.set_toast(format!("已注入中途纠偏 (Steer #{})，将在下一工具步自动生效！", n));
                                     }
                                 }
-                                // Zero-Friction Speculative Pre-Queue while model is thinking!
                                 if btn_secondary(ui, p, "预排 +1")
                                     .on_hover_text("不等本轮结束，挂入本轮绿灯后的自动连招队列")
                                     .clicked()
@@ -745,52 +766,53 @@ impl FocusDeckApp {
                                 }
                             }
 
-                            let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
-                            let all_provs = self.orch.store.list_providers();
-                            let active_prov = all_provs
-                                .iter()
-                                .find(|x| x.is_default)
-                                .or_else(|| all_provs.first());
-                            let active_model = active_prov
-                                .map(|x| truncate_chars(&x.default_model, 11))
-                                .unwrap_or_else(|| "BYOK".into());
-                            let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
-                            egui::ComboBox::from_id_salt("xyz_model_combo")
-                                .width(68.0)
-                                .selected_text(
-                                    RichText::new(if self.selected_cli.is_empty() {
-                                        active_model
-                                    } else {
-                                        format!("CLI:{}", self.selected_cli)
-                                    })
-                                    .color(p.fg_muted)
-                                    .size(11.2),
+                            // Quiet `调参 ▾` toggle
+                            let pii_on = self.orch.pii_shield_enabled();
+                            let params_lbl = if pii_on { "调参 ●" } else { "调参 ▾" };
+                            let params_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(params_lbl)
+                                        .color(if self.show_composer_params || pii_on { p.accent_fg } else { p.fg_muted })
+                                        .size(11.0),
                                 )
-                                .show_ui(ui, |ui| {
-                                    if all_provs.is_empty() {
-                                        if ui.selectable_label(self.selected_cli.is_empty(), "去配置 BYOK 模型...").clicked() {
-                                            self.selected_cli.clear();
-                                            self.tab = MainTab::Providers;
-                                        }
-                                    } else {
-                                        for pr in &all_provs {
-                                            let sel = self.selected_cli.is_empty() && pr.id == active_prov_id;
-                                            let lbl = format!("{} · {}", pr.name, pr.default_model);
-                                            if ui.selectable_label(sel, lbl).clicked() {
-                                                self.selected_cli.clear();
-                                                let _ = self.orch.set_default_provider(&pr.id);
-                                                self.set_toast(format!("已切换主力模型：{} ({})", pr.name, pr.default_model));
-                                            }
-                                        }
-                                    }
-                                    for d in drivers.iter().filter(|d| d.installed) {
-                                        ui.selectable_value(&mut self.selected_cli, d.id.clone(), format!("CLI: {}", d.name));
-                                    }
-                                    ui.separator();
-                                    if ui.button("⚙ 管理模型与 CLI...").clicked() {
-                                        self.tab = MainTab::Providers;
-                                    }
+                                .fill(if self.show_composer_params { p.accent_surface } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(6)),
+                            );
+                            if params_btn
+                                .on_hover_text("展开执行参数与 9 大思维透镜（算力 / 推理 / 脱敏 / 步数 / 思维法）")
+                                .clicked()
+                            {
+                                self.show_composer_params = !self.show_composer_params;
+                                if self.show_composer_params {
+                                    self.show_composer_attach = false;
+                                }
+                            }
+
+                            // Quiet Mode toggle (`管家 ▾` / `直聊 ▾`)
+                            let cur_mode = self.orch.mode();
+                            let mode_lbl = if cur_mode == InteractionMode::Steward {
+                                "管家 ▾"
+                            } else {
+                                "直聊 ▾"
+                            };
+                            let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
+                            if chrome_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
+                                .on_hover_text("切换：常驻管家（自动拆单隔离） / 单线直聊（零开销快答）")
+                                .clicked()
+                            {
+                                let next = if cur_mode == InteractionMode::Steward {
+                                    InteractionMode::Direct
+                                } else {
+                                    InteractionMode::Steward
+                                };
+                                let _ = self.orch.set_mode(next);
+                                self.set_toast(if next == InteractionMode::Direct {
+                                    "已切换：单线直聊（零开销直答）"
+                                } else {
+                                    "已切换：常驻管家（支持后台拆单隔离）"
                                 });
+                            }
                         });
                     });
                 });

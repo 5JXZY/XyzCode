@@ -273,13 +273,6 @@ impl FocusDeckApp {
         }
 
         // Inner padded chat stream + optional `/side` drawer + bottom-docked Minimalist Composer
-        let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
-        let pii_h = if self.show_pii_popover { 74.0 } else { 0.0 };
-        let pop_h = if self.show_composer_attach || self.show_composer_params { 36.0 } else { 0.0 };
-        let composer_h = 138.0 + pii_h + pop_h;
-        let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 28.0).max(96.0);
-        // XyzCode fix: default to showing ONLY active-part messages (`!show_archived_chat`),
-        // so `/new-part` genuinely clears visual clutter while keeping 1-click history expand!
         let active_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
         let all_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 160);
         let archived_hidden_count = all_msgs.len().saturating_sub(active_msgs.len());
@@ -289,6 +282,23 @@ impl FocusDeckApp {
             active_msgs
         };
         let is_fresh_welcome = !is_busy && msgs.iter().all(|m| m.role != "user");
+
+        let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
+        let pii_h = if self.show_pii_popover { 74.0 } else { 0.0 };
+        let pop_h = if self.show_composer_params {
+            82.0
+        } else if self.show_composer_attach {
+            38.0
+        } else {
+            0.0
+        };
+        let strip_h = if !is_fresh_welcome || !self.chat_input.trim().is_empty() {
+            40.0
+        } else {
+            0.0
+        };
+        let composer_h = 136.0 + pii_h + pop_h + strip_h;
+        let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 24.0).max(96.0);
 
         // Spacious centered editorial column when in single-pane focus mode (works at any resolution, 1080p -> 4K!)
         let pad_x: f32 = if !self.split_diff_open && pane_w > 800.0 {
@@ -494,9 +504,9 @@ impl FocusDeckApp {
                         }
                         ui.add_space(8.0);
 
-                        // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero technical clutter!)
+                        // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero visual bloat!)
                         if is_fresh_welcome {
-                            ui.add_space(if no_providers && !self.onboarding_dismissed { 10.0 } else { 42.0 });
+                            ui.add_space(if no_providers && self.onboarding_dismissed { 18.0 } else { 72.0 });
                             ui.vertical_centered(|ui| {
                                 let active_logo = if self.dark_mode {
                                     self.logo_dark_tex.as_ref().or(self.logo_light_tex.as_ref())
@@ -595,71 +605,93 @@ impl FocusDeckApp {
                             ui.add_space(18.0);
                         }
 
-                        // Quiet monochrome inline API Key setup (clean single-row 5 presets + 更多 link)
-                        if no_providers && !self.onboarding_dismissed {
-                            Frame::NONE
-                                .fill(p.card)
-                                .corner_radius(CornerRadius::same(10))
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .inner_margin(Margin::symmetric(12, 10))
-                                .show(ui, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new("连接主力模型 (BYOK)").color(p.fg).strong().size(12.2));
-                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                if btn_ghost(ui, p, "×").clicked() {
-                                                    self.onboarding_dismissed = true;
+                        // Restrained 1-line BYOK whisper bar (expands inline form ONLY when user clicks!)
+                        if no_providers {
+                            if !self.onboarding_dismissed {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(2.0);
+                                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(dr.center(), 3.0, p.warning);
+                                    ui.label(
+                                        RichText::new("尚未连接模型 API Key · 可点击下方模型栏切换或在此快速填入")
+                                            .color(p.fg_subtle)
+                                            .size(11.4),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if btn_ghost(ui, p, "更多模型 →").clicked() {
+                                            self.tab = MainTab::Providers;
+                                        }
+                                        if btn_secondary(ui, p, "快捷填入 Key").clicked() {
+                                            self.onboarding_dismissed = true;
+                                        }
+                                    });
+                                });
+                                ui.add_space(8.0);
+                            } else {
+                                Frame::NONE
+                                    .fill(p.card)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new("快捷连接主力模型 (BYOK)").color(p.fg).strong().size(12.2));
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    if btn_ghost(ui, p, "收起").clicked() {
+                                                        self.onboarding_dismissed = false;
+                                                    }
+                                                    if btn_ghost(ui, p, "更多模型 →").clicked() {
+                                                        self.tab = MainTab::Providers;
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(6.0);
+                                            let presets = provider_presets();
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                                                for (i, pr) in presets.iter().take(5).enumerate() {
+                                                    let active = self.ob_preset_idx == i;
+                                                    let short_name = match pr.name {
+                                                        "Google Gemini" => "Gemini",
+                                                        other => other,
+                                                    };
+                                                    let r = if active {
+                                                        btn_primary(ui, p, short_name)
+                                                    } else {
+                                                        btn_secondary(ui, p, short_name)
+                                                    };
+                                                    if r.clicked() {
+                                                        self.ob_preset_idx = i;
+                                                    }
                                                 }
-                                                if btn_ghost(ui, p, "更多模型 →").clicked() {
-                                                    self.tab = MainTab::Providers;
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                let pr = &presets[self.ob_preset_idx];
+                                                let hint = if pr.requires_key { "粘贴 API Key (sk-...)" } else { "Ollama 离线可直接激活" };
+                                                studio_text_input(ui, p, &mut self.ob_api_key, hint, true, (ui.available_width() - 82.0).max(120.0));
+                                                let ok = !pr.requires_key || !self.ob_api_key.trim().is_empty();
+                                                if btn_primary_kbd(ui, p, "激活", None, ok).clicked() && ok {
+                                                    let _ = self.orch.save_provider(
+                                                        pr.kind,
+                                                        pr.name.into(),
+                                                        pr.base_url.into(),
+                                                        self.ob_api_key.clone(),
+                                                        pr.default_model.into(),
+                                                        pr.fast_model.into(),
+                                                        true,
+                                                    );
+                                                    self.ob_api_key.clear();
+                                                    self.onboarding_dismissed = false;
+                                                    self.set_toast(format!("已激活 {} ({})", pr.name, pr.default_model));
                                                 }
                                             });
                                         });
-                                        ui.add_space(6.0);
-                                        let presets = provider_presets();
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-                                            for (i, pr) in presets.iter().take(5).enumerate() {
-                                                let active = self.ob_preset_idx == i;
-                                                let short_name = match pr.name {
-                                                    "Google Gemini" => "Gemini",
-                                                    other => other,
-                                                };
-                                                let r = if active {
-                                                    btn_primary(ui, p, short_name)
-                                                } else {
-                                                    btn_secondary(ui, p, short_name)
-                                                };
-                                                if r.clicked() {
-                                                    self.ob_preset_idx = i;
-                                                }
-                                            }
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            let pr = &presets[self.ob_preset_idx];
-                                            let hint = if pr.requires_key { "粘贴 API Key (sk-...)" } else { "Ollama 离线可直接激活" };
-                                            studio_text_input(ui, p, &mut self.ob_api_key, hint, true, (ui.available_width() - 82.0).max(120.0));
-                                            let ok = !pr.requires_key || !self.ob_api_key.trim().is_empty();
-                                            if btn_primary_kbd(ui, p, "激活", None, ok).clicked() && ok {
-                                                let _ = self.orch.save_provider(
-                                                    pr.kind,
-                                                    pr.name.into(),
-                                                    pr.base_url.into(),
-                                                    self.ob_api_key.clone(),
-                                                    pr.default_model.into(),
-                                                    pr.fast_model.into(),
-                                                    true,
-                                                );
-                                                self.ob_api_key.clear();
-                                                self.onboarding_dismissed = true;
-                                                self.set_toast(format!("已激活 {} ({})", pr.name, pr.default_model));
-                                            }
-                                        });
                                     });
-                                });
-                            ui.add_space(12.0);
+                                ui.add_space(12.0);
+                            }
                         }
 
                         if !is_fresh_welcome {

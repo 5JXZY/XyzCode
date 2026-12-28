@@ -93,7 +93,7 @@ pub fn app_rail_icon_btn(
     resp.on_hover_text(tooltip).clicked()
 }
 
-/// XyzCode signature sidebar Bot/Agent row (28x28 rounded avatar badge + title + 1-line subtitle + right meta/dot).
+/// Sleek single-row 34px sidebar navigation item (icon + crisp title + quiet right badge/dot; full summary on hover).
 pub fn chrome_nav_row(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -107,8 +107,11 @@ pub fn chrome_nav_row(
     active: bool,
 ) -> bool {
     let width = ui.available_width();
-    let height = 44.0;
+    let height = 34.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
         let bg = if active {
@@ -118,29 +121,26 @@ pub fn chrome_nav_row(
         } else {
             Color32::TRANSPARENT
         };
-        if active {
-            let sh = rect.translate(Vec2::new(0.0, 1.0));
-            pnt.rect_filled(sh, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 40 } else { 14 }));
-        }
-        pnt.rect_filled(rect, CornerRadius::same(10), bg);
+        pnt.rect_filled(rect, CornerRadius::same(8), bg);
         if active {
             pnt.rect_stroke(
                 rect,
-                CornerRadius::same(10),
+                CornerRadius::same(8),
                 Stroke::new(1.0_f32, p.border),
                 egui::StrokeKind::Inside,
             );
         }
 
-        // 28x28 crisp unified frosted squircle icon well (no clashing rainbow letter badges!)
+        // Clean 22x22 icon well (lightweight, high scannability, zero heavy boxes)
         let av_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 8.0, rect.center().y - 14.0),
-            Vec2::splat(28.0),
+            egui::pos2(rect.left() + 8.0, rect.center().y - 11.0),
+            Vec2::splat(22.0),
         );
-        let icon_well_bg = if active { p.accent_surface } else { p.card_elevated };
         let icon_col = if active { p.accent } else { p.fg_muted };
         let _ = (avatar_bg, avatar_fg);
-        pnt.rect_filled(av_rect, CornerRadius::same(8), icon_well_bg);
+        if active {
+            pnt.rect_filled(av_rect, CornerRadius::same(6), p.accent_surface);
+        }
         let mapped_icon = match monogram {
             "FD" => NavIcon::Layers,
             "WK" => NavIcon::List,
@@ -151,44 +151,48 @@ pub fn chrome_nav_row(
         };
         paint_icon(pnt, av_rect.center(), mapped_icon, icon_col);
 
-        let text_x = av_rect.right() + 9.0;
-        let meta_reserve = if right_meta.is_empty() { 14.0 } else { (right_meta.chars().count() as f32 * 8.0 + 18.0).clamp(28.0, 62.0) };
+        let text_x = av_rect.right() + 8.0;
+        let dot_reserve = if status_dot.is_some() { 18.0 } else { 8.0 };
+        let meta_reserve = if right_meta.is_empty() {
+            dot_reserve
+        } else {
+            (right_meta.chars().count() as f32 * 7.5 + dot_reserve + 10.0).clamp(32.0, 68.0)
+        };
         let max_text_w = (rect.right() - text_x - meta_reserve).max(54.0);
         let title_str = truncate_chars(title, (max_text_w / 7.5) as usize);
-        let sub_reserve = if status_dot.is_some() { 32.0 } else { 14.0 };
-        let sub_str = truncate_chars(subtitle, ((rect.right() - text_x - sub_reserve).max(48.0) / 7.2) as usize);
 
         pnt.text(
-            egui::pos2(text_x, rect.top() + 14.0),
+            egui::pos2(text_x, rect.center().y),
             egui::Align2::LEFT_CENTER,
             title_str,
-            egui::FontId::proportional(12.6),
-            p.fg,
+            egui::FontId::proportional(12.5),
+            if active { p.fg } else { p.fg_muted },
         );
-        pnt.text(
-            egui::pos2(text_x, rect.top() + 30.0),
-            egui::Align2::LEFT_CENTER,
-            sub_str,
-            egui::FontId::proportional(10.8),
-            p.fg_subtle,
-        );
+
+        let right_cursor = if let Some(dot) = status_dot {
+            let c = egui::pos2(rect.right() - 11.0, rect.center().y);
+            pnt.circle_filled(c, 4.6, dot.gamma_multiply(0.18));
+            pnt.circle_filled(c, 2.7, dot);
+            rect.right() - 20.0
+        } else {
+            rect.right() - 8.0
+        };
 
         if !right_meta.is_empty() {
             pnt.text(
-                egui::pos2(rect.right() - 8.0, rect.top() + 14.0),
+                egui::pos2(right_cursor, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 right_meta,
-                egui::FontId::proportional(10.4),
+                egui::FontId::proportional(10.2),
                 if status_dot.is_some() { p.accent_fg } else { p.fg_subtle },
             );
         }
-        if let Some(dot) = status_dot {
-            // Crisp calm status indicator dot with subtle halo (never a clipped spinning arc!)
-            let c = egui::pos2(rect.right() - 12.0, rect.top() + 30.0);
-            pnt.circle_filled(c, 5.2, dot.gamma_multiply(0.20));
-            pnt.circle_filled(c, 3.0, dot);
-        }
     }
+    let resp = if !subtitle.is_empty() {
+        resp.on_hover_text(subtitle)
+    } else {
+        resp
+    };
     resp.clicked()
 }
 

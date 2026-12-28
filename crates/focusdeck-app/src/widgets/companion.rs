@@ -823,17 +823,17 @@ pub fn companion_sidebar_habitat(
     if !st.adopted {
         Frame::NONE
             .fill(p.card)
-            .corner_radius(CornerRadius::same(14))
+            .corner_radius(CornerRadius::same(10))
             .stroke(Stroke::new(1.0_f32, p.border))
-            .inner_margin(Margin::symmetric(10, 8))
+            .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                     paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
                     paint_species_creature(
                         ui.painter(),
                         rect.center(),
-                        13.0,
+                        9.0,
                         &sp,
                         0.35,
                         CompanionAction::Idle,
@@ -843,21 +843,19 @@ pub fn companion_sidebar_habitat(
                         false,
                         false,
                     );
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("领养数码蛋").color(p.fg).strong().size(11.6));
-                        ui.label(RichText::new("10 系 · 240 种形态").color(p.fg_subtle).size(10.0));
-                    });
+                    ui.label(RichText::new("数码蛋伴侣").color(p.fg_muted).size(11.4))
+                        .on_hover_text("10 系手工釉艺 · 240 种进化形态，陪你专注与休息");
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("选蛋").color(p.accent_fg).strong().size(10.8),
+                                    RichText::new("领养").color(p.accent_fg).size(10.6),
                                 )
                                 .fill(p.accent_surface)
-                                .stroke(Stroke::new(1.0_f32, p.accent_border))
-                                .corner_radius(CornerRadius::same(7)),
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(6)),
                             )
-                            .on_hover_text("挑选你的专属手工釉艺典藏数码蛋")
+                            .on_hover_text("挑选你的专属典藏数码蛋")
                             .clicked()
                         {
                             evt = CompanionHabitatEvent::OpenAdopt;
