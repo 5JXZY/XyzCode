@@ -261,12 +261,21 @@ pub(crate) struct FocusDeckApp {
     pub(crate) wf_criteria: String,
     pub(crate) wf_checks: String,
 
-    // Notify channel & inbox state
+    // Notify channel, inbox & v3.3 GitHub Smart Radar state
     pub(crate) ch_spec_idx: usize,
     pub(crate) ch_name: String,
     pub(crate) ch_fields: HashMap<String, String>,
     pub(crate) ch_two_way: bool,
     pub(crate) notify_only_unread: bool,
+    pub(crate) notify_show_github: bool,
+    pub(crate) gh_token_input: String,
+    pub(crate) gh_repo_input: String,
+    pub(crate) gh_bucket_filter: String,
+    pub(crate) gh_sync_busy: bool,
+    pub(crate) gh_sync_rx: Option<
+        std::sync::mpsc::Receiver<Result<focusdeck_core::github_radar::GitHubRadarSnapshot, String>>,
+    >,
+    pub(crate) gh_last_auto_poll: Option<std::time::Instant>,
 
     // Optional native GPU snapshot hook (env FOCUSDECK_SNAPSHOT_OUT)
     pub(crate) snapshot_out: Option<String>,
@@ -338,17 +347,25 @@ impl FocusDeckApp {
             );
             let _ = orch.epistemic_recall(Some(&meta.bank_id), "PowerShell 踩坑 规则", None, 5, false);
         }
-        let initial_tab = match std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() {
-            Some("cockpit") => MainTab::Cockpit,
-            Some("workers") => MainTab::Workers,
-            Some("goldmines") => MainTab::Goldmines,
-            Some("workflows") => MainTab::Workflows,
-            Some("notify") => MainTab::Notify,
-            Some("brain") => MainTab::Bank,
-            Some("providers") => MainTab::Providers,
-            Some("bank") => MainTab::Bank,
-            Some("gateway") => MainTab::Gateway,
-            _ => MainTab::Chat,
+        let snap_github = std::env::var("FOCUSDECK_SNAPSHOT_GITHUB").ok().as_deref() == Some("1");
+        if snap_github {
+            let _ = orch.load_github_radar_demo(true);
+        }
+        let initial_tab = if snap_github {
+            MainTab::Notify
+        } else {
+            match std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() {
+                Some("cockpit") => MainTab::Cockpit,
+                Some("workers") => MainTab::Workers,
+                Some("goldmines") => MainTab::Goldmines,
+                Some("workflows") => MainTab::Workflows,
+                Some("notify") => MainTab::Notify,
+                Some("brain") => MainTab::Bank,
+                Some("providers") => MainTab::Providers,
+                Some("bank") => MainTab::Bank,
+                Some("gateway") => MainTab::Gateway,
+                _ => MainTab::Chat,
+            }
         };
         let show_side_drawer = std::env::var("FOCUSDECK_SNAPSHOT_SIDE").ok().as_deref() == Some("1");
         if std::env::var("FOCUSDECK_SNAPSHOT_BANNER").ok().as_deref() == Some("1") {
@@ -702,6 +719,13 @@ impl FocusDeckApp {
             ch_fields: HashMap::new(),
             ch_two_way: specs[0].supports_two_way,
             notify_only_unread: false,
+            notify_show_github: snap_github,
+            gh_token_input: String::new(),
+            gh_repo_input: String::new(),
+            gh_bucket_filter: "actionable".into(),
+            gh_sync_busy: false,
+            gh_sync_rx: None,
+            gh_last_auto_poll: None,
             snapshot_out,
             snapshot_frame: 0,
             snapshot_force_floating_overlay,

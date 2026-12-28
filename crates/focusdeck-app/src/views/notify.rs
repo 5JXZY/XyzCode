@@ -24,12 +24,13 @@ impl FocusDeckApp {
         let unread_n = inbox.iter().filter(|n| !n.read).count();
         let channels = self.orch.store.list_notify_channels();
         let enabled_chs = channels.iter().filter(|c| c.enabled).count();
+        let gh_actionable = self.orch.github_actionable_count();
 
         page_header(
             ui,
             p,
             "消息提醒中心",
-            "站内实时通知箱 · 原生桌面弹窗 · 免打扰时段 · 14 开放渠道双向推送",
+            "站内实时通知箱 · GitHub PR/Issue 智能防漏雷达 · 免打扰时段 · 14 开放渠道双向推送",
             |ui| {
                 if btn_primary(ui, p, "全链路自测").clicked() {
                     let rec = self.orch.dispatch_notification(
@@ -53,6 +54,36 @@ impl FocusDeckApp {
             .id_salt("xyzcode_notify_hub_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // Segmented Mode Switcher: Classic Notify Hub | v3.3 GitHub PR/Issue Smart Radar
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let inbox_lbl = if unread_n > 0 {
+                        format!("◈ 通知箱 & 14 渠道 ({})", unread_n)
+                    } else {
+                        "◈ 通知箱 & 14 渠道".into()
+                    };
+                    if !self.notify_show_github {
+                        let _ = btn_accent(ui, p, &inbox_lbl);
+                    } else if btn_secondary(ui, p, &inbox_lbl).clicked() {
+                        self.notify_show_github = false;
+                    }
+                    let gh_lbl = if gh_actionable > 0 {
+                        format!("◆ GitHub PR/Issue 防漏雷达 ({})", gh_actionable)
+                    } else {
+                        "◆ GitHub PR/Issue 防漏雷达".into()
+                    };
+                    if self.notify_show_github {
+                        let _ = btn_accent(ui, p, &gh_lbl);
+                    } else if btn_secondary(ui, p, &gh_lbl).clicked() {
+                        self.notify_show_github = true;
+                    }
+                });
+                ui.add_space(10.0);
+                if self.notify_show_github {
+                    self.render_github_radar_panel(ui, ctx, p);
+                    return;
+                }
+
                 // Top 4 KPI Tiles
                 ui.columns(4, |cols| {
                     kpi_tile(
@@ -130,6 +161,9 @@ impl FocusDeckApp {
                         if studio_toggle_row(ui, p, "预算熔断与预言机超时预警", "触发 Token 保险丝或超出 P90 预计耗时触发", &mut pol.on_budget_or_overtime) {
                             dirty = true;
                         }
+                        if studio_toggle_row(ui, p, "GitHub PR/Issue 智能防漏提醒", "命中 P0 安全/Review/失败PR 强提醒，P1 聚合为简报", &mut pol.on_github_radar) {
+                            dirty = true;
+                        }
                         hairline_divider(ui, p);
                         ui.add_space(4.0);
                         if studio_toggle_row(ui, p, "启用夜间免打扰时段", "免打扰期间静默收入站内箱，不弹窗、不外推", &mut pol.quiet_hours_enabled) {
@@ -200,11 +234,11 @@ impl FocusDeckApp {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
                                                 let k_tone = match item.kind {
-                                                    NotifyEventKind::HighStakes => Tone::Danger,
+                                                    NotifyEventKind::HighStakes | NotifyEventKind::GitHubUrgent => Tone::Danger,
                                                     NotifyEventKind::BudgetOrOvertime => Tone::Warning,
                                                     NotifyEventKind::L2Decision => Tone::Orange,
                                                     NotifyEventKind::TaskDone => Tone::Success,
-                                                    NotifyEventKind::SystemTest => Tone::Brand,
+                                                    NotifyEventKind::GitHubDigest | NotifyEventKind::SystemTest => Tone::Brand,
                                                 };
                                                 pill_badge(ui, p, item.kind.label_zh(), k_tone);
                                                 ui.label(RichText::new(truncate_chars(&item.title, 26)).color(p.fg).strong().size(11.8));

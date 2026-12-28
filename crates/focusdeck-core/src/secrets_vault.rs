@@ -91,6 +91,15 @@ impl SecretsVault {
         self.master_key.is_some()
     }
 
+    /// Host-internal read of a single unlocked secret value (never exposed to LLM tools).
+    pub fn get_secret_value(&self, name: &str) -> Option<&str> {
+        if !self.is_unlocked() {
+            return None;
+        }
+        let key = normalize_secret_name(name).ok()?;
+        self.entries.get(&key).map(|r| r.value.as_str())
+    }
+
     /// Initializes a brand-new encrypted vault or unlocks an existing vault using `passphrase`.
     pub fn init_or_unlock(&mut self, passphrase: &str) -> Result<usize> {
         let pass = passphrase.trim();

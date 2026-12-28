@@ -4443,3 +4443,95 @@ fn test_v32_forensic_audit_regressions() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v33_github_smart_radar_7dim_triage_dedup_snooze_notify_and_mcp() {
+    use crate::github_radar::{
+        build_demo_github_items, evaluate_github_item, is_known_bot_login,
+        parse_github_repo_from_remote, GitHubPriorityBucket, GitHubRadarConfig,
+    };
+    use crate::local_gateway::handle_mcp_jsonrpc;
+    use crate::notify::NotifyEventKind;
+
+    // 1. Remote URL parsing & bot identification
+    assert_eq!(
+        parse_github_repo_from_remote("git@github.com:xyzcode-org/xyzcode.git").as_deref(),
+        Some("xyzcode-org/xyzcode")
+    );
+    assert_eq!(
+        parse_github_repo_from_remote("https://github.com/alibaba/open-code-review.git").as_deref(),
+        Some("alibaba/open-code-review")
+    );
+    assert!(is_known_bot_login("dependabot[bot]"));
+    assert!(is_known_bot_login("renovate[bot]"));
+    assert!(!is_known_bot_login("alice-sec"));
+
+    // 2. Security Veto over Bot Filter: dependabot WITH security label must NEVER be muted!
+    let mut cfg = GitHubRadarConfig::default();
+    cfg.username = "you".into();
+    let demo = build_demo_github_items("you", Some("xyzcode-org/xyzcode"));
+    let mut sec_bot = demo.iter().find(|x| x.number == 421).unwrap().clone();
+    let muted_bot = evaluate_github_item(sec_bot.clone(), &cfg, None, chrono::Utc::now());
+    assert_eq!(muted_bot.bucket, GitHubPriorityBucket::Muted);
+    sec_bot.labels.push("security".into());
+    let vetoed_bot = evaluate_github_item(sec_bot, &cfg, None, chrono::Utc::now());
+    assert_ne!(vetoed_bot.bucket, GitHubPriorityBucket::Muted);
+
+    // 3. Full Orchestrator pipeline: Demo triage -> 14-channel inbox dispatch -> Anti-spam dedup
+    let ws = std::env::temp_dir().join(format!("xyz_gh_ws_{}", uuid::Uuid::new_v4()));
+    let state = std::env::temp_dir().join(format!("xyz_gh_st_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let orch = FocusOrchestrator::open(Some(ws.clone()), Some(state.clone())).unwrap();
+
+    // Disable OS toast popup during unit test while keeping in-app feed enabled
+    let mut npol = orch.notify_policy();
+    npol.desktop_popup_enabled = false;
+    orch.save_notify_policy(&npol).unwrap();
+
+    let snap1 = orch.load_github_radar_demo(true).unwrap();
+    assert_eq!(snap1.p0_count, 2, "Security review PR + CI-failing PR must be P0");
+    assert_eq!(snap1.p1_count, 1, "External 0-reply bug issue must be P1");
+    assert_eq!(snap1.muted_count, 2, "Non-security dependabot + WIP Draft PR must be muted");
+    assert!(!snap1.new_alert_keys.is_empty());
+
+    let inbox = orch.list_notifications();
+    assert!(inbox.iter().any(|n| n.kind == NotifyEventKind::GitHubUrgent));
+    assert!(inbox.iter().any(|n| n.kind == NotifyEventKind::GitHubDigest));
+
+    // 4. Anti-spam dedup: re-running with unchanged `updated_at` produces 0 new alerts!
+    let snap2 = orch.load_github_radar_demo(true).unwrap();
+    assert!(snap2.new_alert_keys.is_empty(), "Must NEVER spam duplicate alerts for unchanged items");
+
+    // 5. Snooze 24h & Mute/Unmute immediately reduce actionable count & restore cleanly
+    let before_act = orch.github_actionable_count();
+    assert_eq!(before_act, 3);
+    let _ = orch.snooze_github_item("xyzcode-org/xyzcode#412", 24).unwrap();
+    assert_eq!(orch.github_actionable_count(), 2);
+    let _ = orch.mute_github_item("xyzcode-org/xyzcode#408", true).unwrap();
+    assert_eq!(orch.github_actionable_count(), 1);
+    let _ = orch.mute_github_item("xyzcode-org/xyzcode#408", false).unwrap();
+    assert_eq!(orch.github_actionable_count(), 2);
+
+    // 6. Token storage masking + repo watch/unwatch + Steward handover prompt
+    let masked = orch.save_github_token("ghp_1234567890abcdef9999").unwrap();
+    assert!(masked.starts_with("ghp_") && masked.ends_with("9999") && !masked.contains("567890"));
+    let (has_tok, src, _) = orch.github_token_status();
+    assert!(has_tok && src == "saved_pat");
+    let cfg_w = orch.watch_github_repo("openai/codex").unwrap();
+    assert!(cfg_w.watched_repos.contains(&"openai/codex".to_string()));
+    let prompt = orch.build_github_steward_prompt(&snap1.items[0]);
+    assert!(prompt.contains("GitHub 智能防漏雷达") && prompt.contains("判定依据"));
+
+    // 7. MCP `xyzcode_github_radar` tool live JSON-RPC query
+    let mcp_resp = handle_mcp_jsonrpc(
+        &orch,
+        r#"{"jsonrpc":"2.0","id":88,"method":"tools/call","params":{"name":"xyzcode_github_radar","arguments":{"bucket":"actionable"}}}"#,
+        None,
+    );
+    let txt = mcp_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(txt.contains("xyzcode-org/xyzcode#408") || txt.contains("xyzcode-org/xyzcode#419"));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

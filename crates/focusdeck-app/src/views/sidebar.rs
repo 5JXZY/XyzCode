@@ -79,8 +79,9 @@ impl FocusDeckApp {
                     }
                     ui.add_space(4.0);
                     let unread_ntf = self.orch.unread_notification_count();
-                    let ntf_dot = if unread_ntf > 0 { Some(p.orange) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "消息提醒中心 · 站内箱 · 14 渠道 (Ctrl+6)", self.tab == MainTab::Notify, ntf_dot) {
+                    let gh_act = self.orch.github_actionable_count();
+                    let ntf_dot = if unread_ntf > 0 || gh_act > 0 { Some(p.orange) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "消息提醒中心 · GitHub 防漏雷达 · 14 渠道 (Ctrl+6)", self.tab == MainTab::Notify, ntf_dot) {
                         self.tab = MainTab::Notify;
                     }
                     ui.add_space(4.0);
@@ -310,15 +311,22 @@ impl FocusDeckApp {
                             }
 
                             let unread_ntf = self.orch.unread_notification_count();
-                            let ch_sub = if unread_ntf > 0 {
+                            let gh_act = self.orch.github_actionable_count();
+                            let ch_sub = if unread_ntf > 0 && gh_act > 0 {
+                                format!("{} 未读 · GitHub {} 待处理", unread_ntf, gh_act)
+                            } else if unread_ntf > 0 {
                                 format!("{} 条未读站内提醒 · {} 渠道", unread_ntf, channels.len())
+                            } else if gh_act > 0 {
+                                format!("GitHub 待处理 {} · {} 渠道", gh_act, channels.len())
                             } else if channels.is_empty() {
-                                "站内箱 · 桌面弹窗 · 14 渠道".into()
+                                "站内箱 · GitHub防漏 · 14 渠道".into()
                             } else {
                                 format!("已连 {} 个提醒渠道", channels.len())
                             };
                             let ntf_badge = if unread_ntf > 0 {
                                 format!("{}未读", unread_ntf)
+                            } else if gh_act > 0 {
+                                format!("GH {}", gh_act)
                             } else {
                                 channels.len().to_string()
                             };
@@ -331,7 +339,7 @@ impl FocusDeckApp {
                                 "消息提醒",
                                 &ch_sub,
                                 &ntf_badge,
-                                if unread_ntf > 0 { Some(p.orange) } else { None },
+                                if unread_ntf > 0 || gh_act > 0 { Some(p.orange) } else { None },
                                 self.tab == MainTab::Notify,
                             ) {
                                 self.tab = MainTab::Notify;

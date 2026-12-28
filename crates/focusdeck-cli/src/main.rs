@@ -44,6 +44,7 @@ async fn main() -> Result<()> {
         println!("        bank [list|search|add|distill|pack|dedup|export|import] | bank-stats");
         println!("        memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <agent>]");
         println!("        review [workspace|compare|estimate|delegate|scan [dir]]");
+        println!("        github [status|token <pat>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|demo]");
         println!("        oracle [status|compare <prompt>|pack <target> [title]] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
         println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
         println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
@@ -1098,6 +1099,164 @@ async fn main() -> Result<()> {
                 println!("--- 本仓模型排行榜 ---");
                 for st in lb {
                     println!("- {} | 胜率 {}% ({}/{}) | 平均 {} τ", st.model_label, st.win_rate_pct(), st.wins, st.races, st.avg_tau());
+                }
+            }
+        }
+        "github" => {
+            use focusdeck_core::github_radar::GitHubPriorityBucket;
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "status" => {
+                    let cfg = orch.github_radar_config();
+                    let (has_tok, src, preview) = orch.github_token_status();
+                    let snap = orch.latest_github_radar_snapshot();
+                    let ws_repo = focusdeck_core::github_radar::detect_github_repo_from_git(&orch.workspace_dir());
+                    println!("=== ◆ XyzCode GitHub 智能防漏雷达 (v{}) ===", env!("CARGO_PKG_VERSION"));
+                    println!(
+                        "凭证状态: {} ({} · {}) | 账号: {}",
+                        if has_tok { "已就绪" } else { "未配置" },
+                        src,
+                        preview,
+                        if cfg.username.is_empty() { "自动识别" } else { &cfg.username }
+                    );
+                    println!(
+                        "监控策略: 自动轮询每 {} 分钟 | 静置升级红线 {}h | 过滤Bot={} | 过滤Draft={}",
+                        cfg.auto_poll_minutes, cfg.stale_escalate_hours, cfg.ignore_bots, cfg.ignore_draft_prs
+                    );
+                    println!(
+                        "当前仓自动识别: {} | 额外监控仓库: {:?}",
+                        ws_repo.as_deref().unwrap_or("非 GitHub 远程"),
+                        cfg.watched_repos
+                    );
+                    if let Some(s) = snap {
+                        println!(
+                            "最近同步: {} | P0 立即处理: {} | P1 今日必看: {} | P2 跟进: {} | 智能降噪: {}",
+                            s.synced_at, s.p0_count, s.p1_count, s.p2_count, s.muted_count
+                        );
+                    } else {
+                        println!("尚未同步（运行 `xyzcode github sync` 实时扫描，或 `xyzcode github demo` 离线演练 7 维判断引擎）。");
+                    }
+                }
+                "token" => {
+                    let tok = args.get(2).map(String::as_str).unwrap_or("");
+                    if tok == "clear" {
+                        orch.clear_github_token()?;
+                        println!("✓ 已清除本地保存的 GitHub Token");
+                    } else {
+                        let masked = orch.save_github_token(tok)?;
+                        println!("✓ 已安全写入本地隐私围栏存储 ({})，可立即运行 `xyzcode github sync --notify`", masked);
+                    }
+                }
+                "watch" => {
+                    let repo = args.get(2).map(String::as_str).unwrap_or("");
+                    let cfg = orch.watch_github_repo(repo)?;
+                    println!("✓ 已加入重点监控仓库列表：{:?}", cfg.watched_repos);
+                }
+                "unwatch" => {
+                    let repo = args.get(2).map(String::as_str).unwrap_or("");
+                    let cfg = orch.unwatch_github_repo(repo)?;
+                    println!("✓ 已移出监控仓库，当前列表：{:?}", cfg.watched_repos);
+                }
+                "sync" => {
+                    let notify = args.iter().any(|a| a == "--notify" || a == "-n");
+                    let snap = orch.sync_github_radar(notify).await?;
+                    println!(
+                        "✓ GitHub 同步与 7 维智能分诊完成（账号: {} · 来源: {}）",
+                        snap.viewer_login, snap.token_source
+                    );
+                    println!(
+                        "汇总: P0 立即处理 {} | P1 今日必看 {} | P2 跟进 {} | 智能降噪 {} | 新增触发提醒 {}",
+                        snap.p0_count, snap.p1_count, snap.p2_count, snap.muted_count, snap.new_alert_keys.len()
+                    );
+                    for w in &snap.api_warnings {
+                        eprintln!("[WARN] {}", w);
+                    }
+                    for it in snap.items.iter().filter(|x| x.bucket != GitHubPriorityBucket::Muted).take(12) {
+                        println!(
+                            "- [{} · {}分] {} ({}) {} — {} | 建议: {}",
+                            it.bucket.short_tag(),
+                            it.score,
+                            it.key,
+                            it.item.kind.zh_label(),
+                            it.item.title,
+                            it.reasons.join("；"),
+                            it.suggested_action
+                        );
+                    }
+                }
+                "demo" => {
+                    let notify = args.iter().any(|a| a == "--notify" || a == "-n");
+                    let snap = orch.load_github_radar_demo(notify)?;
+                    println!(
+                        "✓ 已加载 GitHub 防漏雷达演示数据（P0 {} · P1 {} · P2 {} · 智能降噪 {}）",
+                        snap.p0_count, snap.p1_count, snap.p2_count, snap.muted_count
+                    );
+                    for it in &snap.items {
+                        println!(
+                            "- [{} · {:>3}分 · {}] {} ({}) {}",
+                            it.bucket.zh_label(),
+                            it.score,
+                            it.overlook_risk_label,
+                            it.key,
+                            it.item.kind.zh_label(),
+                            it.item.title
+                        );
+                        println!("    判断依据: {} | 建议: {}", it.reasons.join("；"), it.suggested_action);
+                    }
+                }
+                "list" => {
+                    let flt = args.get(2).map(String::as_str).unwrap_or("actionable");
+                    let Some(snap) = orch.latest_github_radar_snapshot() else {
+                        println!("暂无雷达缓存，请先运行 `xyzcode github sync` 或 `xyzcode github demo`。");
+                        return Ok(());
+                    };
+                    let shown: Vec<_> = snap
+                        .items
+                        .iter()
+                        .filter(|x| match flt {
+                            "p0" => x.bucket == GitHubPriorityBucket::P0Critical,
+                            "p1" => x.bucket == GitHubPriorityBucket::P1ActionNeeded,
+                            "muted" => x.bucket == GitHubPriorityBucket::Muted,
+                            "all" => true,
+                            _ => matches!(x.bucket, GitHubPriorityBucket::P0Critical | GitHubPriorityBucket::P1ActionNeeded),
+                        })
+                        .collect();
+                    println!("=== ◆ GitHub 防漏雷达队列 ({} · 展示 {} 条) ===", flt, shown.len());
+                    for it in shown {
+                        println!(
+                            "- [{} · {}分] {} ({}) {}",
+                            it.bucket.short_tag(),
+                            it.score,
+                            it.key,
+                            it.item.kind.zh_label(),
+                            it.item.title
+                        );
+                        println!("    依据: {} | 动作: {} | {}", it.reasons.join("；"), it.suggested_action, it.item.html_url);
+                    }
+                }
+                "snooze" => {
+                    let key = args.get(2).map(String::as_str).unwrap_or("");
+                    let dur = args.get(3).map(String::as_str).unwrap_or("24h");
+                    let hours = if dur.ends_with('d') {
+                        dur.trim_end_matches('d').parse::<i64>().unwrap_or(1) * 24
+                    } else {
+                        dur.trim_end_matches('h').parse::<i64>().unwrap_or(24)
+                    };
+                    let _ = orch.snooze_github_item(key, hours)?;
+                    println!("✓ 已将 `{}` 延后 {} 小时提醒", key, hours);
+                }
+                "mute" => {
+                    let key = args.get(2).map(String::as_str).unwrap_or("");
+                    let _ = orch.mute_github_item(key, true)?;
+                    println!("✓ 已永久静音 `{}`", key);
+                }
+                "unmute" => {
+                    let key = args.get(2).map(String::as_str).unwrap_or("");
+                    let _ = orch.mute_github_item(key, false)?;
+                    println!("✓ 已恢复监控 `{}`", key);
+                }
+                _ => {
+                    println!("用法: xyzcode github [status|token <pat>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|demo]");
                 }
             }
         }

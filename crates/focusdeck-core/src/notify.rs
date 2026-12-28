@@ -19,6 +19,8 @@ pub enum NotifyEventKind {
     TaskDone,
     HighStakes,
     BudgetOrOvertime,
+    GitHubUrgent,
+    GitHubDigest,
     SystemTest,
 }
 
@@ -29,13 +31,19 @@ impl NotifyEventKind {
             Self::TaskDone => "任务完工",
             Self::HighStakes => "高危拦截",
             Self::BudgetOrOvertime => "预算/超时预警",
+            Self::GitHubUrgent => "GitHub P0 紧急",
+            Self::GitHubDigest => "GitHub 防漏简报",
             Self::SystemTest => "系统自测",
         }
     }
 
     pub fn is_urgent(self) -> bool {
-        matches!(self, Self::HighStakes | Self::BudgetOrOvertime)
+        matches!(self, Self::HighStakes | Self::BudgetOrOvertime | Self::GitHubUrgent)
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +54,8 @@ pub struct NotifyPolicy {
     pub on_task_done: bool,
     pub on_high_stakes: bool,
     pub on_budget_or_overtime: bool,
+    #[serde(default = "default_true")]
+    pub on_github_radar: bool,
     pub quiet_hours_enabled: bool,
     pub quiet_start_hour: u8,
     pub quiet_end_hour: u8,
@@ -61,6 +71,7 @@ impl Default for NotifyPolicy {
             on_task_done: true,
             on_high_stakes: true,
             on_budget_or_overtime: true,
+            on_github_radar: true,
             quiet_hours_enabled: false,
             quiet_start_hour: 23,
             quiet_end_hour: 8,
@@ -76,6 +87,7 @@ impl NotifyPolicy {
             NotifyEventKind::TaskDone => self.on_task_done,
             NotifyEventKind::HighStakes => self.on_high_stakes,
             NotifyEventKind::BudgetOrOvertime => self.on_budget_or_overtime,
+            NotifyEventKind::GitHubUrgent | NotifyEventKind::GitHubDigest => self.on_github_radar,
             NotifyEventKind::SystemTest => true,
         }
     }

@@ -8,6 +8,7 @@ mod bank_oracle;
 mod chat;
 mod companion;
 mod epistemic;
+mod github_radar;
 mod hybrid_review;
 mod mind_read;
 mod review;

@@ -1103,6 +1103,16 @@ pub fn handle_mcp_jsonrpc(
                     "description": "跨轮审阅四象限对比（New / Persisting / Resolved / NotReviewed），支持返工自动验收。",
                     "inputSchema": { "type": "object", "properties": {} }
                 }),
+                json!({
+                    "name": "xyzcode_github_radar",
+                    "description": "获取 XyzCode GitHub 智能防漏雷达最新 7 维分诊结果（P0/P1/P2/静音与球在谁那边判定依据）。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "bucket": { "type": "string", "description": "可选过滤: p0 | p1 | actionable | all" }
+                        }
+                    }
+                }),
             ];
             // Read-Only Knowledge Bank write-gate: hide mutating tools from MCP clients automatically!
             if !is_read_only {
@@ -1280,6 +1290,29 @@ pub fn handle_mcp_jsonrpc(
                     match orch.compare_latest_two_reviews() {
                         Some(cmp) => serde_json::to_string(&cmp).unwrap_or_else(|_| "{}".into()),
                         None => json!({ "ok": false, "message": "至少需要两次审阅记录才能进行四象限对比" }).to_string(),
+                    }
+                }
+                "xyzcode_github_radar" => {
+                    let bucket = args.get("bucket").and_then(|v| v.as_str()).unwrap_or("actionable");
+                    match orch.latest_github_radar_snapshot() {
+                        Some(mut snap) => {
+                            snap.items.retain(|it| match bucket {
+                                "p0" => it.bucket == crate::github_radar::GitHubPriorityBucket::P0Critical,
+                                "p1" => it.bucket == crate::github_radar::GitHubPriorityBucket::P1ActionNeeded,
+                                "all" => true,
+                                _ => matches!(
+                                    it.bucket,
+                                    crate::github_radar::GitHubPriorityBucket::P0Critical
+                                        | crate::github_radar::GitHubPriorityBucket::P1ActionNeeded
+                                ),
+                            });
+                            serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into())
+                        }
+                        None => json!({
+                            "ok": false,
+                            "message": "尚未运行 GitHub 防漏雷达同步（可运行 `xyzcode github sync` 或在消息提醒中心点击立即扫描）"
+                        })
+                        .to_string(),
                     }
                 }
                 _ => return json!({

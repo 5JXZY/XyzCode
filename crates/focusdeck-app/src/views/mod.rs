@@ -8,6 +8,7 @@ mod chat_terminal;
 mod cockpit;
 mod diff;
 mod epistemic_brain;
+mod github_radar_ui;
 mod goldmines;
 mod hybrid_review_ui;
 mod inspector;
@@ -34,6 +35,7 @@ impl eframe::App for FocusDeckApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_github_radar_background(ctx);
         let p = self.palette;
         let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);
         let tasks = self.orch.store.list_tasks();
