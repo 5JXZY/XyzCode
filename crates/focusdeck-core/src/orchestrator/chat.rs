@@ -638,6 +638,39 @@ impl FocusOrchestrator {
                 }
                 cap_section.push_str(&lens_block);
             }
+            // Electronic Pet stuck-debugging gentle nudge: >= 2 consecutive debug turns without First Principles
+            let lens_st = self.active_cognitive_lenses();
+            if lens_st.turn_lens.as_deref() != Some("first_principles")
+                && lens_st.base_lens.as_deref() != Some("first_principles")
+            {
+                let dbg_cues = ["报错", "panic", "bug", "失败", "还是错", "排查", "error"];
+                let lc_cur = content.to_lowercase();
+                if dbg_cues.iter().any(|c| lc_cur.contains(c)) {
+                    let prev_dbg = self
+                        .store
+                        .list_messages(COORDINATOR_SESSION_ID, true, 8)
+                        .into_iter()
+                        .filter(|m| m.role == "user")
+                        .rev()
+                        .skip(1)
+                        .take(2)
+                        .any(|m| {
+                            let ml = m.content.to_lowercase();
+                            dbg_cues.iter().any(|c| ml.contains(c))
+                        });
+                    if prev_dbg {
+                        if let Ok(mut rt) = self.companion_rt.lock() {
+                            rt.trigger_action(
+                                CompanionAction::Thinking,
+                                Some("卡住啦？点「调参 ▾」切「第一性原理」先复现抓根因试试~".into()),
+                                0,
+                                false,
+                                12,
+                            );
+                        }
+                    }
+                }
+            }
             let hc_refs: Vec<&str> = prof.hard_constraints.iter().map(String::as_str).collect();
             let sys_prompt = build_coordinator_system_prompt(mode, &cwd, &prof.name, &hc_refs, &cap_section, &ledger, &dead_ends, &recall_hits);
 

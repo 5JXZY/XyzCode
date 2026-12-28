@@ -1113,6 +1113,16 @@ pub fn handle_mcp_jsonrpc(
                         }
                     }
                 }),
+                json!({
+                    "name": "xyzcode_cognitive_lens",
+                    "description": "查询 XyzCode 思维透镜（9 大经典原理 + 自定义透镜）、个人复利手册与 0-Token 规则消融体检报告。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "action": { "type": "string", "description": "status | handbook | ablation" }
+                        }
+                    }
+                }),
             ];
             // Read-Only Knowledge Bank write-gate: hide mutating tools from MCP clients automatically!
             if !is_read_only {
@@ -1313,6 +1323,32 @@ pub fn handle_mcp_jsonrpc(
                             "message": "尚未运行 GitHub 防漏雷达同步（可运行 `xyzcode github sync` 或在消息提醒中心点击立即扫描）"
                         })
                         .to_string(),
+                    }
+                }
+                "xyzcode_cognitive_lens" => {
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+                    match action {
+                        "handbook" => {
+                            let rules = orch.list_compound_rules();
+                            crate::cognitive_lens::render_compound_handbook_markdown(&rules)
+                        }
+                        "ablation" => {
+                            let rep = orch.run_rule_ablation_audit();
+                            serde_json::to_string(&rep).unwrap_or_else(|_| "{}".into())
+                        }
+                        _ => {
+                            let st = orch.active_cognitive_lenses();
+                            let custom = orch.list_custom_lenses();
+                            let rules_cnt = orch.list_compound_rules().iter().filter(|r| r.enabled).count();
+                            json!({
+                                "active": st,
+                                "builtin_count": crate::cognitive_lens::builtin_cognitive_lenses().len(),
+                                "custom_lenses": custom,
+                                "enabled_compound_rules": rules_cnt,
+                                "prompt_section": orch.cognitive_lens_prompt_section()
+                            })
+                            .to_string()
+                        }
                     }
                 }
                 _ => return json!({

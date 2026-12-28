@@ -1,25 +1,30 @@
-//! XyzCode Cognitive Lens (9 Timeless Principles) & Personal Compound Handbook View.
-//! Organized into 3 collapsible lifecycle categories + 1 collapsible Compound Handbook section.
+//! XyzCode Cognitive Lens (9 Timeless Principles), Personal Compound Handbook,
+//! Rule Ablation Lab & Custom User Lenses — Organized into Clean Collapsible Sections.
 
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_secondary, collapsible_section,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, collapsible_section, pill_badge,
     set_collapsible_sections_open, studio_text_input, Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
-use focusdeck_core::cognitive_lens::{find_lens_by_id, lenses_by_stage, LensStage};
+use focusdeck_core::cognitive_lens::{
+    lenses_by_stage, preset_custom_lenses, resolve_any_lens, AblationVerdict, LensStage,
+};
 
 const LENS_SECTIONS: &[&str] = &[
     "xyz_lens_stage_1",
     "xyz_lens_stage_2",
     "xyz_lens_stage_3",
     "xyz_lens_compound_book",
+    "xyz_lens_ablation_lab",
+    "xyz_lens_custom_ext",
 ];
 
 impl FocusDeckApp {
     pub(super) fn render_cognitive_lenses_panel(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let st = self.orch.active_cognitive_lenses();
+        let custom_lenses = self.orch.list_custom_lenses();
         let rules = self.orch.list_compound_rules();
         let enabled_rules_n = rules.iter().filter(|r| r.enabled).count();
 
@@ -32,14 +37,14 @@ impl FocusDeckApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new("思维透镜 · 9 大经典原理（最多叠 2 枚防臃肿）")
+                        RichText::new("思维透镜 · 9 大经典原理 + 复利手册 + 规则消融（最多叠 2 枚）")
                             .color(p.fg)
                             .strong()
-                            .size(13.2),
+                            .size(13.0),
                     );
                     if let Some(ref bid) = st.base_lens {
-                        if let Some(l) = find_lens_by_id(bid) {
-                            if btn_accent(ui, p, &format!("常驻: {} ×", l.name))
+                        if let Some((_, name, _, _)) = resolve_any_lens(bid, &custom_lenses) {
+                            if btn_accent(ui, p, &format!("常驻: {} ×", name))
                                 .on_hover_text("点击取消常驻底色")
                                 .clicked()
                             {
@@ -49,8 +54,8 @@ impl FocusDeckApp {
                         }
                     }
                     if let Some(ref tid) = st.turn_lens {
-                        if let Some(l) = find_lens_by_id(tid) {
-                            if btn_primary(ui, p, &format!("本轮: {} ×", l.name))
+                        if let Some((_, name, _, _)) = resolve_any_lens(tid, &custom_lenses) {
+                            if btn_primary(ui, p, &format!("本轮: {} ×", name))
                                 .on_hover_text("点击取消本轮透镜")
                                 .clicked()
                             {
@@ -86,7 +91,7 @@ impl FocusDeckApp {
 
         ui.add_space(10.0);
 
-        // 3 Collapsible Lifecycle Stage Categories (Stage 1 open by default, Stages 2 & 3 neatly foldable!)
+        // 1-3: 3 Collapsible Lifecycle Stage Categories (Stage 1 open by default, Stages 2 & 3 neatly folded!)
         for (idx, stage) in LensStage::all().iter().enumerate() {
             let lenses = lenses_by_stage(*stage);
             let sec_id = LENS_SECTIONS[idx];
@@ -142,6 +147,14 @@ impl FocusDeckApp {
                                             self.tab = MainTab::Chat;
                                             self.set_toast(format!("已带入「{}」指令并开启本轮透镜", l.name));
                                         }
+                                        if l.id == "pareto"
+                                            && btn_ghost(ui, p, "绑定二八权限锁")
+                                                .on_hover_text("开启高危拦截 + 既有测试锁，同时设为二八常驻底色")
+                                                .clicked()
+                                        {
+                                            let _ = self.orch.apply_pareto_guardrail_preset();
+                                            self.set_toast("已启用二八法则硬锁：20% 不可逆高危强拦，80% 可回滚操作直通");
+                                        }
                                         let base_lbl = if is_base { "✓ 常驻底色" } else { "设为常驻" };
                                         let r_base = if is_base {
                                             btn_accent(ui, p, base_lbl)
@@ -188,7 +201,7 @@ impl FocusDeckApp {
             ui.add_space(8.0);
         }
 
-        // 4th Collapsible Category: Personal Compound Handbook (Cross-Model Permanent Rules)
+        // 4. Collapsible Personal Compound Handbook (Cross-Model Permanent Rules)
         let cmp_badge = format!("{} 条生效 / 共 {} 条", enabled_rules_n, rules.len());
         collapsible_section(
             ui,
@@ -230,7 +243,7 @@ impl FocusDeckApp {
                         let c = std::mem::take(&mut self.compound_content_input);
                         let lid = self.compound_lens_id.clone();
                         match self.orch.add_compound_rule(t, lid, c) {
-                            Ok(r) => self.set_toast(format!("已沉淀复利原则「{}」", r.title)),
+                            Ok(r) => self.set_toast(format!("已沉淀复利原则「{}」（+4 智识 XP）", r.title)),
                             Err(e) => self.set_toast(format!("保存失败: {}", e)),
                         }
                     }
@@ -255,6 +268,177 @@ impl FocusDeckApp {
                                         if btn_ghost(ui, p, "删除").clicked() {
                                             let _ = self.orch.delete_compound_rule(&r.id);
                                             self.set_toast("已删除该复利条目");
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                }
+            },
+        );
+        ui.add_space(8.0);
+
+        // 5. Collapsible Rule Ablation Lab (0-Token Subtraction & Deterministic Hook Upgrade!)
+        let ab_rep = self.orch.run_rule_ablation_audit();
+        let ab_badge = if ab_rep.prune_count == 0 && ab_rep.hook_upgrade_count == 0 {
+            format!("{} 条全健康", ab_rep.total_audited)
+        } else {
+            format!(
+                "删减 {} · 转Hook {} · 省 ~{} tok",
+                ab_rep.prune_count, ab_rep.hook_upgrade_count, ab_rep.estimated_tokens_reclaimable
+            )
+        };
+        let ab_tone = if ab_rep.hook_upgrade_count > 0 || ab_rep.prune_count > 0 {
+            Tone::Warning
+        } else {
+            Tone::Success
+        };
+        collapsible_section(
+            ui,
+            p,
+            LENS_SECTIONS[4],
+            "五、规则消融实验（给旧规则做减法 · 漏防升级为硬 Hook）",
+            &ab_badge,
+            ab_tone,
+            false,
+            |ui| {
+                ui.label(
+                    RichText::new("定期做消融体检：拿掉也不影响效果的旧条款直接删；文字反复强调仍管不住的红线禁令，一键升级为确定性脚本 Hook。")
+                        .color(p.fg_muted)
+                        .size(11.4),
+                );
+                ui.add_space(6.0);
+                if ab_rep.items.is_empty() {
+                    ui.label(
+                        RichText::new("当前仓库尚无冗长规则或复利条目需要消融，规则体系保持极简健康。")
+                            .color(p.success_fg)
+                            .size(11.6),
+                    );
+                } else {
+                    for it in &ab_rep.items {
+                        let v_tone = match it.verdict {
+                            AblationVerdict::KeepActive => Tone::Success,
+                            AblationVerdict::DeleteCandidate => Tone::Warning,
+                            AblationVerdict::UpgradeToHardHook => Tone::Orange,
+                        };
+                        Frame::NONE
+                            .fill(p.card_elevated)
+                            .corner_radius(CornerRadius::same(8))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    pill_badge(ui, p, it.verdict.label_zh(), v_tone);
+                                    ui.label(RichText::new(&it.label).color(p.fg).strong().size(11.8));
+                                    ui.label(
+                                        RichText::new(format!("({}字 · {})", it.char_count, it.reason))
+                                            .color(p.fg_muted)
+                                            .size(11.0),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if it.verdict == AblationVerdict::UpgradeToHardHook
+                                            && btn_accent(ui, p, "升级为硬 Hook").clicked()
+                                        {
+                                            match self.orch.upgrade_rule_to_hard_hook(&it.label, &it.reason) {
+                                                Ok(path) => self.set_toast(format!(
+                                                    "已开启确定性硬锁并生成脚本 Hook：{}",
+                                                    path.display()
+                                                )),
+                                                Err(e) => self.set_toast(format!("升级失败: {}", e)),
+                                            }
+                                        }
+                                        if it.verdict == AblationVerdict::DeleteCandidate {
+                                            if it.target_kind == "ledger_rule"
+                                                && btn_secondary(ui, p, "消融删减").clicked()
+                                            {
+                                                let _ = self.orch.resolve_ledger_rule(&it.target_id);
+                                                self.set_toast("已消融精简该冗余旧规则");
+                                            } else if it.target_kind == "compound_rule"
+                                                && btn_secondary(ui, p, "停用精简").clicked()
+                                            {
+                                                let _ = self.orch.toggle_compound_rule(&it.target_id);
+                                                self.set_toast("已停用该冗长复利条目");
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                }
+            },
+        );
+        ui.add_space(8.0);
+
+        // 6. Collapsible Custom User Cognitive Lenses Extension
+        let ext_badge = format!("{} 个自定义", custom_lenses.len());
+        collapsible_section(
+            ui,
+            p,
+            LENS_SECTIONS[5],
+            "六、自定义思维法扩展（逆向思维 · 控制变量 · 苏格拉底）",
+            &ext_badge,
+            Tone::Neutral,
+            false,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("一键导入经典扩展:").color(p.fg_muted).size(11.2));
+                    for (name, motto, when, contract) in preset_custom_lenses() {
+                        if btn_secondary(ui, p, &format!("+ {}", name))
+                            .on_hover_text(format!("{} — {}", motto, when))
+                            .clicked()
+                        {
+                            let _ = self.orch.add_custom_lens(name, motto, when, contract);
+                            self.set_toast(format!("已添加扩展思维法「{}」", name));
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    studio_text_input(ui, p, &mut self.custom_lens_name, "名称（如 逆向思维）", false, 150.0);
+                    studio_text_input(ui, p, &mut self.custom_lens_motto, "一句话心法", false, 170.0);
+                    studio_text_input(
+                        ui,
+                        p,
+                        &mut self.custom_lens_contract,
+                        "注入提示词契约（留空自动生成）...",
+                        false,
+                        (ui.available_width() - 88.0).max(120.0),
+                    );
+                    if btn_primary(ui, p, "添加").clicked() && !self.custom_lens_name.trim().is_empty() {
+                        let n = std::mem::take(&mut self.custom_lens_name);
+                        let m = std::mem::take(&mut self.custom_lens_motto);
+                        let c = std::mem::take(&mut self.custom_lens_contract);
+                        match self.orch.add_custom_lens(n, m, "自定义方法论场景", c) {
+                            Ok(cl) => self.set_toast(format!("已创建自定义思维法「{}」", cl.name)),
+                            Err(e) => self.set_toast(format!("创建失败: {}", e)),
+                        }
+                    }
+                });
+                if !custom_lenses.is_empty() {
+                    ui.add_space(8.0);
+                    for cl in &custom_lenses {
+                        let is_turn = st.turn_lens.as_deref() == Some(cl.id.as_str());
+                        Frame::NONE
+                            .fill(if is_turn { p.card_selected } else { p.card_elevated })
+                            .corner_radius(CornerRadius::same(8))
+                            .stroke(Stroke::new(1.0_f32, if is_turn { p.accent } else { p.border }))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&cl.name).color(p.fg).strong().size(12.0));
+                                    ui.label(RichText::new(format!("· {}", cl.motto)).color(p.accent_fg).size(11.2));
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if btn_ghost(ui, p, "删除").clicked() {
+                                            let _ = self.orch.delete_custom_lens(&cl.id);
+                                            self.set_toast("已删除自定义思维法");
+                                        }
+                                        let lbl = if is_turn { "✓ 本轮已选" } else { "本轮选用" };
+                                        let r = if is_turn { btn_primary(ui, p, lbl) } else { btn_secondary(ui, p, lbl) };
+                                        if r.clicked() {
+                                            let next = if is_turn { None } else { Some(cl.id.as_str()) };
+                                            let _ = self.orch.set_turn_cognitive_lens(next);
                                         }
                                     });
                                 });

@@ -1572,8 +1572,29 @@ async fn main() -> Result<()> {
                     let path = orch.sync_compound_handbook_to_workspace()?;
                     println!("已同步个人复利手册至: {}", path.display());
                 }
+                "ablation" => {
+                    let rep = orch.run_rule_ablation_audit();
+                    println!(
+                        "XyzCode 规则消融体检: 共审计 {} 条 | 保留 {} | 建议删减 {} | 建议转硬锁/Hook {} | 预计回收 ~{} tok",
+                        rep.total_audited,
+                        rep.keep_count,
+                        rep.prune_count,
+                        rep.hook_upgrade_count,
+                        rep.estimated_tokens_reclaimable
+                    );
+                    for it in &rep.items {
+                        println!(
+                            "  [{}] {} ({}字 · 命中{}次) — {}",
+                            it.verdict.label_zh(),
+                            it.label,
+                            it.char_count,
+                            it.hit_count,
+                            it.reason
+                        );
+                    }
+                }
                 _ => {
-                    println!("用法: xyzcode lens [list|set <id>|base <id>|clear|handbook|sync]");
+                    println!("用法: xyzcode lens [list|set <id>|base <id>|clear|handbook|sync|ablation]");
                 }
             }
         }

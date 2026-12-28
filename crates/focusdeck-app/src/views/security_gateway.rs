@@ -439,6 +439,15 @@ impl FocusDeckApp {
                                     self.rules_report = self.orch.evaluate_workspace_rules(&[]);
                                     self.set_toast(format!("已扫描仓库规则：命中 {} / {}", self.rules_report.active_count, self.rules_report.discovered.len()));
                                 }
+                                if btn_ghost(ui, p, "消融体检 →")
+                                    .on_hover_text("打开规则消融实验室：删减无效旧规则，将漏防红线升级为硬 Hook")
+                                    .clicked()
+                                {
+                                    self.tab = crate::state::MainTab::Bank;
+                                    self.bank_show_lenses = true;
+                                    self.bank_show_epistemic = false;
+                                    set_collapsible_sections_open(ui.ctx(), &["xyz_lens_ablation_lab"], true);
+                                }
                             });
                         });
                         ui.add_space(6.0);

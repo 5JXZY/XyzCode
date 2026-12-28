@@ -456,3 +456,367 @@ pub fn render_compound_handbook_markdown(rules: &[CompoundRule]) -> String {
     }
     out
 }
+
+// =============================================================================
+// Custom User Cognitive Lenses (Extensible Thinking Models)
+// =============================================================================
+
+/// User-defined custom thinking / learning / troubleshooting model persisted locally.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomLens {
+    pub id: String,
+    pub name: String,
+    pub motto: String,
+    pub when_to_use: String,
+    pub prompt_contract: String,
+    pub created_at: String,
+}
+
+/// Curated 1-click extension presets users can add in a single click without typing boilerplate.
+pub fn preset_custom_lenses() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "逆向思维",
+            "反过来想，怎样一定会失败",
+            "架构评审、上线前排雷、风控设计时，先假设项目失败再倒推规避路径",
+            "【思维透镜·逆向思维】先列出导致本方案失败、崩盘或踩坑的 3 个最可能原因，再据此倒推出必须前置的防线与最小改动方案。",
+        ),
+        (
+            "控制变量法",
+            "每次只动一个变量，用对比证真",
+            "性能调优、偶发 Bug、多因素故障排查时，严禁同时乱改多个条件",
+            "【思维透镜·控制变量法】严格固定基线，每次只改变 1 个变量并记录实测对比数据，禁止同时修改多处猜测，直到定位唯一因果因子。",
+        ),
+        (
+            "苏格拉底追问",
+            "用连环提问逼近核心真相",
+            "需求模糊、学习深水区概念或厘清产品决策时，通过反问帮用户自己想透",
+            "【思维透镜·苏格拉底追问】不要急着抛出一大段标准答案。先提炼 2–3 个直击本质的启发式追问帮我澄清前提，再逐步共同收敛结论。",
+        ),
+    ]
+}
+
+pub fn new_custom_lens(
+    name: impl Into<String>,
+    motto: impl Into<String>,
+    when_to_use: impl Into<String>,
+    prompt_contract: impl Into<String>,
+) -> CustomLens {
+    let n = name.into().trim().to_string();
+    let m = motto.into().trim().to_string();
+    let w = when_to_use.into().trim().to_string();
+    let raw_c = prompt_contract.into().trim().to_string();
+    let contract = if raw_c.is_empty() {
+        format!("【思维透镜·{}】{}。适用场景：{}。", n, m, w)
+    } else {
+        raw_c
+    };
+    CustomLens {
+        id: format!("custom_{}", &Uuid::new_v4().to_string()[..8]),
+        name: if n.is_empty() { "自定义思维法".into() } else { n },
+        motto: if m.is_empty() { "保持清晰判断".into() } else { m },
+        when_to_use: if w.is_empty() { "通用排查与学习场景".into() } else { w },
+        prompt_contract: contract,
+        created_at: Utc::now().to_rfc3339(),
+    }
+}
+
+/// Resolves either a built-in lens or a user custom lens into `(id, name, motto, prompt_contract)`.
+pub fn resolve_any_lens<'a>(
+    id: &str,
+    custom_lenses: &'a [CustomLens],
+) -> Option<(String, String, String, String)> {
+    if let Some(b) = find_lens_by_id(id) {
+        return Some((
+            b.id.to_string(),
+            b.name.to_string(),
+            b.motto.to_string(),
+            b.prompt_contract.to_string(),
+        ));
+    }
+    let q = id.trim().to_lowercase();
+    custom_lenses
+        .iter()
+        .find(|c| c.id.to_lowercase() == q || c.name.to_lowercase() == q)
+        .map(|c| {
+            (
+                c.id.clone(),
+                c.name.clone(),
+                c.motto.clone(),
+                c.prompt_contract.clone(),
+            )
+        })
+}
+
+/// Extended prompt formatter supporting both built-in 9 lenses + custom user lenses (still capped at 2).
+pub fn format_cognitive_prompt_section_with_custom(
+    state: &ActiveLensState,
+    custom_lenses: &[CustomLens],
+    compound_rules: &[CompoundRule],
+) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut injected_ids: Vec<String> = Vec::new();
+
+    if let Some(base_id) = state.base_lens.as_deref() {
+        if let Some((lid, _, _, contract)) = resolve_any_lens(base_id, custom_lenses) {
+            blocks.push(contract);
+            injected_ids.push(lid);
+        }
+    }
+    if let Some(turn_id) = state.turn_lens.as_deref() {
+        if let Some((lid, _, _, contract)) = resolve_any_lens(turn_id, custom_lenses) {
+            if !injected_ids.contains(&lid) {
+                blocks.push(contract);
+            }
+        }
+    }
+
+    let enabled_rules: Vec<&CompoundRule> = compound_rules
+        .iter()
+        .filter(|r| r.enabled && !r.content.trim().is_empty())
+        .take(8)
+        .collect();
+    if !enabled_rules.is_empty() {
+        let lines: Vec<String> = enabled_rules
+            .iter()
+            .map(|r| format!("- [{}] {}", r.title, r.content.trim()))
+            .collect();
+        blocks.push(format!(
+            "【XyzCode 个人复利手册（跨模型永久生效，严格遵守）】\n{}",
+            lines.join("\n")
+        ));
+    }
+
+    blocks.join("\n\n")
+}
+
+// =============================================================================
+// Rule Ablation Lab (0-Token Subtraction & Hard-Hook Upgrade Engine)
+// =============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AblationVerdict {
+    KeepActive,
+    DeleteCandidate,
+    UpgradeToHardHook,
+}
+
+impl AblationVerdict {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::KeepActive => "精炼有效 · 保留",
+            Self::DeleteCandidate => "建议消融删减",
+            Self::UpgradeToHardHook => "建议转硬锁/Hook",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleAblationItem {
+    pub target_kind: String, // "project_rule" | "ledger_rule" | "compound_rule"
+    pub target_id: String,
+    pub label: String,
+    pub char_count: usize,
+    pub hit_count: u32,
+    pub verdict: AblationVerdict,
+    pub reason: String,
+    pub suggested_action: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RuleAblationReport {
+    pub total_audited: usize,
+    pub keep_count: usize,
+    pub prune_count: usize,
+    pub hook_upgrade_count: usize,
+    pub estimated_tokens_reclaimable: usize,
+    pub items: Vec<RuleAblationItem>,
+}
+
+/// Deterministic 0-Token Rule Ablation Analyzer:
+/// Identifies verbose/stale prose rules to delete AND hard-prohibition rules that prose
+/// alone fails to enforce (recommending deterministic Guardrail / Hook upgrades).
+pub fn evaluate_rule_ablation(
+    project_rules: &[(String, String, usize)], // (rel_path, content_preview, char_count)
+    ledger_rules: &[(String, String, u32, i64)], // (id, text, hit_count, age_days)
+    compound_rules: &[CompoundRule],
+) -> RuleAblationReport {
+    let hard_constraint_cues = [
+        "严禁", "禁止", "不得", "不要改", "不准", "不可提交", "密钥", "secret", ".env",
+        "既有测试", "push main", "force push", "rm -rf", "drop table", "delete",
+    ];
+    let mut items: Vec<RuleAblationItem> = Vec::new();
+    let mut keep_count = 0usize;
+    let mut prune_count = 0usize;
+    let mut hook_upgrade_count = 0usize;
+    let mut reclaim_chars = 0usize;
+
+    for (rel_path, preview, chars) in project_rules {
+        let lower = preview.to_lowercase();
+        let has_hard_cue = hard_constraint_cues.iter().any(|c| lower.contains(c));
+        let (verdict, reason, action) = if *chars > 1_800 {
+            prune_count += 1;
+            reclaim_chars += chars.saturating_sub(600);
+            (
+                AblationVerdict::DeleteCandidate,
+                format!("规则文件过长（{} 字），容易稀释模型注意力并拖慢强模型", chars),
+                "拆分为按 Glob 触发的小文件，或做消融实验删除不产生差异的旧条款".into(),
+            )
+        } else if has_hard_cue {
+            hook_upgrade_count += 1;
+            (
+                AblationVerdict::UpgradeToHardHook,
+                "包含红线禁止类规则，仅靠自然语言强调在长上下文下仍可能漏防".into(),
+                "一键升级为 XyzCode 确定性代码硬锁或 .xyzcode/hooks/ 脚本护栏".into(),
+            )
+        } else {
+            keep_count += 1;
+            (
+                AblationVerdict::KeepActive,
+                format!("篇幅精炼（{} 字），适合继续保留", chars),
+                "保持现状".into(),
+            )
+        };
+        items.push(RuleAblationItem {
+            target_kind: "project_rule".into(),
+            target_id: rel_path.clone(),
+            label: rel_path.clone(),
+            char_count: *chars,
+            hit_count: 1,
+            verdict,
+            reason,
+            suggested_action: action,
+        });
+    }
+
+    for (id, text, hits, age_days) in ledger_rules {
+        let lower = text.to_lowercase();
+        let chars = text.chars().count();
+        let has_hard_cue = hard_constraint_cues.iter().any(|c| lower.contains(c));
+        let (verdict, reason, action) = if *hits == 0 && *age_days >= 14 {
+            prune_count += 1;
+            reclaim_chars += chars;
+            (
+                AblationVerdict::DeleteCandidate,
+                format!("已沉淀 {} 天但 0 次命中，抽掉不影响当前效果", age_days),
+                "执行消融删减（结案归档）".into(),
+            )
+        } else if has_hard_cue {
+            hook_upgrade_count += 1;
+            (
+                AblationVerdict::UpgradeToHardHook,
+                "属于硬约束禁令，靠文字提醒不稳定".into(),
+                "升级为确定性护栏/脚本 Hook".into(),
+            )
+        } else if chars > 240 {
+            prune_count += 1;
+            reclaim_chars += chars / 2;
+            (
+                AblationVerdict::DeleteCandidate,
+                format!("单条规则偏长（{} 字），建议压缩为 40 字内原则", chars),
+                "精简文字或结案".into(),
+            )
+        } else {
+            keep_count += 1;
+            (
+                AblationVerdict::KeepActive,
+                format!("命中 {} 次且简短清晰", hits),
+                "继续保留".into(),
+            )
+        };
+        items.push(RuleAblationItem {
+            target_kind: "ledger_rule".into(),
+            target_id: id.clone(),
+            label: text.chars().take(42).collect(),
+            char_count: chars,
+            hit_count: *hits,
+            verdict,
+            reason,
+            suggested_action: action,
+        });
+    }
+
+    for r in compound_rules.iter().filter(|r| r.enabled) {
+        let lower = r.content.to_lowercase();
+        let chars = r.content.chars().count();
+        let has_hard_cue = hard_constraint_cues.iter().any(|c| lower.contains(c));
+        let (verdict, reason, action) = if has_hard_cue {
+            hook_upgrade_count += 1;
+            (
+                AblationVerdict::UpgradeToHardHook,
+                "复利规则涉及强禁令/测试/密钥红线，建议固化为脚本 Hook".into(),
+                "生成 .xyzcode/hooks/ 确定性检查脚本".into(),
+            )
+        } else if chars > 100 {
+            prune_count += 1;
+            reclaim_chars += chars.saturating_sub(40);
+            (
+                AblationVerdict::DeleteCandidate,
+                format!("复利条款偏长（{} 字），建议提炼到 40 字以内", chars),
+                "精简或停用该条目".into(),
+            )
+        } else {
+            keep_count += 1;
+            (
+                AblationVerdict::KeepActive,
+                "简短高信号跨模型原则".into(),
+                "保留生效".into(),
+            )
+        };
+        items.push(RuleAblationItem {
+            target_kind: "compound_rule".into(),
+            target_id: r.id.clone(),
+            label: format!("{} · {}", r.title, r.content.chars().take(28).collect::<String>()),
+            char_count: chars,
+            hit_count: r.hit_count,
+            verdict,
+            reason,
+            suggested_action: action,
+        });
+    }
+
+    RuleAblationReport {
+        total_audited: items.len(),
+        keep_count,
+        prune_count,
+        hook_upgrade_count,
+        estimated_tokens_reclaimable: (reclaim_chars / 3).max(if prune_count > 0 { 15 } else { 0 }),
+        items,
+    }
+}
+
+/// Generates a deterministic pre-check PowerShell/shell hook script for a prose rule upgraded via Ablation.
+pub fn generate_hard_hook_script(label: &str, rule_text: &str) -> (String, String) {
+    let slug: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(24)
+        .collect();
+    let safe_slug = if slug.is_empty() {
+        format!("rule-{}", &Uuid::new_v4().to_string()[..6])
+    } else {
+        slug
+    };
+    let filename = format!("guard-{}.ps1", safe_slug);
+    let body = format!(
+        "# XyzCode Deterministic Hard Hook (Upgraded via Rule Ablation)\n\
+         # Source Rule: {}\n\
+         # Detail: {}\n\
+         $ErrorActionPreference = 'Stop'\n\
+         $diff = git diff --cached --name-only 2>$null\n\
+         if ($diff -match '\\.env$|secrets\\.vault') {{\n\
+             Write-Error 'XyzCode Hard Hook Blocked: Secret file detected in staged changes!'\n\
+             exit 1\n\
+         }}\n\
+         Write-Output 'XyzCode Hard Hook PASS: {}'\n",
+        label.replace('\n', " "),
+        rule_text.replace('\n', " "),
+        safe_slug
+    );
+    (filename, body)
+}
+

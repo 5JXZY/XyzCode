@@ -451,6 +451,7 @@ impl FocusDeckApp {
                     hairline_divider(ui, p);
                     ui.add_space(5.0);
                     let lens_st = self.orch.active_cognitive_lenses();
+                    let custom_lenses = self.orch.list_custom_lenses();
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                         ui.label(RichText::new("思维透镜:").color(p.fg_subtle).size(10.8));
@@ -476,7 +477,29 @@ impl FocusDeckApp {
                                 });
                             }
                         }
-                        if btn_ghost(ui, p, "图鉴与复利 →").clicked() {
+                        for cl in &custom_lenses {
+                            let is_active = lens_st.turn_lens.as_deref() == Some(cl.id.as_str())
+                                || lens_st.base_lens.as_deref() == Some(cl.id.as_str());
+                            let r = if is_active {
+                                btn_accent(ui, p, &cl.name)
+                            } else {
+                                btn_ghost(ui, p, &cl.name)
+                            };
+                            if r.on_hover_text(&cl.motto).clicked() {
+                                let next = if lens_st.turn_lens.as_deref() == Some(cl.id.as_str()) {
+                                    None
+                                } else {
+                                    Some(cl.id.as_str())
+                                };
+                                let _ = self.orch.set_turn_cognitive_lens(next);
+                                self.set_toast(if next.is_some() {
+                                    format!("已启用自定义透镜：{}", cl.name)
+                                } else {
+                                    "已取消本轮思维透镜".into()
+                                });
+                            }
+                        }
+                        if btn_ghost(ui, p, "图鉴与消融 →").clicked() {
                             self.show_composer_params = false;
                             self.tab = MainTab::Bank;
                             self.bank_show_lenses = true;
@@ -691,12 +714,15 @@ impl FocusDeckApp {
 
                         // Quiet active cognitive lens badge (ONLY visible when active!)
                         let active_lens = self.orch.active_cognitive_lenses();
+                        let custom_ls = self.orch.list_custom_lenses();
                         if let Some(ref tid) = active_lens.turn_lens {
-                            if let Some(l) = focusdeck_core::cognitive_lens::find_lens_by_id(tid) {
+                            if let Some((_, name, motto, _)) =
+                                focusdeck_core::cognitive_lens::resolve_any_lens(tid, &custom_ls)
+                            {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new(format!("✦ {} ×", l.name))
+                                            RichText::new(format!("✦ {} ×", name))
                                                 .color(p.accent_fg)
                                                 .size(10.6),
                                         )
@@ -704,7 +730,7 @@ impl FocusDeckApp {
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(6)),
                                     )
-                                    .on_hover_text(format!("本轮思维透镜：{}（点击取消）", l.motto))
+                                    .on_hover_text(format!("本轮思维透镜：{}（点击取消）", motto))
                                     .clicked()
                                 {
                                     let _ = self.orch.set_turn_cognitive_lens(None);

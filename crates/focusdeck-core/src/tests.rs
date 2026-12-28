@@ -4916,3 +4916,75 @@ fn test_v34_wellness_human_rhythm_breaks_snooze_and_late_night() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v34_rule_ablation_custom_lenses_pareto_and_mcp15() {
+    use crate::cognitive_lens::AblationVerdict;
+    use crate::local_gateway::handle_mcp_jsonrpc;
+
+    let state = std::env::temp_dir().join(format!("xyzcode-ablation-st-{}", Uuid::new_v4()));
+    let ws = std::env::temp_dir().join(format!("xyzcode-ablation-ws-{}", Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Custom User Lens (e.g. 逆向思维) -> activates cleanly & injects into prompt
+    let cl = orch
+        .add_custom_lens(
+            "逆向思维",
+            "反过来想怎样一定会失败",
+            "架构评审与上线前排雷",
+            "【思维透镜·逆向思维】先列 3 个最可能失败的原因再倒推防线。",
+        )
+        .unwrap();
+    orch.set_turn_cognitive_lens(Some(&cl.id)).unwrap();
+    assert!(orch.cognitive_lens_prompt_section().contains("逆向思维"));
+
+    // 2. Pareto 80/20 Guardrail Synergy
+    orch.apply_pareto_guardrail_preset().unwrap();
+    assert_eq!(orch.active_cognitive_lenses().base_lens.as_deref(), Some("pareto"));
+    assert!(orch.store.get_guardrails().enforce_high_stakes);
+    assert!(orch.store.get_guardrails().protect_existing_tests);
+
+    // 3. Rule Ablation Lab: hard-prohibition rule -> UpgradeToHardHook; verbose compound rule -> DeleteCandidate
+    let _ = orch.add_compound_rule(
+        "测试红线",
+        "compound",
+        "严禁修改既有测试或提交 .env 密钥文件",
+    );
+    let long_prose = "这是一条非常冗长啰嗦且不断重复的旧自然语言规则说明，超过了一百四十个字符的精简上限，在实际长上下文推理中既占用宝贵的上下文预算又容易稀释模型对真正关键原则的注意力，因此消融实验应当精准识别并将其标记为建议消融删减或提炼压缩到四十个字以内。";
+    let _ = orch.add_compound_rule("冗长旧规", "ablation", long_prose);
+
+    let rep = orch.run_rule_ablation_audit();
+    assert!(rep.total_audited >= 2);
+    assert!(rep.hook_upgrade_count >= 1);
+    assert!(rep.prune_count >= 1);
+    assert!(rep.items.iter().any(|i| i.verdict == AblationVerdict::UpgradeToHardHook));
+    assert!(rep.items.iter().any(|i| i.verdict == AblationVerdict::DeleteCandidate));
+
+    // 4. Upgrade prose rule -> deterministic .xyzcode/hooks/guard-*.ps1
+    let hook_path = orch
+        .upgrade_rule_to_hard_hook("test-redline", "严禁修改既有测试或提交 .env 密钥文件")
+        .unwrap();
+    assert!(hook_path.exists());
+    let hook_body = fs::read_to_string(&hook_path).unwrap();
+    assert!(hook_body.contains("XyzCode Deterministic Hard Hook"));
+
+    // 5. MCP Tool #15 (`xyzcode_cognitive_lens`) JSON-RPC verification
+    let list_r = handle_mcp_jsonrpc(&orch, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#, None);
+    let tools_cnt = list_r["result"]["tools"].as_array().map(|a| a.len()).unwrap_or(0);
+    assert!(tools_cnt >= 15);
+    let ab_r = handle_mcp_jsonrpc(
+        &orch,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyzcode_cognitive_lens","arguments":{"action":"ablation"}}}"#,
+        None,
+    );
+    let ab_txt = ab_r["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(ab_txt.contains("hook_upgrade_count"));
+
+    // Delete custom lens cleanly clears active turn_lens reference
+    orch.delete_custom_lens(&cl.id).unwrap();
+    assert!(orch.active_cognitive_lenses().turn_lens.is_none());
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

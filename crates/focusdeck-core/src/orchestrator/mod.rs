@@ -1232,20 +1232,65 @@ impl FocusOrchestrator {
         self.store.set_meta("xyz_active_lenses_json", &json)
     }
 
+    pub fn list_custom_lenses(&self) -> Vec<crate::cognitive_lens::CustomLens> {
+        self.store
+            .get_meta("xyz_custom_lenses_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add_custom_lens(
+        &self,
+        name: impl Into<String>,
+        motto: impl Into<String>,
+        when_to_use: impl Into<String>,
+        prompt_contract: impl Into<String>,
+    ) -> Result<crate::cognitive_lens::CustomLens> {
+        let mut list = self.list_custom_lenses();
+        let name_s = name.into();
+        let norm = name_s.trim().to_lowercase();
+        if let Some(existing) = list.iter().find(|c| c.name.trim().to_lowercase() == norm) {
+            return Ok(existing.clone());
+        }
+        let item = crate::cognitive_lens::new_custom_lens(name_s, motto, when_to_use, prompt_contract);
+        list.push(item.clone());
+        self.store
+            .set_meta("xyz_custom_lenses_json", &serde_json::to_string(&list)?)?;
+        Ok(item)
+    }
+
+    pub fn delete_custom_lens(&self, id: &str) -> Result<()> {
+        let mut list = self.list_custom_lenses();
+        list.retain(|c| c.id != id);
+        self.store
+            .set_meta("xyz_custom_lenses_json", &serde_json::to_string(&list)?)?;
+        let mut st = self.active_cognitive_lenses();
+        if st.base_lens.as_deref() == Some(id) {
+            st.base_lens = None;
+        }
+        if st.turn_lens.as_deref() == Some(id) {
+            st.turn_lens = None;
+        }
+        let _ = self.save_cognitive_lenses(&st);
+        Ok(())
+    }
+
     pub fn set_base_cognitive_lens(&self, lens_id: Option<&str>) -> Result<crate::cognitive_lens::ActiveLensState> {
         let mut st = self.active_cognitive_lenses();
+        let custom = self.list_custom_lenses();
         st.base_lens = lens_id
-            .and_then(crate::cognitive_lens::find_lens_by_id)
-            .map(|l| l.id.to_string());
+            .and_then(|id| crate::cognitive_lens::resolve_any_lens(id, &custom))
+            .map(|(lid, _, _, _)| lid);
         self.save_cognitive_lenses(&st)?;
         Ok(st)
     }
 
     pub fn set_turn_cognitive_lens(&self, lens_id: Option<&str>) -> Result<crate::cognitive_lens::ActiveLensState> {
         let mut st = self.active_cognitive_lenses();
+        let custom = self.list_custom_lenses();
         st.turn_lens = lens_id
-            .and_then(crate::cognitive_lens::find_lens_by_id)
-            .map(|l| l.id.to_string());
+            .and_then(|id| crate::cognitive_lens::resolve_any_lens(id, &custom))
+            .map(|(lid, _, _, _)| lid);
         self.save_cognitive_lenses(&st)?;
         Ok(st)
     }
@@ -1293,6 +1338,12 @@ impl FocusOrchestrator {
         let rule = crate::cognitive_lens::new_compound_rule(title, lens_id, content_s);
         rules.insert(0, rule.clone());
         self.save_compound_rules(&rules)?;
+        self.record_companion_merit(
+            CompanionAction::Celebrating,
+            4,
+            crate::companion::GeneAxis::Guard,
+            Some("又沉淀了一条跨模型复利原则！"),
+        );
         Ok(rule)
     }
 
@@ -1328,8 +1379,66 @@ impl FocusOrchestrator {
 
     pub fn cognitive_lens_prompt_section(&self) -> String {
         let st = self.active_cognitive_lenses();
+        let custom = self.list_custom_lenses();
         let rules = self.list_compound_rules();
-        crate::cognitive_lens::format_cognitive_prompt_section(&st, &rules)
+        crate::cognitive_lens::format_cognitive_prompt_section_with_custom(&st, &custom, &rules)
+    }
+
+    /// Pareto 80/20 Guardrail Synergy: enables high-stakes + existing-test hard locks while setting Pareto base lens.
+    pub fn apply_pareto_guardrail_preset(&self) -> Result<()> {
+        let mut g = self.store.get_guardrails();
+        g.enforce_high_stakes = true;
+        g.protect_existing_tests = true;
+        self.store.save_guardrails(&g)?;
+        let _ = self.set_base_cognitive_lens(Some("pareto"))?;
+        Ok(())
+    }
+
+    /// 0-Token Rule Ablation Lab: audits workspace rules, ledger rules & compound handbook rules.
+    pub fn run_rule_ablation_audit(&self) -> crate::cognitive_lens::RuleAblationReport {
+        let ws = self.workspace_dir();
+        let rules_rep = self.evaluate_workspace_rules(&[]);
+        let proj_inputs: Vec<(String, String, usize)> = rules_rep
+            .discovered
+            .iter()
+            .map(|r| {
+                let raw = std::fs::read_to_string(ws.join(&r.rel_path)).unwrap_or_default();
+                let preview: String = raw.chars().take(600).collect();
+                (r.rel_path.clone(), preview, r.char_count)
+            })
+            .collect();
+
+        let now = Utc::now();
+        let ledger_inputs: Vec<(String, String, u32, i64)> = self
+            .store
+            .list_ledger(true)
+            .into_iter()
+            .map(|e| {
+                let age = chrono::DateTime::parse_from_rfc3339(&e.created_at)
+                    .ok()
+                    .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0))
+                    .unwrap_or(0);
+                (e.id, e.content, e.hit_count, age)
+            })
+            .collect();
+
+        let cmp_rules = self.list_compound_rules();
+        crate::cognitive_lens::evaluate_rule_ablation(&proj_inputs, &ledger_inputs, &cmp_rules)
+    }
+
+    /// Upgrades a prose rule to a deterministic XyzCode hard guardrail + `.xyzcode/hooks/guard-*.ps1` script.
+    pub fn upgrade_rule_to_hard_hook(&self, label: &str, rule_text: &str) -> Result<PathBuf> {
+        let mut g = self.store.get_guardrails();
+        g.enforce_high_stakes = true;
+        g.protect_existing_tests = true;
+        self.store.save_guardrails(&g)?;
+
+        let (fname, body) = crate::cognitive_lens::generate_hard_hook_script(label, rule_text);
+        let dir = self.workspace_dir().join(".xyzcode").join("hooks");
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join(fname);
+        std::fs::write(&out, body)?;
+        Ok(out)
     }
 
     pub fn suggest_cognitive_lenses(
