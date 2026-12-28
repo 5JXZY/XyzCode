@@ -15,7 +15,9 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
     pub(super) fn render_inspector(&mut self, ui: &mut egui::Ui, p: &Palette) {
         match self.inspector_tab {
             InspectorTab::Changes => {
-                let branch = if self.diff_cache.1.is_empty() {
+                let branch = if !self.diff_cache.0 {
+                    "未初始化 Git".to_string()
+                } else if self.diff_cache.1.is_empty() {
                     "main".to_string()
                 } else {
                     self.diff_cache.1.clone()
@@ -33,21 +35,52 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                     });
                 });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if btn_secondary(ui, p, "+ 隐式检查点").on_hover_text("Hidden Git Ref 无痕快照").clicked() {
-                        let cwd = self.orch.workspace_dir();
-                        match create_hidden_checkpoint(&cwd, "manual", 0, "手动隐式检查点") {
-                            Some(cp) => {
-                                let _ = self.orch.store.add_checkpoint(&cp);
-                                self.set_toast(format!("已创建隐式快照 {}", &cp.commit_hash[..7.min(cp.commit_hash.len())]));
+                if !self.diff_cache.0 {
+                    Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(CornerRadius::same(10))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("当前工作目录还不是 Git 仓库，初始化后可解锁 Diff 对比、无痕快照与隔离 Worktree。")
+                                    .color(p.fg_muted)
+                                    .size(11.0),
+                            );
+                            ui.add_space(6.0);
+                            if btn_secondary(ui, p, "一键初始化 Git (git init)").clicked() {
+                                let cwd = self.orch.workspace_dir();
+                                match std::process::Command::new("git").arg("init").current_dir(&cwd).output() {
+                                    Ok(o) if o.status.success() => {
+                                        self.refresh_workspace_views();
+                                        self.set_toast("已成功初始化 Git 仓库，Diff 与无痕检查点已就绪！");
+                                    }
+                                    Ok(o) => self.set_toast(format!(
+                                        "git init 失败: {}",
+                                        String::from_utf8_lossy(&o.stderr).trim()
+                                    )),
+                                    Err(e) => self.set_toast(format!("未检测到 git 命令: {}", e)),
+                                }
                             }
-                            None => self.set_toast("快照失败：请确认当前目录已初始化 Git 仓库"),
+                        });
+                    ui.add_space(6.0);
+                } else {
+                    ui.horizontal(|ui| {
+                        if btn_secondary(ui, p, "+ 隐式检查点").on_hover_text("Hidden Git Ref 无痕快照").clicked() {
+                            let cwd = self.orch.workspace_dir();
+                            match create_hidden_checkpoint(&cwd, "manual", 0, "手动隐式检查点") {
+                                Some(cp) => {
+                                    let _ = self.orch.store.add_checkpoint(&cp);
+                                    self.set_toast(format!("已创建隐式快照 {}", &cp.commit_hash[..7.min(cp.commit_hash.len())]));
+                                }
+                                None => self.set_toast("快照失败：请先提交一次初始 Commit 后再建无痕检查点"),
+                            }
                         }
-                    }
-                    if btn_ghost(ui, p, "↻").clicked() {
-                        self.refresh_workspace_views();
-                    }
-                });
+                        if btn_ghost(ui, p, "↻").clicked() {
+                            self.refresh_workspace_views();
+                        }
+                    });
+                }
                 // Orca Inline Git Commit / Push / PR Action Strip
                 if self.diff_cache.0 {
                     ui.add_space(6.0);

@@ -151,17 +151,31 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                                         .size(9.8),
                                 );
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let now = ui.ctx().input(|i| i.time);
+                                    let copy_id = ui.make_persistent_id(format!("md_copy_ok_{}", block_idx));
+                                    let copied_until = ui.ctx().data(|d| d.get_temp::<f64>(copy_id)).unwrap_or(0.0);
+                                    let just_copied = now < copied_until;
+                                    if just_copied {
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                                    }
+                                    let btn_lbl = if just_copied { "✓ 已复制" } else { "复制代码" };
                                     if ui
                                         .add(
-                                            egui::Button::new(RichText::new("复制代码").color(p.fg_muted).size(10.0))
-                                                .fill(p.card)
-                                                .stroke(Stroke::new(1.0_f32, p.border))
-                                                .corner_radius(CornerRadius::same(5)),
+                                            egui::Button::new(
+                                                RichText::new(btn_lbl)
+                                                    .color(if just_copied { p.success_fg } else { p.fg_muted })
+                                                    .size(10.0),
+                                            )
+                                            .fill(if just_copied { p.success_surface } else { p.card })
+                                            .stroke(Stroke::new(1.0_f32, if just_copied { p.success } else { p.border }))
+                                            .corner_radius(CornerRadius::same(5)),
                                         )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_text("一键复制整段代码到剪贴板")
                                         .clicked()
                                     {
                                         ui.ctx().copy_text(full_code.clone());
+                                        ui.ctx().data_mut(|d| d.insert_temp(copy_id, now + 1.8));
                                     }
                                 });
                             });

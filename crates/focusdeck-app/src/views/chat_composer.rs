@@ -300,8 +300,9 @@ impl FocusDeckApp {
                     };
                     // Intercept Enter (without Shift/Alt) BEFORE TextEdit consumes it, so Enter sends cleanly
                     // with zero stray trailing newline, while Shift+Enter naturally inserts a newline!
+                    let can_enter_send = !self.chat_input.trim().is_empty() || !self.pending_images.is_empty();
                     let enter_send = focused
-                        && !self.chat_input.trim().is_empty()
+                        && can_enter_send
                         && ctx.input_mut(|i| {
                             i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
                                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -516,9 +517,13 @@ impl FocusDeckApp {
                                     }
                                 }
                             } else {
-                                let clicked = orca_send_circle_btn(ui, p, has_text).clicked();
-                                if has_text && (clicked || ctrl_enter) {
-                                    let text = std::mem::take(&mut self.chat_input);
+                                let can_send = has_text || !self.pending_images.is_empty();
+                                let clicked = orca_send_circle_btn(ui, p, can_send).clicked();
+                                if can_send && (clicked || ctrl_enter) {
+                                    let mut text = std::mem::take(&mut self.chat_input);
+                                    if text.trim().is_empty() && !self.pending_images.is_empty() {
+                                        text = "请分析这张图片的内容并指出关键问题或可执行建议。".into();
+                                    }
                                     if !self.try_run_slash_command(&text, ctx) {
                                         self.send_chat_async(text, ctx);
                                     }

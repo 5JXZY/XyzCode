@@ -21,7 +21,8 @@ use crate::widgets::{
     app_rail_icon_btn, btn_ghost, btn_primary_kbd, floating_toast, hairline_divider, orca_pane_tab,
     NavIcon,
 };
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Stroke, Vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Stroke, Vec2};
+use focusdeck_core::tools::{desktop::paste_clipboard_image_attachment, load_image_attachment};
 use focusdeck_core::types::Task;
 use std::sync::atomic::Ordering;
 impl eframe::App for FocusDeckApp {
@@ -76,8 +77,82 @@ impl eframe::App for FocusDeckApp {
             if ctx.input(|i| i.key_pressed(egui::Key::Num8)) { self.tab = MainTab::Bank; }
             if ctx.input(|i| i.key_pressed(egui::Key::Num9)) { self.tab = MainTab::Gateway; }
         }
+        // Ctrl+Shift+V: 1-keystroke paste clipboard image straight into Vision context
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::V)) {
+            match paste_clipboard_image_attachment(&self.orch.workspace_dir()) {
+                Ok(att) => {
+                    self.set_toast(format!("已通过 Ctrl+Shift+V 贴图：{}x{}", att.width, att.height));
+                    self.pending_images.push(att);
+                    self.tab = MainTab::Chat;
+                }
+                Err(e) => self.set_toast(e),
+            }
+        }
+        // Esc closes Command Palette, or cleanly stops live streaming generation when no modal is open!
+        let any_modal_open = self.show_dispatch_modal
+            || self.show_worktree_modal
+            || self.show_cmd_palette
+            || self.show_companion_adopt
+            || self.show_companion_hall
+            || self.digest_modal.is_some()
+            || self.pr_draft_modal.is_some()
+            || self.repo_map_modal.is_some()
+            || self.artifact_reader_modal.is_some();
         if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_cmd_palette = false;
+        } else if !any_modal_open && is_busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.orch.cancel_coordinator_turn();
+            self.set_toast("已按 Esc 停止当前生成，正在安全收尾…");
+        }
+
+        // Native Drag-and-Drop: drop folder -> switch workspace, drop image -> Vision, drop file -> @file mention!
+        let dropped_files = ctx.input(|i| i.raw.dropped_files.clone());
+        for df in dropped_files {
+            if let Some(path) = df.path {
+                if path.is_dir() {
+                    if self.orch.set_workspace_dir(&path).is_ok() {
+                        self.rel_dir.clear();
+                        self.selected_diff_file = None;
+                        self.refresh_workspace_views();
+                        let bname = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        self.set_toast(format!("已拖入切换工作区：{}", bname));
+                    }
+                } else {
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+                        match load_image_attachment(&path, None) {
+                            Ok(att) => {
+                                self.set_toast(format!("已拖入视觉图像：{} ({}x{})", att.label, att.width, att.height));
+                                self.pending_images.push(att);
+                                self.tab = MainTab::Chat;
+                            }
+                            Err(e) => self.set_toast(e),
+                        }
+                    } else {
+                        let ws_root = self.orch.workspace_dir();
+                        let canon_root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
+                        let canon_file = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        if let Ok(rel) = canon_file.strip_prefix(&canon_root) {
+                            let rel_s = rel.to_string_lossy().replace('\\', "/");
+                            if !self.chat_input.is_empty() && !self.chat_input.ends_with(' ') && !self.chat_input.ends_with('\n') {
+                                self.chat_input.push(' ');
+                            }
+                            self.chat_input.push_str(&format!("@{} ", rel_s));
+                            self.tab = MainTab::Chat;
+                            self.set_toast(format!("已拖入引用文件：@{}", rel_s));
+                        } else {
+                            self.set_toast("仅支持拖入当前工作区内的代码文件、图片或项目文件夹");
+                        }
+                    }
+                }
+            }
         }
         if is_busy || active_workers > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -150,6 +225,7 @@ impl eframe::App for FocusDeckApp {
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, &p, "›").on_hover_text("收起右侧检查器").clicked() {
                                     self.inspector_open = false;
+                                    self.save_ui_prefs();
                                 }
                             });
                         });
@@ -208,14 +284,62 @@ impl eframe::App for FocusDeckApp {
                     });
             });
 
-        // Floating Bottom-Right Toast
+        // Subtle Frosted Drag-and-Drop Overlay while hovering files over the window
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let screen = ctx.screen_rect();
+            let pnt = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("xyzcode_drop_overlay"),
+            ));
+            pnt.rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(13, 148, 136, if p.is_dark { 36 } else { 22 }),
+            );
+            let pill = egui::Rect::from_center_size(screen.center(), Vec2::new(420.0, 56.0));
+            pnt.rect_filled(pill, CornerRadius::same(14), p.card);
+            pnt.rect_stroke(pill, CornerRadius::same(14), Stroke::new(1.5_f32, p.accent), egui::StrokeKind::Inside);
+            pnt.text(
+                pill.center(),
+                egui::Align2::CENTER_CENTER,
+                "松手导入：文件夹切换工作区 · 图片进视觉识图 · 代码文件自动 @引用",
+                egui::FontId::proportional(12.2),
+                p.fg,
+            );
+        }
+
+        // Floating Bottom-Right Toast with Automatic 4.2s Auto-Dismiss (never stays stuck!)
         let toast_msg = self.toast.lock().ok().and_then(|t| t.clone());
+        let timer_id = egui::Id::new("xyzcode_toast_timer");
         if let Some(msg) = toast_msg {
-            if floating_toast(ctx, &p, &msg) {
+            let now = ctx.input(|i| i.time);
+            let shown_at = ctx.data_mut(|d| {
+                let prev = d.get_temp::<(String, f64)>(timer_id);
+                match prev {
+                    Some((ref old_m, t0)) if old_m == &msg => t0,
+                    _ => {
+                        d.insert_temp(timer_id, (msg.clone(), now));
+                        now
+                    }
+                }
+            });
+            let elapsed = now - shown_at;
+            if elapsed >= 4.2 {
                 if let Ok(mut t) = self.toast.lock() {
                     *t = None;
                 }
+                ctx.data_mut(|d| d.remove::<(String, f64)>(timer_id));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((4.25 - elapsed).max(0.1)));
+                if floating_toast(ctx, &p, &msg) {
+                    if let Ok(mut t) = self.toast.lock() {
+                        *t = None;
+                    }
+                    ctx.data_mut(|d| d.remove::<(String, f64)>(timer_id));
+                }
             }
+        } else {
+            ctx.data_mut(|d| d.remove::<(String, f64)>(timer_id));
         }
 
         if self.show_dispatch_modal {
@@ -278,6 +402,7 @@ impl FocusDeckApp {
                     ui.horizontal_centered(|ui| {
                         if !self.sidebar_open && btn_ghost(ui, p, "›").clicked() {
                             self.sidebar_open = true;
+                            self.save_ui_prefs();
                         }
                         if orca_pane_tab(ui, p, "← 返回对话分屏", None, false) {
                             self.tab = MainTab::Chat;
@@ -286,6 +411,7 @@ impl FocusDeckApp {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if !self.inspector_open && btn_ghost(ui, p, "‹").clicked() {
                                 self.inspector_open = true;
+                                self.save_ui_prefs();
                             }
                             if btn_primary_kbd(ui, p, "+ 派发任务", Some("Ctrl K"), true).clicked() {
                                 self.show_dispatch_modal = true;

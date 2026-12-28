@@ -183,6 +183,7 @@ impl FocusDeckApp {
                             }
                             if btn_ghost(ui, p, "‹").on_hover_text("收起侧栏").clicked() {
                                 self.sidebar_open = false;
+                                self.save_ui_prefs();
                             }
                         });
                     });

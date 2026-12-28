@@ -105,6 +105,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         ui.spacing_mut().item_spacing.x = 5.0;
                         if !self.sidebar_open && btn_ghost(ui, p, "›").on_hover_text("展开侧栏").clicked() {
                             self.sidebar_open = true;
+                            self.save_ui_prefs();
                         }
                         if orca_pane_tab(
                             ui,
@@ -133,9 +134,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if !self.split_diff_open && btn_ghost(ui, p, "Diff").on_hover_text("打开 All Changes 分屏").clicked() {
                                 self.split_diff_open = true;
+                                self.save_ui_prefs();
                             }
                             if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
                                 self.inspector_open = true;
+                                self.save_ui_prefs();
                             }
                             // Tactile macOS keycap badge for global Command Palette (`⌘P`)
                             if ui
