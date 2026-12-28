@@ -630,6 +630,8 @@ impl FocusOrchestrator {
                 }
                 cap_section.push_str(&epistemic_block);
             }
+            // XyzCode Command-Aware Pet Stance Reaction (<0.5ms, 0 LLM tokens!)
+            let _ = self.pet_react_to_command(content, false);
             // XyzCode Cognitive Lens (max 2 principles) + Personal Compound Handbook
             let lens_block = self.cognitive_lens_prompt_section();
             if !lens_block.is_empty() {

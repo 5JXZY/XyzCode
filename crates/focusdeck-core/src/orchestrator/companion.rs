@@ -584,6 +584,7 @@ impl FocusOrchestrator {
         let msg = ms.wave_at_peer(peer_id, &mut st)?;
         let _ = self.save_companion_state(&st);
         let _ = self.save_metaverse_state(&ms);
+        let _ = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::BondOrSocial);
         Ok(msg)
     }
 
@@ -602,6 +603,7 @@ impl FocusOrchestrator {
         let res = ms.strike_world_boss(use_ult, &mut st);
         let _ = self.save_companion_state(&st);
         let _ = self.save_metaverse_state(&ms);
+        let _ = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::CraftOrVerify);
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.trigger_action(
                 if res.boss_defeated || res.is_resonance_crit {
@@ -649,6 +651,129 @@ impl FocusOrchestrator {
         let _ = self.save_companion_state(&st);
         let _ = self.save_metaverse_state(&ms);
         Ok(msg)
+    }
+
+    // ========================================================================
+    // Command-Aware Pet Stance Reactions, Guilt-Free Streaks & Daily 3 Quests
+    // ========================================================================
+
+    pub fn pet_retention_hub(&self) -> crate::pet_reactions::PetRetentionHub {
+        let mut hub: crate::pet_reactions::PetRetentionHub = self
+            .store
+            .get_meta("xyz_pet_retention_hub_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let today = chrono::Local::now().date_naive();
+        let prev_date = hub.quest_date.clone();
+        let _ = hub.touch_today(today);
+        if hub.quest_date != prev_date {
+            let _ = self.save_pet_retention_hub(&hub);
+        }
+        hub
+    }
+
+    pub fn save_pet_retention_hub(&self, hub: &crate::pet_reactions::PetRetentionHub) -> Result<()> {
+        self.store
+            .set_meta("xyz_pet_retention_hub_json", &serde_json::to_string(hub)?)
+    }
+
+    pub fn advance_pet_daily_quest(
+        &self,
+        kind: crate::pet_reactions::DailyQuestKind,
+    ) -> Option<String> {
+        let mut hub = self.pet_retention_hub();
+        let today = chrono::Local::now().date_naive();
+        let (sd, xp, chest, note) = hub.advance_quest(kind, today);
+        let _ = self.save_pet_retention_hub(&hub);
+        if sd > 0 || xp > 0 || chest {
+            let mut st = self.companion_state();
+            st.stardust = st.stardust.saturating_add(sd);
+            st.xp = st.xp.saturating_add(xp);
+            if chest {
+                st.pending_chests = st.pending_chests.saturating_add(1);
+            }
+            let _ = self.save_companion_state(&st);
+        }
+        note
+    }
+
+    /// Evaluates any user prompt or terminal command, triggers a live pet reaction bubble + animation,
+    /// updates Mood/XP/Stardust, records it in the Stance Echo Log, and advances Daily Quests.
+    pub fn pet_react_to_command(
+        &self,
+        raw_input: &str,
+        is_terminal_or_craft: bool,
+    ) -> crate::pet_reactions::PetCommandReaction {
+        let mut st = self.companion_state();
+        let reaction = crate::pet_reactions::evaluate_command_reaction(
+            raw_input,
+            st.nature,
+            &st.nickname,
+            &st.catchphrase,
+            crate::pet_reactions::local_now_hour(),
+        );
+        if st.adopted {
+            st.xp = st.xp.saturating_add(reaction.xp_bonus);
+            st.stardust = st.stardust.saturating_add(reaction.stardust_bonus);
+            st.mood = ((st.mood as i32) + reaction.mood_delta).clamp(20, 100) as u8;
+            let _ = self.save_companion_state(&st);
+            if let Ok(mut rt) = self.companion_rt.lock() {
+                let bubble = format!("【{}】{}", reaction.stance_badge, reaction.speech);
+                rt.trigger_action(
+                    reaction.action,
+                    Some(bubble),
+                    reaction.xp_bonus,
+                    reaction.heart_pop,
+                    12,
+                );
+            }
+        }
+        let mut hub = self.pet_retention_hub();
+        let today = chrono::Local::now().date_naive();
+        let _ = hub.touch_today(today);
+        hub.record_reaction(reaction.clone());
+        let q_kind = if is_terminal_or_craft {
+            crate::pet_reactions::DailyQuestKind::CraftOrVerify
+        } else {
+            crate::pet_reactions::DailyQuestKind::ChatOrDebug
+        };
+        let (q_sd, q_xp, q_chest, _) = hub.advance_quest(q_kind, today);
+        let _ = self.save_pet_retention_hub(&hub);
+        if q_sd > 0 || q_xp > 0 || q_chest {
+            let mut st2 = self.companion_state();
+            st2.stardust = st2.stardust.saturating_add(q_sd);
+            st2.xp = st2.xp.saturating_add(q_xp);
+            if q_chest {
+                st2.pending_chests = st2.pending_chests.saturating_add(1);
+            }
+            let _ = self.save_companion_state(&st2);
+        }
+        reaction
+    }
+
+    /// User taps "回应它" on the pet's command stance bubble -> instant bond, mood & quest progress!
+    pub fn reply_to_pet_stance(&self) -> String {
+        let mut st = self.companion_state();
+        st.mood = st.mood.saturating_add(4).min(100);
+        st.xp = st.xp.saturating_add(5);
+        st.interactions = st.interactions.saturating_add(1);
+        let nick = st.nickname.clone();
+        let _ = self.save_companion_state(&st);
+        let quest_note = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::BondOrSocial);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some("嘿嘿，主人回应我啦！状态直接拉满~".into()),
+                5,
+                true,
+                8,
+            );
+        }
+        if let Some(qn) = quest_note {
+            format!("已回应「{}」（+5 XP · 心情 {}%）· {}", nick, st.mood, qn)
+        } else {
+            format!("已回应「{}」（+5 XP · 心情 {}%），默契又加深啦！", nick, st.mood)
+        }
     }
 
     // ========================================================================

@@ -5058,3 +5058,71 @@ fn test_v34_digital_egg_metaverse_world_biomes_build_raid_and_passport() {
     let _ = fs::remove_dir_all(&st1);
     let _ = fs::remove_dir_all(&st2);
 }
+
+#[test]
+fn test_v34_pet_command_stance_reactions_streak_and_daily_quests() {
+    use crate::pet_dex::PetFamily;
+    use crate::pet_reactions::{
+        evaluate_command_reaction, CommandStanceKind, DailyQuestKind, PetRetentionHub,
+    };
+    use crate::pet_retention::PetNature;
+    use chrono::NaiveDate;
+
+    // 1. Command-aware stance classification & nature-tailored personality speech
+    let r_risk = evaluate_command_reaction("git push --force 删库上线", PetNature::Perfectionist, "小盾", "", 14);
+    assert_eq!(r_risk.kind, CommandStanceKind::HighRiskGuard);
+    assert!(r_risk.speech.contains("不可逆"));
+
+    let r_dbg = evaluate_command_reaction("这个接口报错 panic 了帮我排查", PetNature::Craftsman, "小匠", "", 10);
+    assert_eq!(r_dbg.kind, CommandStanceKind::DebugHunt);
+    assert!(r_dbg.speech.contains("第一性原理"));
+
+    let r_prune = evaluate_command_reaction("用奥卡姆剃刀帮我重构精简代码", PetNature::Perfectionist, "小剪", "", 15);
+    assert_eq!(r_prune.kind, CommandStanceKind::RefactorPrune);
+    assert!(r_prune.heart_pop);
+
+    let r_praise = evaluate_command_reaction("太棒了完美搞定谢谢！", PetNature::Craftsman, "小赞", "稳稳绿灯", 16);
+    assert_eq!(r_praise.kind, CommandStanceKind::PraiseBond);
+    assert!(r_praise.speech.contains("稳稳绿灯"));
+
+    let r_late = evaluate_command_reaction("继续推进这个模块", PetNature::NightOwl, "夜枭", "", 1);
+    assert_eq!(r_late.kind, CommandStanceKind::LateNightCompanion);
+    assert!(r_late.speech.contains("猫头鹰"));
+
+    // 2. Guilt-free streak with Freeze Shield saving a 1-day miss
+    let mut hub = PetRetentionHub::default();
+    let d1 = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    hub.last_active_date = Some("2026-12-20".into());
+    hub.quest_date = "2026-12-20".into();
+    hub.streak_days = 5;
+    hub.freeze_shields = 1;
+    // Skip Dec 21, return Dec 22 -> Freeze Shield saves streak -> 6 days!
+    let d3 = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+    let shield_note = hub.touch_today(d3).expect("freeze shield should trigger");
+    assert!(shield_note.contains("续火盾"));
+    assert_eq!(hub.streak_days, 6);
+    assert_eq!(hub.freeze_shields, 0);
+    let _ = d1;
+
+    // 3. Full Orchestrator integration: command reaction + reply + craft completes all 3 daily quests -> drops Bonus Chest!
+    let state = std::env::temp_dir().join(format!("xyzcode-react-st-{}", Uuid::new_v4()));
+    let ws = std::env::temp_dir().join(format!("xyzcode-react-ws-{}", Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let _ = orch.adopt_egg_family(PetFamily::Verdant, "青岚".into()).unwrap();
+    let chests_before = orch.companion_state().pending_chests;
+
+    let _ = orch.pet_react_to_command("这个模块报错 panic 帮我排查", false); // completes ChatOrDebug
+    let reply_msg = orch.reply_to_pet_stance(); // completes BondOrSocial
+    assert!(reply_msg.contains("已回应"));
+    let _ = orch.advance_pet_daily_quest(DailyQuestKind::CraftOrVerify); // completes 3/3 -> Bonus Chest!
+
+    let hub_now = orch.pet_retention_hub();
+    assert_eq!(hub_now.completed_quest_count(), 3);
+    assert!(hub_now.daily_chest_claimed);
+    assert!(hub_now.latest_reaction.is_some());
+    assert!(orch.companion_state().pending_chests >= chests_before + 1);
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

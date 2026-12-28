@@ -715,6 +715,122 @@ impl FocusDeckApp {
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
 
+                // High-Stickiness 2-Column Block: Guilt-Free Streak & Daily 3 Quests + Command-Aware Stance Echo
+                let ret_hub = self.orch.pet_retention_hub();
+                let done_q = ret_hub.completed_quest_count();
+                ui.columns(2, |cols| {
+                    Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(CornerRadius::same(11))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(&mut cols[0], |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("每日连击与轻任务").color(p.fg).strong().size(12.6));
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        pill_badge(
+                                            ui,
+                                            p,
+                                            &format!("连击 {}天 · {}盾", ret_hub.streak_days, ret_hub.freeze_shields),
+                                            Tone::Orange,
+                                        );
+                                    });
+                                });
+                                ui.add_space(5.0);
+                                for q in &ret_hub.quests {
+                                    ui.horizontal(|ui| {
+                                        let mark = if q.claimed { "✓" } else { "○" };
+                                        let col = if q.claimed { p.success_fg } else { p.fg_subtle };
+                                        ui.label(RichText::new(mark).color(col).strong().size(11.6));
+                                        ui.label(
+                                            RichText::new(&q.title)
+                                                .color(if q.claimed { p.fg_muted } else { p.fg })
+                                                .size(11.0),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(if q.claimed {
+                                                    "已完成".into()
+                                                } else {
+                                                    format!("+{}★ +{}XP", q.reward_stardust, q.reward_xp)
+                                                })
+                                                .color(if q.claimed { p.success_fg } else { p.accent_fg })
+                                                .size(10.0),
+                                            );
+                                        });
+                                    });
+                                }
+                                ui.add_space(4.0);
+                                let bonus_txt = if ret_hub.daily_chest_claimed {
+                                    "✓ 今日 3 项全勤达成！已自动发放盲盒宝箱 +25★".to_string()
+                                } else {
+                                    format!("今日进度 {}/3 · 全勤自动送 +1 盲盒宝箱与 +25★", done_q)
+                                };
+                                ui.label(RichText::new(bonus_txt).color(p.fg_subtle).size(10.2));
+                            });
+                        });
+
+                    Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(CornerRadius::same(11))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(&mut cols[1], |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("指令实时表态回响").color(p.fg).strong().size(12.6));
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if btn_accent(ui, p, "回应它 +5XP").clicked() {
+                                            let m = self.orch.reply_to_pet_stance();
+                                            self.set_toast(m);
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                if let Some(ref latest) = ret_hub.latest_reaction {
+                                    Frame::NONE
+                                        .fill(p.card_elevated)
+                                        .corner_radius(CornerRadius::same(8))
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .inner_margin(Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                pill_badge(ui, p, &latest.stance_badge, Tone::Brand);
+                                                ui.label(RichText::new(&latest.speech).color(p.fg).size(11.0));
+                                            });
+                                        });
+                                } else {
+                                    ui.label(
+                                        RichText::new("在对话框发送任何指令，宠物都会根据性格与内容实时做出专属表态。")
+                                            .color(p.fg_muted)
+                                            .size(10.6),
+                                    );
+                                }
+                                ui.add_space(5.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                    ui.label(RichText::new("试玩:").color(p.fg_subtle).size(10.2));
+                                    for (lbl, sample) in [
+                                        ("报错排查", "这个接口报错 panic 了帮我排查"),
+                                        ("奥卡姆删码", "帮我重构精简掉多余抽象"),
+                                        ("高危强推", "git push --force 删库上线"),
+                                        ("大白话学", "原理看不懂用费曼大白话教我"),
+                                        ("夸夸它", "太棒了完美搞定谢谢！"),
+                                    ] {
+                                        if btn_ghost(ui, p, lbl).clicked() {
+                                            let r = self.orch.pet_react_to_command(sample, false);
+                                            self.set_toast(format!("【{}】{}", r.stance_badge, r.speech));
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                });
+
+                ui.add_space(10.0);
                 // Interactive Visual 8-Stage Evolution Roadmap & 4-Gene Branch Simulator
                 self.render_evolution_roadmap_section(ui, p, &st, primary, time_secs);
 

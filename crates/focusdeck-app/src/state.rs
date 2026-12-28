@@ -529,6 +529,13 @@ impl FocusDeckApp {
         let snap_recipes = std::env::var("FOCUSDECK_SNAPSHOT_RECIPES").ok().as_deref() == Some("1");
         let snap_pasture = std::env::var("FOCUSDECK_SNAPSHOT_PASTURE").ok().as_deref() == Some("1");
         let snap_metaverse = std::env::var("FOCUSDECK_SNAPSHOT_METAVERSE").ok().as_deref() == Some("1");
+        if snap_hall {
+            if !orch.companion_state().adopted {
+                let _ = orch.adopt_egg_family(PetFamily::Verdant, "青岚小芽".into());
+                let _ = orch.hatch_companion_egg(true);
+            }
+            let _ = orch.pet_react_to_command("帮我排查这个 panic 报错并按第一性原理找根因", false);
+        }
         let show_companion_adopt = snap_adopt
             || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
         let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes || snap_pasture || snap_metaverse;
@@ -1076,6 +1083,8 @@ impl FocusDeckApp {
     }
 
     pub(crate) fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {
+        // Immediate <0.5ms pet stance reaction right as the user hits Enter (zero network wait!)
+        let _ = self.orch.pet_react_to_command(&prompt, false);
         let orch = Arc::clone(&self.orch);
         let images = std::mem::take(&mut self.pending_images);
         let cli = if self.selected_cli.is_empty() {

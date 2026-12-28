@@ -1344,6 +1344,7 @@ impl FocusOrchestrator {
             crate::companion::GeneAxis::Guard,
             Some("又沉淀了一条跨模型复利原则！"),
         );
+        let _ = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::CraftOrVerify);
         Ok(rule)
     }
 

@@ -517,6 +517,36 @@ async fn main() -> Result<()> {
         "pet" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("status");
             match sub {
+                "react" => {
+                    let sample = args[2..].join(" ");
+                    if sample.trim().is_empty() {
+                        eprintln!("用法: xyzcode pet react <指令文本>");
+                        std::process::exit(1);
+                    }
+                    let r = orch.pet_react_to_command(&sample, false);
+                    println!("[{}] {} (+{} XP, +{}★)", r.stance_badge, r.speech, r.xp_bonus, r.stardust_bonus);
+                }
+                "quests" => {
+                    let hub = orch.pet_retention_hub();
+                    println!(
+                        "XyzCode 宠物每日连击: 🔥 {} 天 (最高 {} 天 · 🛡 {} 续火盾) | 今日任务 {}/3",
+                        hub.streak_days,
+                        hub.best_streak,
+                        hub.freeze_shields,
+                        hub.completed_quest_count()
+                    );
+                    for q in &hub.quests {
+                        println!(
+                            "  {} {} ({}/{}) — +{}★ +{}XP",
+                            if q.claimed { "✓" } else { "○" },
+                            q.title,
+                            q.progress,
+                            q.target,
+                            q.reward_stardust,
+                            q.reward_xp
+                        );
+                    }
+                }
                 "metaverse" => {
                     let action = args.get(2).map(String::as_str).unwrap_or("status");
                     match action {
