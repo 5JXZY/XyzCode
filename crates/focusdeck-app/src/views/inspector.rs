@@ -222,7 +222,25 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                                 );
                                 let dir_avail = left_avail - name_g.size().x - 6.0;
                                 if !dir_part.is_empty() && dir_avail > 28.0 {
-                                    let dir_disp = truncate_chars(dir_part, (dir_avail / 6.0).max(4.0) as usize);
+                                    // Preserve tail directory segment (`…/orchestrator` vs `…/src`) so duplicate filenames disambiguate instantly!
+                                    let max_c = (dir_avail / 6.0).max(5.0) as usize;
+                                    let chars: Vec<char> = dir_part.chars().collect();
+                                    let dir_disp = if chars.len() <= max_c {
+                                        dir_part.to_string()
+                                    } else {
+                                        let tail_seg = dir_part.rsplit('/').next().unwrap_or(dir_part);
+                                        let cand = format!("…/{}", tail_seg);
+                                        if cand.chars().count() <= max_c {
+                                            cand
+                                        } else {
+                                            format!(
+                                                "…{}",
+                                                chars[chars.len().saturating_sub(max_c.saturating_sub(1))..]
+                                                    .iter()
+                                                    .collect::<String>()
+                                            )
+                                        }
+                                    };
                                     pnt.text(
                                         egui::pos2(rect.left() + 22.0 + name_g.size().x + 5.0, rect.center().y),
                                         egui::Align2::LEFT_CENTER,

@@ -256,6 +256,7 @@ pub(crate) struct FocusDeckApp {
     pub(crate) oracle_draft_checks: String,
 
     // Workflow form
+    pub(crate) wf_domain_filter: Option<focusdeck_core::professions::ProfessionDomain>,
     pub(crate) wf_title: String,
     pub(crate) wf_prompt: String,
     pub(crate) wf_criteria: String,
@@ -713,6 +714,7 @@ impl FocusDeckApp {
             oracle_draft_prompt: String::new(),
             oracle_draft_files: String::new(),
             oracle_draft_checks: String::new(),
+            wf_domain_filter: None,
             wf_title: String::new(),
             wf_prompt: String::new(),
             wf_criteria: String::new(),

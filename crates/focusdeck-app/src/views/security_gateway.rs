@@ -71,7 +71,7 @@ impl FocusDeckApp {
                     surface_card(&mut cols[0], p, |ui| {
                         let mcp_list = self.orch.list_external_mcp_servers();
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("外部 MCP Client 连接器 (P0-1)").color(p.fg).strong().size(13.6));
+                            ui.label(RichText::new("外部 MCP Client 连接器").color(p.fg).strong().size(13.6));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 pill_badge(ui, p, &format!("已连 {} 服", mcp_list.len()), Tone::Brand);
                                 if btn_ghost(ui, p, if self.show_mcp_import { "收起导入" } else { "导入 mcp.json" }).clicked() {
@@ -389,7 +389,7 @@ impl FocusDeckApp {
                         let rep = self.rules_report.clone();
                         let port_alloc = self.orch.current_worktree_port_allocation();
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("仓库原生规则引擎 (P0-2)").color(p.fg).strong().size(13.6));
+                            ui.label(RichText::new("仓库原生规则引擎").color(p.fg).strong().size(13.6));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "↻ 重扫").clicked() {
                                     self.rules_report = self.orch.evaluate_workspace_rules(&[]);
@@ -590,7 +590,7 @@ impl FocusDeckApp {
 
                     surface_card(&mut cols[1], p, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("远端加密配对审批桥 (P2)").color(p.fg).strong().size(13.6));
+                            ui.label(RichText::new("远端加密配对审批桥").color(p.fg).strong().size(13.6));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 pill_badge(ui, p, "HMAC 签名", Tone::Brand);
                             });

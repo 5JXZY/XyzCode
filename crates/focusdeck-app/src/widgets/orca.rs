@@ -1,6 +1,6 @@
 //! Orca-specific chrome widgets: vector icon actions, app rail, agent rows, tabs, composer send button & bubbles.
 
-use super::{paint_icon, paint_orca_spinner, truncate_chars, NavIcon};
+use super::{paint_icon, truncate_chars, NavIcon};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 /// Subtle Orca action chip with 12x12 vector icon + label (used in message footer & composer toolbar).
@@ -152,22 +152,23 @@ pub fn orca_bot_row(
         paint_icon(pnt, av_rect.center(), mapped_icon, icon_col);
 
         let text_x = av_rect.right() + 9.0;
-        let max_text_w = (rect.right() - text_x - 36.0).max(60.0);
+        let meta_reserve = if right_meta.is_empty() { 14.0 } else { (right_meta.chars().count() as f32 * 8.0 + 18.0).clamp(28.0, 62.0) };
+        let max_text_w = (rect.right() - text_x - meta_reserve).max(54.0);
         let title_str = truncate_chars(title, (max_text_w / 7.5) as usize);
-        let sub_str = truncate_chars(subtitle, (max_text_w / 6.5) as usize);
+        let sub_str = truncate_chars(subtitle, ((rect.right() - text_x - 24.0).max(54.0) / 7.2) as usize);
 
         pnt.text(
             egui::pos2(text_x, rect.top() + 14.0),
             egui::Align2::LEFT_CENTER,
             title_str,
             egui::FontId::proportional(12.6),
-            if active || resp.hovered() { p.fg } else { p.fg },
+            p.fg,
         );
         pnt.text(
             egui::pos2(text_x, rect.top() + 30.0),
             egui::Align2::LEFT_CENTER,
             sub_str,
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(10.8),
             p.fg_subtle,
         );
 
@@ -176,13 +177,15 @@ pub fn orca_bot_row(
                 egui::pos2(rect.right() - 8.0, rect.top() + 14.0),
                 egui::Align2::RIGHT_CENTER,
                 right_meta,
-                egui::FontId::proportional(10.5),
-                p.fg_subtle,
+                egui::FontId::proportional(10.4),
+                if status_dot.is_some() { p.accent_fg } else { p.fg_subtle },
             );
         }
         if let Some(dot) = status_dot {
+            // Crisp calm status indicator dot with subtle halo (never a clipped spinning arc!)
             let c = egui::pos2(rect.right() - 12.0, rect.top() + 30.0);
-            paint_orca_spinner(pnt, c, 3.8, dot, ui.ctx().input(|i| i.time));
+            pnt.circle_filled(c, 5.2, dot.gamma_multiply(0.20));
+            pnt.circle_filled(c, 3.0, dot);
         }
     }
     resp.clicked()

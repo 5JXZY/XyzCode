@@ -33,7 +33,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                     }
                 }
                 if btn_ghost(ui, p, "导出 settings.json")
-                    .on_hover_text("导出 Orca Dotfiles 规范的无密便携配置（不含 API Key）")
+                    .on_hover_text("导出无密便携配置 dotfiles（不含 API Key）")
                     .clicked()
                 {
                     match self.orch.export_portable_settings(None) {
@@ -150,7 +150,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                 ui.columns(2, |cols| {
                     cols[0].label(RichText::new("Base URL（兼容 OpenAI /v1 协议）").color(p.fg_muted).size(11.8));
                     studio_text_input(&mut cols[0], p, &mut self.prov_base_url, "https://api.deepseek.com/v1", false, f32::INFINITY);
-                    cols[1].label(RichText::new("10% 旗舰模型 / 90% 轻量模型").color(p.fg_muted).size(11.8));
+                    cols[1].label(RichText::new("旗舰主力模型 / 快速轻量模型").color(p.fg_muted).size(11.8));
                     cols[1].columns(2, |mcols| {
                         studio_text_input(&mut mcols[0], p, &mut self.prov_model, "旗舰模型 ID", false, f32::INFINITY);
                         studio_text_input(&mut mcols[1], p, &mut self.prov_fast_model, "轻量模型 ID", false, f32::INFINITY);
@@ -319,7 +319,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
             ui.add_space(10.0);
             surface_card(ui, p, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("2. 本机外部 CLI 驱动（Orca 全系订阅统管：dsh / claude / codex / gemini / opencode）").color(p.fg).strong().size(13.6));
+                    ui.label(RichText::new("2. 本机外部 CLI 驱动（统一调度本机终端 Agent：dsh / claude / codex / gemini / opencode）").color(p.fg).strong().size(13.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_secondary(ui, p, "重新探测").clicked() {
                             let found = discover_cli_drivers();

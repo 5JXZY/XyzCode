@@ -446,7 +446,7 @@ impl FocusDeckApp {
             MainTab::Workers => "受管会话池",
             MainTab::Goldmines => "7 大金矿 & 体检",
             MainTab::Workflows => "职业包 & 工作流",
-            MainTab::Notify => "14 渠道提醒",
+            MainTab::Notify => "消息提醒与雷达",
             MainTab::Providers => "模型 & CLI & 护栏",
             MainTab::Bank => "上下文银行 · 抽丝剥茧",
             MainTab::Gateway => "安全保险箱 · 能力包 · 网关与配对",

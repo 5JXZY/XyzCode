@@ -53,7 +53,7 @@ use uuid::Uuid;
 pub fn discover_cli_drivers() -> Vec<CliDriverInfo> {
     let specs = [
         ("dsh", "DeepSeek Harness (dsh)", "dsh", "DeepSeek 官方 Harness CLI"),
-        ("claude", "Claude Code CLI", "claude", "Anthropic 官方终端编码 Agent（Orca 默认支持）"),
+        ("claude", "Claude Code CLI", "claude", "Anthropic 官方终端编码 Agent"),
         ("codex", "OpenAI Codex CLI", "codex", "OpenAI 官方终端编码 Agent"),
         ("gemini", "Google Gemini CLI", "gemini", "Google Gemini 终端编码 Agent"),
         ("opencode", "OpenCode CLI", "opencode", "开源多模型终端编码 Agent"),

@@ -101,9 +101,9 @@ impl FocusDeckApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let lock_lbl = if self.speculative_queue_paused {
-                            "已锁队列 · 解锁"
+                            "● 防误发锁：已锁"
                         } else {
-                            "编辑防误发锁"
+                            "◎ 防误发锁：关"
                         };
                         if (if self.speculative_queue_paused {
                             btn_accent(ui, p, lock_lbl)
@@ -554,20 +554,23 @@ impl FocusDeckApp {
                     });
                 });
                 ui.add_space(6.0);
-                // Quick Boomerang Pipeline Launcher (`Architect -> Code -> Review`, `Debug -> Code -> Review`, `TDD -> Code -> Review`)
+                // Quick Boomerang Pipeline Launcher (full-width goal input + cohesive 3-preset row below!)
+                studio_text_input(
+                    ui,
+                    p,
+                    &mut self.boomerang_goal,
+                    "输入目标一键启动 Boomerang 接力流水线（每棒独立权限锁 + 零污染交接）...",
+                    false,
+                    ui.available_width().max(200.0),
+                );
+                ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
-                    studio_text_input(
-                        ui,
-                        p,
-                        &mut self.boomerang_goal,
-                        "输入目标一键启动 Boomerang 接力流水线（每棒独立权限锁 + 零污染交接）...",
-                        false,
-                        (ui.available_width() - 300.0).max(160.0),
-                    );
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("快捷接力预设：").color(p.fg_subtle).size(11.4));
                     for (pid, lbl) in [
-                        ("arch_code_review", "Arch→Code→Rev"),
-                        ("debug_fix_review", "Debug→Code→Rev"),
-                        ("tdd_code_review", "TDD→Code→Rev"),
+                        ("arch_code_review", "Arch → Code → Rev"),
+                        ("debug_fix_review", "Debug → Code → Rev"),
+                        ("tdd_code_review", "TDD → Code → Rev"),
                     ] {
                         if btn_secondary(ui, p, lbl).clicked() {
                             let goal = std::mem::take(&mut self.boomerang_goal);

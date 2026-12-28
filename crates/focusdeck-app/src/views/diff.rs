@@ -351,18 +351,18 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                         dl.text.as_str()
                                     };
                                     if let Some(h_idx) = this_hunk_idx {
-                                        ui.allocate_ui(Vec2::new((pane_w - 64.0).max(140.0), 20.0), |ui| {
+                                        ui.allocate_ui(Vec2::new((pane_w - 104.0).max(140.0), 20.0), |ui| {
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                 ui.spacing_mut().item_spacing.x = 3.0;
                                                 if f.status != "??" {
                                                     if ui
                                                         .add(
-                                                            egui::Button::new(RichText::new("撤销块").color(p.fg_subtle).size(10.4))
+                                                            egui::Button::new(RichText::new("撤回").color(p.fg_subtle).size(10.4))
                                                                 .fill(Color32::TRANSPARENT)
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(4)),
                                                         )
-                                                        .on_hover_text("P0-4 手术刀：按 Hunk 头精准撤销此块（已暂存块将先安全退回未暂存区）")
+                                                        .on_hover_text("精准撤销此变更块（已暂存块将先安全退回未暂存区）")
                                                         .clicked()
                                                     {
                                                         match discard_diff_hunk_by_header(&self.orch.workspace_dir(), &f.path, &dl.text, h_idx) {
@@ -375,12 +375,12 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                                     }
                                                     if ui
                                                         .add(
-                                                            egui::Button::new(RichText::new("暂存块").color(p.success_fg).strong().size(10.4))
+                                                            egui::Button::new(RichText::new("暂存").color(p.success_fg).strong().size(10.4))
                                                                 .fill(Color32::TRANSPARENT)
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(4)),
                                                         )
-                                                        .on_hover_text("P0-4 手术刀：按 Hunk 头精准暂存此块到 Git 暂存区")
+                                                        .on_hover_text("精准暂存此变更块到 Git 暂存区")
                                                         .clicked()
                                                     {
                                                         match stage_diff_hunk_by_header(&self.orch.workspace_dir(), &f.path, &dl.text, h_idx) {
@@ -442,7 +442,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         }
                         let row_resp = row_frame.inner;
 
-                        if row_resp.on_hover_text("点击写 Orca 行级批注直发 Agent").clicked() {
+                        if row_resp.on_hover_text("点击写行级批注直发主控 Agent").clicked() {
                             self.annotate_target = Some((f.path.clone(), idx, dl.text.clone()));
                         }
 

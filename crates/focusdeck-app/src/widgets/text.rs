@@ -517,8 +517,10 @@ fn build_inline_job_sized(
                 }
                 let after = &rest[pos + 1..];
                 if let Some(end) = after.find('`') {
+                    // Use non-breaking spaces (\u{00A0}) so inline code pills NEVER split into orphan blank gray boxes on line wrap!
+                    let code_inner = after[..end].replace(' ', "\u{00A0}");
                     job.append(
-                        &format!(" {} ", &after[..end]),
+                        &format!("\u{00A0}{}\u{00A0}", code_inner),
                         0.0,
                         egui::TextFormat {
                             font_id: egui::FontId::monospace((size - 1.2).max(10.0)),
