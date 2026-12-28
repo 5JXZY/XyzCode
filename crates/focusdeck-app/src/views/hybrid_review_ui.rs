@@ -29,7 +29,8 @@ impl FocusDeckApp {
             self.latest_review_snap = self.orch.latest_review_session();
         }
         let cmp_opt = self.orch.compare_latest_two_reviews();
-        let content_w = (pane_w - 42.0).max(200.0);
+        let content_w = (pane_w - 52.0).max(200.0);
+        let card_inner_w = (content_w - 38.0).max(160.0);
 
         // Compact Top Action Strip (strictly bounded to `content_w` so pills wrap cleanly!)
         Frame::NONE
@@ -149,6 +150,8 @@ impl FocusDeckApp {
 
                             // 2. Behavior Impact Brief (`Scenario | Before | After` + 3-Bucket Decisions)
                             surface_card(ui, p, |ui| {
+                                ui.set_width(card_inner_w);
+                                ui.set_max_width(card_inner_w);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("◈ 行为影响简报 (Before → After)").color(p.fg).strong().size(12.0));
                                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -232,6 +235,8 @@ impl FocusDeckApp {
 
                             // 3. 4-Tier Affinity Review Groups
                             surface_card(ui, p, |ui| {
+                                ui.set_width(card_inner_w);
+                                ui.set_max_width(card_inner_w);
                                 ui.label(RichText::new("✦ 4 档序数亲和图分包 (Anti-Drift)").color(p.fg).strong().size(12.0));
                                 ui.add_space(5.0);
                                 if snap.groups.is_empty() {
@@ -274,6 +279,8 @@ impl FocusDeckApp {
 
                             // 4. Protected-Subject Veto Line-Anchored Findings (with 1-Click Fix + Suppress!)
                             surface_card(ui, p, |ui| {
+                                ui.set_width(card_inner_w);
+                                ui.set_max_width(card_inner_w);
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("★ 行级审阅发现 ({})", snap.findings.len()))
@@ -282,6 +289,36 @@ impl FocusDeckApp {
                                             .size(12.0),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if snap.findings.len() >= 2
+                                            && btn_secondary(ui, p, "→ 全部派修")
+                                                .on_hover_text("将本轮所有行级审阅发现打包发给主控一次修完并跑单测")
+                                                .clicked()
+                                        {
+                                            let items: Vec<String> = snap
+                                                .findings
+                                                .iter()
+                                                .take(8)
+                                                .enumerate()
+                                                .map(|(i, f)| {
+                                                    format!(
+                                                        "{}. `{}:{}` [{}] {} — {}",
+                                                        i + 1,
+                                                        f.path,
+                                                        f.line,
+                                                        f.category,
+                                                        f.title,
+                                                        f.content
+                                                    )
+                                                })
+                                                .collect();
+                                            let batch = format!(
+                                                "[混合审阅台 · 批量精准修复]\n请依次修复以下 {} 条已核验缺陷并运行测试验证 0 回归：\n{}",
+                                                items.len(),
+                                                items.join("\n")
+                                            );
+                                            self.send_chat_async(batch, ctx);
+                                            self.set_toast(format!("已批量派修 {} 条审阅发现！", items.len()));
+                                        }
                                         pill_badge(ui, p, "Protected Veto", Tone::Success);
                                     });
                                 });

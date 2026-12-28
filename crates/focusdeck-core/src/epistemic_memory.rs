@@ -1212,20 +1212,28 @@ pub fn drop_inline_citations(markdown: &str, drop_ids: &HashSet<String>) -> Stri
     if let Ok(link_re) = Regex::new(&format!(r"\[([^\[\]\n]*)\]\([^()\n]*(?:{})[^()\n]*\)", alt)) {
         text = link_re.replace_all(&text, "$1").into_owned();
     }
-    // 2. Replace exact id occurrences with GAP sentinel
+    // 2. Replace exact id occurrences with GAP sentinel.
+    // Loop until fixed point so adjacent comma-separated IDs like `[id1,id2]` never miss the second ID
+    // when the shared `,` delimiter is consumed by the first match!
     if let Ok(id_re) = Regex::new(&format!(r"(?i)(?:^|[^\w\-])({})(?:[^\w\-]|$)", alt)) {
-        // Safe non-lookaround replacement preserving surrounding non-word boundaries
-        let mut rebuilt = String::with_capacity(text.len());
-        let mut cursor = 0usize;
-        for cap in id_re.captures_iter(&text) {
-            if let Some(m) = cap.get(1) {
-                rebuilt.push_str(&text[cursor..m.start()]);
-                rebuilt.push_str(GAP);
-                cursor = m.end();
+        for _ in 0..8 {
+            let mut rebuilt = String::with_capacity(text.len());
+            let mut cursor = 0usize;
+            let mut matched_any = false;
+            for cap in id_re.captures_iter(&text) {
+                if let Some(m) = cap.get(1) {
+                    rebuilt.push_str(&text[cursor..m.start()]);
+                    rebuilt.push_str(GAP);
+                    cursor = m.end();
+                    matched_any = true;
+                }
             }
+            if !matched_any {
+                break;
+            }
+            rebuilt.push_str(&text[cursor..]);
+            text = rebuilt;
         }
-        rebuilt.push_str(&text[cursor..]);
-        text = rebuilt;
     }
     if !text.contains(GAP) {
         return text;

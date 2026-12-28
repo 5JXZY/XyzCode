@@ -1145,6 +1145,11 @@ pub fn handle_mcp_jsonrpc(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&target_bank_id);
+            let effective_bank_ro = orch
+                .store
+                .get_memory_bank(effective_bank)
+                .map(|b| b.read_only)
+                .unwrap_or(is_read_only);
 
             let text = match name {
                 "xyzcode_status" => {
@@ -1179,7 +1184,7 @@ pub fn handle_mcp_jsonrpc(
                     json!({ "ok": true, "queued_steers": n }).to_string()
                 }
                 "xyzcode_memory_retain" => {
-                    if is_read_only {
+                    if effective_bank_ro {
                         return json!({
                             "jsonrpc": "2.0",
                             "id": id,
@@ -1228,7 +1233,7 @@ pub fn handle_mcp_jsonrpc(
                     json!({ "ok": true, "bank_id": effective_bank, "reflection": report }).to_string()
                 }
                 "xyzcode_memory_retract" => {
-                    if is_read_only {
+                    if effective_bank_ro {
                         return json!({
                             "jsonrpc": "2.0",
                             "id": id,

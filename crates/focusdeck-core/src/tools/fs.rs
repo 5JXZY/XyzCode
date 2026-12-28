@@ -74,8 +74,9 @@ pub fn run_glob_files(cwd: &Path, args: &Value) -> ToolRunOutcome {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
+    let (clean_root, _) = confine_path(cwd, ".").unwrap_or_else(|_| (cwd.to_path_buf(), String::new()));
     let mut found = Vec::new();
-    walk_dir_files(&base, cwd, &mut found, 350);
+    walk_dir_files(&base, &clean_root, &mut found, 350);
     if !pat.is_empty() {
         found.retain(|f| f.to_lowercase().contains(&pat));
     }
@@ -104,15 +105,16 @@ pub fn run_grep_files(cwd: &Path, args: &Value) -> ToolRunOutcome {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
+    let (clean_root, _) = confine_path(cwd, ".").unwrap_or_else(|_| (cwd.to_path_buf(), String::new()));
     let mut files = Vec::new();
-    walk_dir_files(&base, cwd, &mut files, 350);
+    walk_dir_files(&base, &clean_root, &mut files, 350);
     let q_lower = query.to_lowercase();
     let mut hits = Vec::new();
     for rel in files {
         if hits.len() >= 50 {
             break;
         }
-        if let Ok(txt) = fs::read_to_string(cwd.join(&rel)) {
+        if let Ok(txt) = fs::read_to_string(clean_root.join(&rel)) {
             for (idx, line) in txt.lines().enumerate() {
                 if line.to_lowercase().contains(&q_lower) {
                     hits.push(format!(
@@ -288,9 +290,18 @@ fn walk_dir_files(base: &Path, root: &Path, out: &mut Vec<String>, max: usize) {
         }
         let p = entry.path();
         if p.is_dir() {
+            if let Ok(rel) = p.strip_prefix(root) {
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if crate::hybrid_review::is_unconditional_secret_path(&format!("{}/x", rel_s)) {
+                    continue;
+                }
+            }
             walk_dir_files(&p, root, out, max);
         } else if let Ok(rel) = p.strip_prefix(root) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            if !crate::hybrid_review::is_unconditional_secret_path(&rel_s) {
+                out.push(rel_s);
+            }
         }
     }
 }

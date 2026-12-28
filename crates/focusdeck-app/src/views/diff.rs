@@ -52,11 +52,27 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                             self.show_hybrid_review_pane = false;
                             self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
                         }
+                        let rev_cnt = self
+                            .latest_review_snap
+                            .as_ref()
+                            .map(|s| s.findings.len())
+                            .unwrap_or(0);
+                        let rev_tab_lbl = if rev_cnt > 0 {
+                            format!("审阅台 ({})", rev_cnt)
+                        } else {
+                            "审阅台".to_string()
+                        };
                         if orca_pane_tab(
                             ui,
                             p,
-                            "审阅台",
-                            if self.show_hybrid_review_pane { Some(p.accent) } else { None },
+                            &rev_tab_lbl,
+                            if self.show_hybrid_review_pane {
+                                Some(p.accent)
+                            } else if rev_cnt > 0 {
+                                Some(p.warning)
+                            } else {
+                                None
+                            },
                             self.show_hybrid_review_pane,
                         ) {
                             self.show_hybrid_review_pane = true;

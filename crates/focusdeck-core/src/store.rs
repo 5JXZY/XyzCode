@@ -1389,6 +1389,10 @@ impl FocusStore {
         conn.execute("DELETE FROM memory_observations WHERE bank_id = ?1", params![bank_id])?;
         conn.execute("DELETE FROM memory_units WHERE bank_id = ?1", params![bank_id])?;
         conn.execute("DELETE FROM bank_directives WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute(
+            "DELETE FROM living_page_history WHERE page_id IN (SELECT id FROM living_pages WHERE bank_id = ?1)",
+            params![bank_id],
+        )?;
         conn.execute("DELETE FROM living_pages WHERE bank_id = ?1", params![bank_id])?;
         conn.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
         Ok(())
@@ -1457,7 +1461,8 @@ impl FocusStore {
 
         // Idempotent exact-content dedup: if an identical live unit already exists in this bank,
         // reinforce its `proof_count` instead of inserting duplicate rows!
-        {
+        // IMPORTANT: drop the `conn` MutexGuard BEFORE calling `self.list_memory_units` (no re-entrant lock!).
+        let existing_dup_id: Option<String> = {
             let conn = self.conn.lock().unwrap();
             let dup_id: Option<String> = conn
                 .query_row(
@@ -1466,17 +1471,20 @@ impl FocusStore {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(existing_id) = dup_id {
+            if let Some(ref existing_id) = dup_id {
                 conn.execute(
                     "UPDATE memory_units SET proof_count = proof_count + 1, updated_at = ?2 WHERE id = ?1",
                     params![existing_id, now],
                 )?;
-                let updated = self
-                    .list_memory_units(bank_id, 500)
-                    .into_iter()
-                    .find(|u| u.id == existing_id);
-                return Ok((updated, defense, TriageVerdict::Restates(existing_id)));
             }
+            dup_id
+        };
+        if let Some(existing_id) = existing_dup_id {
+            let updated = self
+                .list_memory_units(bank_id, 500)
+                .into_iter()
+                .find(|u| u.id == existing_id);
+            return Ok((updated, defense, TriageVerdict::Restates(existing_id)));
         }
 
         // 2. 0-Token Triage against existing live observations
@@ -1696,6 +1704,17 @@ impl FocusStore {
             let Some(bid) = bid else {
                 return Ok(0);
             };
+            // Storage-level Read-Only Knowledge Bank protection (no caller can bypass!)
+            let is_ro: i64 = conn
+                .query_row(
+                    "SELECT read_only FROM memory_banks WHERE bank_id = ?1",
+                    params![bid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if is_ro != 0 {
+                anyhow::bail!("只读标准知识库 '{}' 禁止撤销或修改记忆", bid);
+            }
             // Snapshot causal links before deletion so restore rematerializes them!
             let links: Vec<CausalLinkDescriptor> = {
                 let mut stmt = conn.prepare(
@@ -1779,61 +1798,88 @@ impl FocusStore {
         Ok(updated_pages)
     }
 
-    /// Undoes a retraction and rematerializes snapshotted causal links from `archived_causal_links`!
+    /// Undoes a retraction and rematerializes snapshotted causal links + entity graph links!
     pub fn restore_memory_unit(&self, unit_id: &str) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
-        let row: Option<(String, String, String)> = conn
-            .query_row(
-                "SELECT bank_id, content, context FROM memory_units WHERE id = ?1",
-                params![unit_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((bank_id, content, context)) = row else {
-            return Ok(0);
-        };
-        conn.execute(
-            "UPDATE memory_units SET status = 'live', updated_at = ?2 WHERE id = ?1",
-            params![unit_id, now],
-        )?;
-        let _ = conn.execute(
-            "INSERT INTO memory_units_fts(unit_id, bank_id, content, context) VALUES(?1, ?2, ?3, ?4)",
-            params![unit_id, bank_id, content, context],
-        );
+        let (bank_id, content, restored_links): (String, String, usize) = {
+            let conn = self.conn.lock().unwrap();
+            let row: Option<(String, String, String, String)> = conn
+                .query_row(
+                    "SELECT bank_id, content, context, status FROM memory_units WHERE id = ?1",
+                    params![unit_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((bank_id, content, context, status)) = row else {
+                return Ok(0);
+            };
+            let is_ro: i64 = conn
+                .query_row(
+                    "SELECT read_only FROM memory_banks WHERE bank_id = ?1",
+                    params![bank_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if is_ro != 0 {
+                anyhow::bail!("只读标准知识库 '{}' 禁止恢复修改", bank_id);
+            }
+            if status == "live" {
+                return Ok(0); // Idempotent: prevent duplicate FTS5 entries on repeated restore!
+            }
+            conn.execute(
+                "UPDATE memory_units SET status = 'live', updated_at = ?2 WHERE id = ?1",
+                params![unit_id, now],
+            )?;
+            let _ = conn.execute("DELETE FROM memory_units_fts WHERE unit_id = ?1", params![unit_id]);
+            let _ = conn.execute(
+                "INSERT INTO memory_units_fts(unit_id, bank_id, content, context) VALUES(?1, ?2, ?3, ?4)",
+                params![unit_id, bank_id, content, context],
+            );
 
-        let mut restored_links = 0usize;
-        let archived: Option<String> = conn
-            .query_row(
-                "SELECT links_json FROM archived_causal_links WHERE unit_id = ?1",
-                params![unit_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(json) = archived {
-            if let Ok(links) = serde_json::from_str::<Vec<CausalLinkDescriptor>>(&json) {
-                for l in links {
-                    if let Some(valid) = CausalLinkDescriptor::validated(
-                        &l.from_unit_id,
-                        &l.to_unit_id,
-                        &l.link_type,
-                        l.weight,
-                    ) {
-                        if conn
-                            .execute(
-                                "INSERT OR IGNORE INTO memory_edges(src_id, dst_id, bank_id, link_type, weight, created_at)
-                                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                                params![valid.from_unit_id, valid.to_unit_id, bank_id, valid.link_type, valid.weight, now],
-                            )
-                            .is_ok()
-                        {
-                            restored_links += 1;
+            let mut restored_links = 0usize;
+            let archived: Option<String> = conn
+                .query_row(
+                    "SELECT links_json FROM archived_causal_links WHERE unit_id = ?1",
+                    params![unit_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(json) = archived {
+                if let Ok(links) = serde_json::from_str::<Vec<CausalLinkDescriptor>>(&json) {
+                    for l in links {
+                        if let Some(valid) = CausalLinkDescriptor::validated(
+                            &l.from_unit_id,
+                            &l.to_unit_id,
+                            &l.link_type,
+                            l.weight,
+                        ) {
+                            if conn
+                                .execute(
+                                    "INSERT OR IGNORE INTO memory_edges(src_id, dst_id, bank_id, link_type, weight, created_at)
+                                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                                    params![valid.from_unit_id, valid.to_unit_id, bank_id, valid.link_type, valid.weight, now],
+                                )
+                                .is_ok()
+                            {
+                                restored_links += 1;
+                            }
                         }
                     }
                 }
+                let _ = conn.execute("DELETE FROM archived_causal_links WHERE unit_id = ?1", params![unit_id]);
             }
-            let _ = conn.execute("DELETE FROM archived_causal_links WHERE unit_id = ?1", params![unit_id]);
+            (bank_id, content, restored_links)
+        };
+
+        // Rematerialize entities & links that were pruned when the unit was retracted!
+        let labels = self
+            .get_memory_bank(&bank_id)
+            .map(|b| b.entity_labels)
+            .unwrap_or_default();
+        for (ename, elabel) in extract_entities_zero_token(&content, &labels) {
+            let _ = self.upsert_entity_and_link(&bank_id, &ename, &elabel, unit_id);
         }
+
         Ok(restored_links)
     }
 
@@ -1914,13 +1960,12 @@ impl FocusStore {
         let started = std::time::Instant::now();
         let now = Utc::now();
         let all_live = self.list_memory_units(bank_id, 500);
-        // Optional branch/client tag scoping (strictly respects non-empty tag filter!)
+        // Optional branch/client tag scoping (strict isolation: only `scope:main` or exact matching tag!)
         let scoped: Vec<MemoryUnit> = if let Some(req_tag) = required_tag {
             all_live
                 .into_iter()
                 .filter(|u| {
-                    u.tags.is_empty()
-                        || u.tags.iter().any(|t| t == "scope:main" || t.eq_ignore_ascii_case(req_tag))
+                    u.tags.iter().any(|t| t == "scope:main" || t.eq_ignore_ascii_case(req_tag))
                 })
                 .collect()
         } else {
@@ -2680,6 +2725,38 @@ impl FocusStore {
             o.bank_id = new_bank_id.clone();
             o.id = format!("obs_{}", &uuid::Uuid::new_v4().to_string()[..10]);
             self.upsert_observation(&o)?;
+        }
+        // Also restore exported canonical entities + aliases (previously dropped on `.xyzbrain` import!)
+        {
+            let conn = self.conn.lock().unwrap();
+            for e in safe.entities {
+                let eid = format!("ent_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO memory_entities(id, bank_id, canonical_name, label, mention_count, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![eid, new_bank_id, e.canonical_name, e.label, e.mention_count.max(1), now],
+                );
+                let real_eid: String = conn
+                    .query_row(
+                        "SELECT id FROM memory_entities WHERE bank_id = ?1 AND canonical_name = ?2",
+                        params![new_bank_id, e.canonical_name],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(eid);
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO memory_entity_aliases(bank_id, alias_lower, entity_id) VALUES(?1, ?2, ?3)",
+                    params![new_bank_id, e.canonical_name.to_lowercase(), real_eid],
+                );
+                for alias in e.aliases {
+                    let al = alias.trim().to_lowercase();
+                    if !al.is_empty() {
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO memory_entity_aliases(bank_id, alias_lower, entity_id) VALUES(?1, ?2, ?3)",
+                            params![new_bank_id, al, real_eid],
+                        );
+                    }
+                }
+            }
         }
         Ok(meta)
     }

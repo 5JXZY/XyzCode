@@ -256,6 +256,12 @@ pub fn parse_tool_args_resilient(raw: &str) -> (Value, bool) {
         if let Ok(v) = serde_json::from_str::<Value>(&rep) {
             return (v, true);
         }
+        // Combined glitch: bare quotes/backslashes + trailing control tokens (`<|channel|>final`)!
+        if let Some(span) = extract_top_level_json(&rep) {
+            if let Ok(v) = serde_json::from_str::<Value>(span) {
+                return (v, true);
+            }
+        }
     }
     (serde_json::json!({}), false)
 }
@@ -419,8 +425,12 @@ fn stem_and_is_test(path: &str) -> (String, String, String, bool) {
         .trim_end_matches(".spec")
         .trim_end_matches("-spec")
         .to_string();
-    let is_test = stripped != low || low.ends_with("tests");
-    let pair_stem = stripped.trim_end_matches('s').to_string();
+    let is_test = stripped != low || low == "tests" || low.ends_with("_tests");
+    let pair_stem = if stripped.ends_with("_tests") {
+        stripped.trim_end_matches("_tests").to_string()
+    } else {
+        stripped
+    };
     (dir, if pair_stem.is_empty() { low } else { pair_stem }, ext, is_test)
 }
 

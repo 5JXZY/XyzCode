@@ -428,11 +428,17 @@ fn atomic_write_file(path: &Path, content: &str, read_only: bool) -> anyhow::Res
         }
     }
     let tmp = path.with_extension(format!("md.{}.tmp", std::process::id()));
-    fs::write(&tmp, content.as_bytes())?;
+    if let Err(e) = fs::write(&tmp, content.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     if path.exists() {
         let _ = fs::remove_file(path);
     }
-    fs::rename(&tmp, path)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     if read_only {
         if let Ok(meta) = fs::metadata(path) {
             let mut perms = meta.permissions();
@@ -469,6 +475,16 @@ pub fn sync_living_pages_mirror(
         let rendered = render_living_page_markdown(page, false);
         match fs::read_to_string(&path) {
             Ok(existing) if existing == rendered => {
+                // Re-enforce read-only permission even when bytes match (guards against silent chmod +w!)
+                if read_only {
+                    if let Ok(meta) = fs::metadata(&path) {
+                        let mut perms = meta.permissions();
+                        if !perms.readonly() {
+                            perms.set_readonly(true);
+                            let _ = fs::set_permissions(&path, perms);
+                        }
+                    }
+                }
                 report.unchanged += 1;
             }
             Ok(_) => {

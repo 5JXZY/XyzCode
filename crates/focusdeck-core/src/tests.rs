@@ -4260,3 +4260,186 @@ fn test_v32_orchestrator_review_persistence_suppression_fs_fence_and_mcp() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v32_forensic_audit_regressions() {
+    use crate::epistemic_memory::{drop_inline_citations, MemoryFactType};
+    use crate::git::{DiffLine, FileDiff};
+    use crate::hybrid_review::{build_affinity_review_groups, parse_tool_args_resilient};
+    use crate::local_gateway::handle_mcp_jsonrpc;
+    use crate::professions::ProfessionDomain;
+    use crate::tools::fs::{run_glob_files, run_grep_files};
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    let ws = std::env::temp_dir().join(format!("xyz_forensic_ws_{}", uuid::Uuid::new_v4()));
+    let state = std::env::temp_dir().join(format!("xyz_forensic_st_{}", uuid::Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let _ = fs::create_dir_all(&state);
+
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let bank = orch.ensure_active_memory_bank();
+
+    // 1. Regression: duplicate exact retain MUST NOT deadlock on `self.conn` Mutex and MUST bump proof_count!
+    let (u1, _, _) = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::Constraint,
+            "幂等重复写入绝不能触发 Mutex 死锁且必须累加佐证次数",
+            "audit",
+            vec!["scope:main".into()],
+            None,
+            Some(1),
+            None,
+        )
+        .unwrap();
+    let (u2, _, _) = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::Constraint,
+            "幂等重复写入绝不能触发 Mutex 死锁且必须累加佐证次数",
+            "audit",
+            vec!["scope:main".into()],
+            None,
+            Some(2),
+            None,
+        )
+        .unwrap();
+    let u1 = u1.unwrap();
+    let u2 = u2.unwrap();
+    assert_eq!(u1.id, u2.id);
+    assert_eq!(u2.proof_count, 2);
+
+    // 2. Regression: `run_grep_files` & `run_glob_files` NEVER leak `.env` secret values!
+    fs::write(ws.join(".env"), "TOP_SECRET_MARKER=super_secret_value_999\n").unwrap();
+    fs::write(ws.join("safe.rs"), "pub fn safe_fn() {}\n").unwrap();
+    let grep_out = run_grep_files(&ws, &json!({ "query": "TOP_SECRET_MARKER" }));
+    assert!(grep_out.ok);
+    assert!(!grep_out.output_for_model.contains("super_secret_value_999"));
+    let glob_out = run_glob_files(&ws, &json!({ "dir": "." }));
+    assert!(!glob_out.output_for_model.contains(".env"));
+    assert!(glob_out.output_for_model.contains("safe.rs"));
+
+    // 3. Regression: adjacent comma-separated citation IDs `[id1,id2]` BOTH stripped cleanly!
+    let mut drop_ids = HashSet::new();
+    drop_ids.insert("id1".to_string());
+    drop_ids.insert("id2".to_string());
+    let scrubbed = drop_inline_citations("Claim [id1,id2] stays clean.", &drop_ids);
+    assert!(!scrubbed.contains("id1"));
+    assert!(!scrubbed.contains("id2"));
+    assert!(scrubbed.contains("Claim"));
+
+    // 4. Regression: combined JSON glitch (unescaped quote + trailing `<|channel|>final` control tokens)!
+    let combined = "{\"note\":\"say \"hi\" ok\"}<|start|><|channel|>final<|message|>done";
+    let (parsed, repaired) = parse_tool_args_resilient(combined);
+    assert!(repaired);
+    assert!(parsed["note"].as_str().unwrap_or("").contains("hi"));
+
+    // 5. Regression: Read-Only Knowledge Bank storage-level protection on retract/restore + MCP bank_id override!
+    let ro_bank = orch
+        .store
+        .ensure_memory_bank("kb:readonly", "只读法规库", "legal", ProfessionDomain::LegalCompliance, false)
+        .unwrap();
+    let (ro_u, _, _) = orch
+        .epistemic_retain(
+            Some(&ro_bank.bank_id),
+            MemoryFactType::World,
+            "《民法典》第五百八十五条约定违约金过分高于损失的可以请求适当减少。",
+            "law",
+            vec!["scope:main".into()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let ro_u = ro_u.unwrap();
+    orch.store.set_memory_bank_read_only(&ro_bank.bank_id, true).unwrap();
+    assert!(orch.store.retract_memory_unit(&ro_u.id).is_err());
+    let deny_override = handle_mcp_jsonrpc(
+        &orch,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{{"name":"xyzcode_memory_retract","arguments":{{"bank_id":"kb:readonly","unit_id":"{}"}}}}}}"#,
+            ro_u.id
+        ),
+        None,
+    );
+    assert_eq!(deny_override["error"]["code"].as_i64(), Some(-32001));
+
+    // 6. Regression: double-restore idempotency + `.xyzbrain` entity alias preservation!
+    let (ent_u, _, _) = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::World,
+            "核心模块 `store.rs` 负责「持久化索引」管理",
+            "ent",
+            vec!["scope:main".into()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let ent_u = ent_u.unwrap();
+    let _ = orch.store.retract_memory_unit(&ent_u.id).unwrap();
+    let _ = orch.store.restore_memory_unit(&ent_u.id).unwrap();
+    assert_eq!(orch.store.restore_memory_unit(&ent_u.id).unwrap(), 0);
+
+    let exported = orch.export_active_xyzbrain(Some(&bank.bank_id)).unwrap();
+    let imported = orch
+        .import_xyzbrain_json(&serde_json::to_string(&exported).unwrap(), Some("cloned:entities_ok"))
+        .unwrap();
+    assert!(!orch.store.list_entities(&imported.bank_id).is_empty());
+
+    // 7. Regression: branch-scoped recall strictly excludes untagged / other-branch units!
+    let _ = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::World,
+            "分支B机密实验数据 xyz_branch_b_only_secret",
+            "b",
+            vec!["branch:feat-b".into()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let (branch_a_hits, _) = orch
+        .store
+        .recall_epistemic_4way(&bank.bank_id, "xyz_branch_b_only_secret", Some("branch:feat-a"), 10, false);
+    assert!(branch_a_hits.iter().all(|u| !u.content.contains("xyz_branch_b_only_secret")));
+
+    // 8. Regression: Affinity stem matching MUST NOT falsely pair unrelated `bus.rs` with `bu.rs`!
+    let unrelated = vec![
+        FileDiff {
+            path: "src/bus.rs".into(),
+            status: "M".into(),
+            additions: 1,
+            deletions: 0,
+            lines: vec![DiffLine { kind: '+', text: "pub struct Bus;".into() }],
+        },
+        FileDiff {
+            path: "src/bu.rs".into(),
+            status: "M".into(),
+            additions: 1,
+            deletions: 0,
+            lines: vec![DiffLine { kind: '+', text: "pub struct Bu;".into() }],
+        },
+    ];
+    let (groups, edges, _) = build_affinity_review_groups(&unrelated, 4);
+    assert_eq!(groups.len(), 2);
+    assert!(edges.is_empty());
+
+    // 9. Regression: mirror re-enforces read-only permission even when disk bytes match unchanged!
+    let mdir = ws.join(".xyzcode").join("mirror_ro_check");
+    let _ = orch.epistemic_sync_mirror(Some(&bank.bank_id), Some(&mdir), true).unwrap();
+    let arch_md = mdir.join("architecture.md");
+    let mut perms = fs::metadata(&arch_md).unwrap().permissions();
+    perms.set_readonly(false);
+    fs::set_permissions(&arch_md, perms).unwrap();
+    assert!(!fs::metadata(&arch_md).unwrap().permissions().readonly());
+    let rep2 = orch.epistemic_sync_mirror(Some(&bank.bank_id), Some(&mdir), true).unwrap();
+    assert!(rep2.unchanged >= 1);
+    assert!(fs::metadata(&arch_md).unwrap().permissions().readonly());
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}
