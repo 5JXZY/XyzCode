@@ -299,7 +299,7 @@ impl FocusDeckApp {
         } else {
             0.0
         };
-        let composer_h = 136.0 + pii_h + pop_h + strip_h;
+        let composer_h = 182.0 + pii_h + pop_h + strip_h;
         let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 24.0).max(96.0);
 
         // Spacious centered editorial column when in single-pane focus mode (works at any resolution, 1080p -> 4K!)

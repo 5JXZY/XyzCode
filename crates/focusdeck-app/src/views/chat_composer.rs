@@ -902,11 +902,11 @@ impl FocusDeckApp {
                             .find(|x| x.is_default)
                             .or_else(|| all_provs.first());
                         let active_model = active_prov
-                            .map(|x| truncate_chars(&x.default_model, 16))
+                            .map(|x| truncate_chars(&x.default_model, 14))
                             .unwrap_or_else(|| "选择模型".into());
                         let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
                         egui::ComboBox::from_id_salt("xyz_model_combo")
-                            .width(118.0)
+                            .width(108.0)
                             .selected_text(
                                 RichText::new(if self.selected_cli.is_empty() {
                                     active_model
@@ -914,7 +914,7 @@ impl FocusDeckApp {
                                     format!("CLI:{}", self.selected_cli)
                                 })
                                 .color(p.fg)
-                                .size(11.4),
+                                .size(11.2),
                             )
                             .show_ui(ui, |ui| {
                                 if all_provs.is_empty() {
@@ -942,27 +942,102 @@ impl FocusDeckApp {
                                 }
                             });
 
-                        // 3. Real-Time / Last-Turn TPS & Context Telemetry right beside the Model Switcher!
-                        let spd = self.orch.model_speed_snapshot();
-                        let tps_text = if spd.is_live && spd.tps > 0.0 {
-                            format!("⚡ {:.1} tok/s · {}%", spd.tps, spd.context_pct)
-                        } else if spd.tps > 0.0 {
-                            format!("{:.1} tok/s · {}%", spd.tps, spd.context_pct)
-                        } else {
-                            format!("-- tok/s · {}%", spd.context_pct)
+                        // 3. Direct 1-Click Bottom Execution Parameters (visible at a glance, zero digging!)
+                        let cur_effort = self.orch.reasoning_effort();
+                        let eff_short = match cur_effort {
+                            focusdeck_core::types::ReasoningEffort::Auto => "推理:自动",
+                            focusdeck_core::types::ReasoningEffort::Low => "推理:低",
+                            focusdeck_core::types::ReasoningEffort::Medium => "推理:中",
+                            focusdeck_core::types::ReasoningEffort::High => "推理:高",
                         };
-                        let tps_color = if spd.is_live { p.accent_fg } else { p.fg_subtle };
-                        ui.label(RichText::new(tps_text).monospace().color(tps_color).size(10.6))
-                            .on_hover_text(format!(
-                                "实时模型吞吐 (TPS) 与上下文水位\n输出速度: {:.1} tok/s · 上轮产出: {} tok · 耗时: {:.2}s\n提示词缓存命中: {}% · 上下文水位: {}%",
-                                spd.tps,
-                                spd.last_completion_tokens,
-                                spd.last_duration_ms as f64 / 1000.0,
-                                spd.cache_hit_pct,
-                                spd.context_pct
-                            ));
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(eff_short).color(p.fg_muted).size(10.6))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(5)),
+                            )
+                            .on_hover_text("点击切换推理深度（自动 / 低 / 中 / 高）")
+                            .clicked()
+                        {
+                            let next_eff = cur_effort.next();
+                            let _ = self.orch.set_reasoning_effort(next_eff);
+                            self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                        }
 
-                        // Bottom-Right: Send CTA + quiet Params + Mode + Dedicated `✦ 思维` Slot (always 1 button!)
+                        let cur_spec = self.orch.default_compute_spec();
+                        let prof_short = match cur_spec.profile {
+                            ComputeProfile::FsDirect => "L0直连",
+                            ComputeProfile::LocalShell => "L1终端",
+                            ComputeProfile::IsolatedWorktree => "L2隔离",
+                            ComputeProfile::RemoteSshGpu => "L3远端",
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(prof_short).color(p.fg_muted).size(10.6))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(5)),
+                            )
+                            .on_hover_text("点击切换算力隔离档位（L0 文件直连 / L1 本机终端 / L2 Worktree 隔离 / L3 远端）")
+                            .clicked()
+                        {
+                            let next_prof = match cur_spec.profile {
+                                ComputeProfile::FsDirect => ComputeProfile::LocalShell,
+                                ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
+                                ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
+                                ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
+                            };
+                            let next_spec = ComputeSpec {
+                                profile: next_prof,
+                                remote_target: cur_spec.remote_target,
+                                ssh_jump_host: cur_spec.ssh_jump_host,
+                                gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
+                            };
+                            let _ = self.orch.set_default_compute_spec(&next_spec);
+                            self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
+                        }
+
+                        let cur_steps = self.orch.max_agent_steps();
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(format!("{}步", cur_steps)).color(p.fg_muted).size(10.6))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(5)),
+                            )
+                            .on_hover_text("点击切换每轮最大自主工具步数（15 / 25 / 40 / 60 步）")
+                            .clicked()
+                        {
+                            let next_steps = match cur_steps {
+                                0..=15 => 25,
+                                16..=25 => 40,
+                                26..=40 => 60,
+                                _ => 15,
+                            };
+                            let _ = self.orch.set_max_agent_steps(next_steps);
+                            self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
+                        }
+
+                        let pii_on = self.orch.pii_shield_enabled();
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(if pii_on { "脱敏●" } else { "脱敏" })
+                                        .color(if pii_on { p.accent_fg } else { p.fg_subtle })
+                                        .size(10.6),
+                                )
+                                .fill(if pii_on { p.accent_surface } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(5)),
+                            )
+                            .on_hover_text("开关本地隐私脱敏护盾（发送前自动替换为占位符）")
+                            .clicked()
+                        {
+                            self.show_pii_popover = !self.show_pii_popover;
+                        }
+
+                        // Bottom-Right: Send CTA + Mode + Dedicated `✦ 思维` Slot (always clean, zero duplication!)
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let has_text = !self.chat_input.trim().is_empty();
                             if is_busy {
@@ -1012,30 +1087,6 @@ impl FocusDeckApp {
                                     if !self.try_run_slash_command(&text, ctx) {
                                         self.send_chat_async(text, ctx);
                                     }
-                                }
-                            }
-
-                            // Quiet `调参 ▾` toggle
-                            let pii_on = self.orch.pii_shield_enabled();
-                            let params_lbl = if pii_on { "调参 ●" } else { "调参 ▾" };
-                            let params_btn = ui.add(
-                                egui::Button::new(
-                                    RichText::new(params_lbl)
-                                        .color(if self.show_composer_params || pii_on { p.accent_fg } else { p.fg_muted })
-                                        .size(11.0),
-                                )
-                                .fill(if self.show_composer_params { p.accent_surface } else { Color32::TRANSPARENT })
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(6)),
-                            );
-                            if params_btn
-                                .on_hover_text("展开执行参数（算力档位 / 推理深度 / 隐私脱敏 / 最大步数）")
-                                .clicked()
-                            {
-                                self.show_composer_params = !self.show_composer_params;
-                                if self.show_composer_params {
-                                    self.show_composer_attach = false;
-                                    self.show_composer_lenses = false;
                                 }
                             }
 
@@ -1116,5 +1167,90 @@ impl FocusDeckApp {
                     });
                 });
             });
+
+        // Whisper-Clean Bottom Model Telemetry Strip: Live Output TPS · Exact Context Tokens · Cache · Output/Time
+        ui.add_space(4.0);
+        let spd = self.orch.model_speed_snapshot();
+        let used_s = focusdeck_core::types::format_compact_tokens(spd.context_tokens);
+        let win_s = focusdeck_core::types::format_compact_tokens(spd.context_window);
+        let ctx_col = if spd.context_pct >= 85 {
+            p.danger_fg
+        } else if spd.context_pct >= 60 {
+            p.warning_fg
+        } else {
+            p.fg_subtle
+        };
+        let tps_lbl = if spd.is_live && spd.tps > 0.0 {
+            format!("⚡ 输出 {:.1} tok/s", spd.tps)
+        } else if spd.tps > 0.0 {
+            format!("输出 {:.1} tok/s", spd.tps)
+        } else {
+            "输出 -- tok/s".into()
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing.x = 7.0;
+            ui.label(
+                RichText::new(tps_lbl)
+                    .monospace()
+                    .color(if spd.is_live { p.accent_fg } else { p.fg_subtle })
+                    .size(10.4),
+            );
+            ui.label(RichText::new("·").color(p.border_strong).size(10.4));
+            ui.label(
+                RichText::new(format!("上下文 {} / {} ({}%)", used_s, win_s, spd.context_pct))
+                    .monospace()
+                    .color(ctx_col)
+                    .size(10.4),
+            )
+            .on_hover_text(format!(
+                "当前活跃上下文：约 {} Token / 有效窗口 {} Token（{} 条活跃消息）",
+                spd.context_tokens, spd.context_window, spd.active_messages
+            ));
+            if spd.cache_hit_pct > 0 {
+                ui.label(RichText::new("·").color(p.border_strong).size(10.4));
+                ui.label(
+                    RichText::new(format!("缓存 {}%", spd.cache_hit_pct))
+                        .monospace()
+                        .color(p.success_fg)
+                        .size(10.4),
+                );
+            }
+            if spd.last_completion_tokens > 0 && ui.available_width() > 140.0 {
+                ui.label(RichText::new("·").color(p.border_strong).size(10.4));
+                ui.label(
+                    RichText::new(format!(
+                        "产出 {} tok · {:.1}s",
+                        focusdeck_core::types::format_compact_tokens(spd.last_completion_tokens),
+                        spd.last_duration_ms as f64 / 1000.0
+                    ))
+                    .monospace()
+                    .color(p.fg_subtle)
+                    .size(10.4),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                if spd.context_pct >= 60 {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("压缩上下文").color(p.warning_fg).size(10.2))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        let n = self.orch.store.soft_compact(focusdeck_core::types::COORDINATOR_SESSION_ID, 10);
+                        self.set_toast(format!("已执行上下文软压：折叠 {} 条早期消息", n));
+                    }
+                } else if ui.available_width() > 120.0 {
+                    ui.label(
+                        RichText::new(format!("{} 条活跃对话", spd.active_messages))
+                            .color(p.fg_subtle)
+                            .size(10.2),
+                    );
+                }
+            });
+        });
     }
 }

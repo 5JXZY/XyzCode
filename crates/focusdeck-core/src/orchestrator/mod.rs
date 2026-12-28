@@ -1608,7 +1608,10 @@ impl FocusOrchestrator {
                     tps,
                     is_live: true,
                     cache_hit_pct: 0,
+                    context_tokens: wl.estimated_tokens,
+                    context_window: wl.effective_window,
                     context_pct,
+                    active_messages: wl.active_messages,
                     last_duration_ms: (secs * 1000.0) as u64,
                     last_completion_tokens: est_tok,
                 };
@@ -1626,13 +1629,19 @@ impl FocusOrchestrator {
                 tps: tm.tokens_per_sec(),
                 is_live: false,
                 cache_hit_pct: tm.cache_hit_pct(),
+                context_tokens: wl.estimated_tokens,
+                context_window: wl.effective_window,
                 context_pct,
+                active_messages: wl.active_messages,
                 last_duration_ms: tm.duration_ms,
                 last_completion_tokens: tm.completion_tokens,
             }
         } else {
             crate::types::ModelSpeedSnapshot {
+                context_tokens: wl.estimated_tokens,
+                context_window: wl.effective_window,
                 context_pct,
+                active_messages: wl.active_messages,
                 ..Default::default()
             }
         }

@@ -293,9 +293,23 @@ pub struct ModelSpeedSnapshot {
     pub tps: f64,
     pub is_live: bool,
     pub cache_hit_pct: u32,
+    pub context_tokens: u64,
+    pub context_window: u64,
     pub context_pct: u32,
+    pub active_messages: usize,
     pub last_duration_ms: u64,
     pub last_completion_tokens: u64,
+}
+
+/// Formats token counts cleanly (`0`, `850`, `1.8k`, `128k`).
+pub fn format_compact_tokens(n: u64) -> String {
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 10_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        format!("{}k", (n as f64 / 1_000.0).round() as u64)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
