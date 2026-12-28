@@ -3614,3 +3614,376 @@ fn test_v30_universal_mindread_workbench_e2e() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v31_epistemic_algorithms_rrf_interleave_retraction_fold_tags_defense() {
+    use crate::compaction::{
+        build_turn_outline, safe_work_piece_split_index, select_non_contiguous_related_turns,
+        strip_repeated_boilerplate_lines,
+    };
+    use crate::epistemic_memory::{
+        drop_inline_citations, expand_fuzzy_tag_token, interleave_fusion, luhn_valid,
+        max_fold_peers_for_retry, parse_temporal_window, partition_retracted, plan_retain_fold,
+        reciprocal_rank_fusion, screen_memory_defense, select_idf_selective_terms, stated_after,
+        triage_memory_zero_token, ArmCandidate, BoostLevel, FoldItem, GroundedFactRef,
+        MemoryDefenseAction, MemoryDefensePolicy, MemoryObservation, RetrievalArm, TriageVerdict,
+    };
+    use chrono::Utc;
+    use std::collections::{HashMap, HashSet};
+
+    // 1. Rank-Space RRF Boosting (#3956 regression): high boost (divisor=8) NEVER lets boosted rank #50 beat semantic #1!
+    let semantic = vec![
+        ArmCandidate { unit_id: "sem_top1".into(), arm: RetrievalArm::Semantic, raw_score: 0.99 },
+    ];
+    let mut graph = Vec::new();
+    for i in 1..=60 {
+        graph.push(ArmCandidate {
+            unit_id: format!("g_{}", i),
+            arm: RetrievalArm::Graph,
+            raw_score: 1.0 / (i as f64),
+        });
+    }
+    let mut boosts = HashMap::new();
+    boosts.insert(RetrievalArm::Graph, BoostLevel::High);
+    let rrf = reciprocal_rank_fusion(
+        &[(RetrievalArm::Semantic, semantic.clone()), (RetrievalArm::Graph, graph.clone())],
+        &boosts,
+        60,
+        60.0,
+    );
+    let sem_pos = rrf.iter().position(|c| c.unit_id == "sem_top1").unwrap();
+    let g50_pos = rrf.iter().position(|c| c.unit_id == "g_50").unwrap();
+    assert!(sem_pos < g50_pos, "Rank-space RRF must protect semantic #1 over boosted rank #50");
+    assert!(sem_pos <= 8, "With divisor=8, semantic #1 can only be displaced by boosted top 8");
+
+    // 2. Interleave Fusion for dedup twin survival
+    let inter = interleave_fusion(&[
+        (RetrievalArm::Semantic, vec![
+            ArmCandidate { unit_id: "twin".into(), arm: RetrievalArm::Semantic, raw_score: 0.95 },
+        ]),
+        (RetrievalArm::Bm25, vec![
+            ArmCandidate { unit_id: "kw1".into(), arm: RetrievalArm::Bm25, raw_score: 5.0 },
+            ArmCandidate { unit_id: "kw2".into(), arm: RetrievalArm::Bm25, raw_score: 4.0 },
+        ]),
+    ]);
+    assert_eq!(inter[0].unit_id, "twin");
+    assert_eq!(inter[1].unit_id, "kw1");
+
+    // 3. RetractedGrounding & deterministic inline citation cleanup
+    let based = vec![
+        GroundedFactRef { id: "mem_dead".into(), fact_type: "world".into(), text: "old".into() },
+        GroundedFactRef { id: "mem_live".into(), fact_type: "world".into(), text: "keep".into() },
+    ];
+    let mut live = HashSet::new();
+    live.insert("mem_live".to_string());
+    let rg = partition_retracted(&based, &live);
+    assert_eq!(rg.retracted_facts.len(), 1);
+    assert!(!rg.unresolvable());
+    let cleaned = drop_inline_citations(
+        "Keep foo() and [] untouched. Fact [mem_live, mem_dead] and [Link](/m/mem_dead).\n- [mem_dead]",
+        &rg.retracted_ids(),
+    );
+    assert!(cleaned.contains("foo()"));
+    assert!(cleaned.contains("[]"));
+    assert!(cleaned.contains("mem_live"));
+    assert!(!cleaned.contains("mem_dead"));
+    assert!(cleaned.contains("Link"));
+    let all_dead = partition_retracted(&based, &HashSet::new());
+    assert!(all_dead.unresolvable());
+
+    // 4. 0-Token Triage + stated_after temporal immutability guard
+    assert!(stated_after("2026-12-28T10:00:00Z", "2026-12-20T10:00:00Z"));
+    let existing = vec![MemoryObservation {
+        id: "obs_1".into(),
+        bank_id: "b1".into(),
+        claim: "数据库必须使用 SQLite WAL 模式并开启外键约束".into(),
+        proof_count: 2,
+        confidence: 0.9,
+        evidence: vec![],
+        tags: vec![],
+        last_mentioned_at: "2026-12-28T10:00:00Z".into(),
+        retracted_at: None,
+        updated_at: "2026-12-28T10:00:00Z".into(),
+    }];
+    assert_eq!(triage_memory_zero_token("好的", "2026-12-28T11:00:00Z", &existing, false), TriageVerdict::Chatter);
+    assert_ne!(triage_memory_zero_token("好的", "2026-12-28T11:00:00Z", &existing, true), TriageVerdict::Chatter);
+    // Older contradicting import must NOT produce Changes(obs_1)
+    assert_eq!(
+        triage_memory_zero_token(
+            "不要使用 SQLite WAL 模式并禁止开启外键约束",
+            "2026-12-01T00:00:00Z",
+            &existing,
+            false
+        ),
+        TriageVerdict::New
+    );
+    // Newer contradicting statement DOES produce Changes(obs_1)
+    assert_eq!(
+        triage_memory_zero_token(
+            "不再使用 SQLite WAL 模式并禁用外键约束",
+            "2026-12-29T00:00:00Z",
+            &existing,
+            false
+        ),
+        TriageVerdict::Changes("obs_1".into())
+    );
+
+    // 5. Halving-width poison-pill fold (`16 -> 8 -> 4 -> 2 -> 1 -> 0`)
+    assert_eq!(max_fold_peers_for_retry(0, 16), 16);
+    assert_eq!(max_fold_peers_for_retry(1, 16), 8);
+    assert_eq!(max_fold_peers_for_retry(4, 16), 1);
+    assert_eq!(max_fold_peers_for_retry(5, 16), 0);
+    let primary = FoldItem { op_id: "op1".into(), bank_id: "b".into(), is_append_only: true, tags: vec!["t1".into()], est_tokens: 100 };
+    let peers = vec![
+        FoldItem { op_id: "op2".into(), bank_id: "b".into(), is_append_only: true, tags: vec!["t1".into()], est_tokens: 100 },
+        FoldItem { op_id: "op3".into(), bank_id: "b".into(), is_append_only: false, tags: vec!["t1".into()], est_tokens: 50 },
+        FoldItem { op_id: "op4".into(), bank_id: "b".into(), is_append_only: true, tags: vec!["t1".into()], est_tokens: 50 },
+    ];
+    let plan = plan_retain_fold(&primary, &peers, 8, 1000);
+    assert_eq!(plan.included_ids, vec!["op1", "op2"]);
+    assert_eq!(plan.deferred_ids, vec!["op3", "op4"]);
+
+    // 6. Namespace-aware trigram tag resolution + empty-expansion security guard
+    let vocab = vec!["name:ts".into(), "branch:typescript".into(), "branch:rust".into()];
+    let no_false_ns = expand_fuzzy_tag_token("name:the", &vocab);
+    assert_eq!(no_false_ns, vec!["name:the"]); // Must NOT match name:ts AND must NOT return empty!
+    let typo_hit = expand_fuzzy_tag_token("branch:typescropt", &vocab);
+    assert_eq!(typo_hit, vec!["branch:typescript"]);
+
+    // 7. 45-pattern Memory Defense + Luhn bank card validation
+    assert!(luhn_valid("4532015112830366"));
+    assert!(!luhn_valid("4532015112830367")); // Bad check digit -> NOT a real card!
+    let secret_sample = "token ghp_1234567890abcdef1234567890abcdef1234 card 4532015112830366 order 1111222233334445 db postgres://admin:s3cr3tPass@db.local/prod";
+    let def_res = screen_memory_defense(secret_sample, &MemoryDefensePolicy::default());
+    assert_eq!(def_res.action, MemoryDefenseAction::Redact);
+    assert!(def_res.matched_types.contains(&"github_pat_classic".to_string()));
+    assert!(def_res.matched_types.contains(&"bank_card".to_string()));
+    assert!(def_res.matched_types.contains(&"db_uri_password".to_string()));
+    assert!(!def_res.sanitized_content.contains("ghp_1234"));
+    assert!(!def_res.sanitized_content.contains("s3cr3tPass"));
+    assert!(def_res.sanitized_content.contains("1111222233334445")); // Non-Luhn order ID untouched!
+
+    // 8. IDF-selective BM25 term pruning + CN/EN temporal window parser
+    let mut dfs = HashMap::new();
+    dfs.insert("common".into(), 0.90);
+    dfs.insert("sqlite".into(), 0.05);
+    dfs.insert("wal".into(), 0.02);
+    let pruned = select_idf_selective_terms(
+        &["common".into(), "sqlite".into(), "wal".into()],
+        &dfs,
+        2,
+        0.50,
+    );
+    assert_eq!(pruned, vec!["sqlite", "wal"]);
+    let now = Utc::now();
+    assert!(parse_temporal_window("昨天聊的那个合同条款", now).is_some());
+    assert!(parse_temporal_window("最近3天的报错", now).is_some());
+    assert!(parse_temporal_window("2026年11月里程碑", now).is_some());
+    assert!(parse_temporal_window("what broke last week?", now).is_some());
+
+    // 9. `scan.py` boilerplate line stripping + work-piece split + outline jump-back
+    let hist = vec![
+        ("user".into(), "SystemRule: Always run cargo test before commit.\nTask 1".into()),
+        ("assistant".into(), "SystemRule: Always run cargo test before commit.\nDone 1".into()),
+        ("user".into(), "SystemRule: Always run cargo test before commit.\nTask 2".into()),
+        ("assistant".into(), "SystemRule: Always run cargo test before commit.\nDone 2".into()),
+    ];
+    let (deduped, stripped) = strip_repeated_boilerplate_lines(&hist, 4);
+    assert_eq!(stripped, 3);
+    assert!(deduped[0].1.contains("SystemRule:"));
+    assert!(!deduped[3].1.contains("SystemRule:"));
+
+    let fake_msgs: Vec<ChatMessage> = (1..=12)
+        .map(|t| ChatMessage {
+            id: format!("m{}", t),
+            session_id: "s".into(),
+            turn: t,
+            role: if t % 2 == 1 { "user".into() } else { "assistant".into() },
+            content: if t == 2 {
+                "初版报价方案采用阶梯分成模式并约定违约金上限20%".into()
+            } else {
+                format!("常规讨论轮次 {}", t)
+            },
+            mode: InteractionMode::Steward,
+            tool_calls: vec![],
+            dispatched_task_ids: vec![],
+            model_label: None,
+            reasoning_summary: None,
+            plan_steps: vec![],
+            artifacts: vec![],
+            turn_metrics: None,
+            compacted: false,
+            created_at: "2026-12-28T10:00:00Z".into(),
+        })
+        .collect();
+    let split = safe_work_piece_split_index(&fake_msgs, 4);
+    assert!(split >= 3 && fake_msgs[split].role == "user");
+    assert!(build_turn_outline(&fake_msgs).contains("#2 A"));
+    let jumped = select_non_contiguous_related_turns("回到刚才那个报价方案和违约金上限", &fake_msgs, 2, 2000);
+    assert!(jumped.iter().any(|m| m.turn == 2));
+}
+
+#[test]
+fn test_v31_epistemic_store_living_pages_mirror_xyzbrain_worktree_mcp() {
+    use crate::epistemic_memory::{CausalLinkDescriptor, MemoryFactType};
+    use crate::living_pages::enforce_hard_page_budget;
+    use crate::local_gateway::handle_mcp_jsonrpc;
+    use crate::types::ToolCallRecord;
+
+    let ws = std::env::temp_dir().join(format!("xyz_v31_ws_{}", uuid::Uuid::new_v4()));
+    let state = std::env::temp_dir().join(format!("xyz_v31_st_{}", uuid::Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let _ = fs::create_dir_all(&state);
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let bank = orch.ensure_active_memory_bank();
+
+    // 1. Retain World + DeadEnd + Causal Link (and verify self-loop is rejected!)
+    assert!(CausalLinkDescriptor::validated("u1", "u1", "caused_by", 1.0).is_none());
+    let (u1, def1, _) = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::World,
+            "核心模块 `store.rs` 使用 SQLite WAL 持久化并附带 token ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "test",
+            vec!["scope:main".into()],
+            None,
+            Some(1),
+            None,
+        )
+        .unwrap();
+    let u1 = u1.unwrap();
+    assert_eq!(def1.hit_count, 1);
+    assert!(!u1.content.contains("ghp_aaaa"));
+    assert!(u1.content.contains("[REDACTED:github_pat_classic]"));
+
+    let (u2, _, _) = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::DeadEnd,
+            "修改 `store.rs` 时千万不要在 Windows PowerShell 5.1 里用 && 串联命令",
+            "test",
+            vec!["scope:main".into(), "branch:feat-mem".into()],
+            None,
+            Some(2),
+            Some(&u1.id),
+        )
+        .unwrap();
+    let u2 = u2.unwrap();
+    assert!(orch.store.list_memory_edges(&bank.bank_id).iter().any(|e| e.from_unit_id == u2.id && e.to_unit_id == u1.id));
+
+    // 2. 4-Way Parallel Recall + Causal Oracle 4.0 + Procedural Skill Memory
+    let (hits, trace) = orch.epistemic_recall(Some(&bank.bank_id), "store.rs PowerShell 踩坑", None, 5, false);
+    assert!(!hits.is_empty());
+    assert!(trace.elapsed_ms < 250.0);
+    assert!(trace.dead_end_intercepts >= 1);
+
+    let advice = orch.epistemic_causal_oracle_for_draft("帮我改 store.rs 并用 PowerShell 跑测试");
+    assert!(advice.matched_dead_ends >= 1);
+    assert!(advice.defensive_move.is_some());
+
+    orch.record_procedural_skill_from_tools(
+        &[
+            ToolCallRecord {
+                id: "t1".into(),
+                name: "run_shell".into(),
+                args_summary: "cargo check && cargo test".into(),
+                result_summary: "invalid token &&".into(),
+                status: "error".into(),
+                duration_ms: 15,
+                raw_output_chars: 18,
+                compressed_chars: 18,
+            },
+            ToolCallRecord {
+                id: "t2".into(),
+                name: "run_shell".into(),
+                args_summary: "cargo check; cargo test".into(),
+                result_summary: "ok".into(),
+                status: "ok".into(),
+                duration_ms: 40,
+                raw_output_chars: 2,
+                compressed_chars: 2,
+            },
+        ],
+        3,
+    );
+    assert!(orch
+        .store
+        .list_memory_units(&bank.bank_id, 50)
+        .iter()
+        .any(|u| u.fact_type == MemoryFactType::Procedural && u.content.contains("run_shell")));
+
+    // 3. Hard Token Budget Gate + One-Way Atomic Read-Only Mirror + Drift Revert
+    let huge = "这是一条非常长的活体知识页正文内容。\n".repeat(400);
+    let (bounded, was_trunc) = enforce_hard_page_budget(&huge, 256);
+    assert!(was_trunc);
+    assert!(crate::compaction::estimate_tokens(&bounded) <= 270);
+
+    let mirror_dir = ws.join(".xyzcode").join("memory-pages").join("test-mirror");
+    let sync1 = orch.epistemic_sync_mirror(Some(&bank.bank_id), Some(&mirror_dir), true).unwrap();
+    assert_eq!(sync1.total_pages, 3);
+    assert!(mirror_dir.join("index.md").exists());
+    // Tamper with a mirrored file and verify drift revert catches and overwrites it!
+    let conv_md = mirror_dir.join("conventions.md");
+    let mut perms = fs::metadata(&conv_md).unwrap().permissions();
+    perms.set_readonly(false);
+    fs::set_permissions(&conv_md, perms).unwrap();
+    fs::write(&conv_md, "tampered by rogue agent").unwrap();
+    let sync2 = orch.epistemic_sync_mirror(Some(&bank.bank_id), Some(&mirror_dir), true).unwrap();
+    assert_eq!(sync2.reverted_drift, 1);
+    assert!(!fs::read_to_string(&conv_md).unwrap().contains("tampered"));
+
+    // 4. Retract & Restore with Undoable CausalLinkDescriptor + RetractedGrounding!
+    let _ = orch.epistemic_retract(&u2.id).unwrap();
+    assert!(!orch.store.list_memory_edges(&bank.bank_id).iter().any(|e| e.from_unit_id == u2.id));
+    let restored_edges = orch.epistemic_restore(&u2.id).unwrap();
+    assert!(restored_edges >= 1);
+    assert!(orch.store.list_memory_edges(&bank.bank_id).iter().any(|e| e.from_unit_id == u2.id && e.to_unit_id == u1.id));
+
+    // 5. `.xyzbrain` Portable Export/Import (credential-stripped!) + Generation Epoch Guard
+    let _ = orch.add_bank_directive(Some(&bank.bank_id), "无泄露红线", "严禁硬编码 sk-1234567890abcdef1234567890", 10).unwrap();
+    let exported = orch.export_active_xyzbrain(Some(&bank.bank_id)).unwrap();
+    let exp_json = serde_json::to_string(&exported).unwrap();
+    assert!(!exp_json.contains("sk-1234567890"));
+    let cloned = orch.import_xyzbrain_json(&exp_json, Some("cloned:expert")).unwrap();
+    assert_eq!(cloned.bank_id, "cloned:expert");
+    assert!(!orch.store.list_directives("cloned:expert").is_empty());
+
+    let old_gen = cloned.generation_id.clone();
+    orch.store.delete_memory_bank("cloned:expert").unwrap();
+    let _reborn = orch.store.ensure_memory_bank("cloned:expert", "Reborn", "fullstack", crate::professions::ProfessionDomain::Engineering, false).unwrap();
+    assert!(orch.store.assert_bank_generation("cloned:expert", &old_gen).is_err());
+
+    // 6. MCP Server Memory Tools + Read-Only Knowledge Bank Write-Gate!
+    let init_resp = handle_mcp_jsonrpc(&orch, r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, Some(&bank.bank_id));
+    assert!(init_resp["result"]["instructions"].as_str().unwrap_or("").contains("XyzCode"));
+    let list_rw = handle_mcp_jsonrpc(&orch, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, Some(&bank.bank_id));
+    assert!(list_rw["result"]["tools"].to_string().contains("xyzcode_memory_retain"));
+
+    orch.store.set_memory_bank_read_only(&bank.bank_id, true).unwrap();
+    let list_ro = handle_mcp_jsonrpc(&orch, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#, Some(&bank.bank_id));
+    assert!(!list_ro["result"]["tools"].to_string().contains("xyzcode_memory_retain"));
+    let deny_ro = handle_mcp_jsonrpc(
+        &orch,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"xyzcode_memory_retain","arguments":{"content":"hack"}}}"#,
+        Some(&bank.bank_id),
+    );
+    assert!(deny_ro["error"]["code"].as_i64() == Some(-32001));
+
+    // 7. Worktree Branch Memory Merge-Back
+    orch.store.set_memory_bank_read_only(&bank.bank_id, false).unwrap();
+    let _ = orch.epistemic_retain(
+        Some(&bank.bank_id),
+        MemoryFactType::Constraint,
+        "分支实验验证通过：采用纯 Rust 索引提速 10x",
+        "wt",
+        vec!["branch:feat-speed".into()],
+        None,
+        None,
+        None,
+    ).unwrap();
+    let promoted = orch.store.merge_branch_memories_to_main(&bank.bank_id, "branch:feat-speed").unwrap();
+    assert_eq!(promoted, 1);
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

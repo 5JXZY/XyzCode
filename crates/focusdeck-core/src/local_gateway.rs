@@ -884,8 +884,12 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
             )
             .await;
         }
-        ("POST", "/mcp") => {
-            let resp = handle_mcp_jsonrpc(&orch, &req.body);
+        ("POST", p) if p == "/mcp" || p.starts_with("/mcp/") => {
+            let bank_override = p
+                .strip_prefix("/mcp/")
+                .map(|s| s.trim_matches('/'))
+                .filter(|s| !s.is_empty());
+            let resp = handle_mcp_jsonrpc(&orch, &req.body, bank_override);
             write_json_response(&mut stream, 200, "OK", &resp).await;
         }
         ("GET", "/compat/openai/v1/models") => {
@@ -967,12 +971,26 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
     Ok(())
 }
 
-/// JSON-RPC 2.0 Streamable HTTP MCP endpoint (`/mcp`).
-fn handle_mcp_jsonrpc(orch: &FocusOrchestrator, body: &str) -> Value {
+/// JSON-RPC 2.0 Streamable HTTP MCP endpoint (`/mcp` and per-bank `/mcp/{bank_id}/`).
+/// Exposes XyzCode as a 100% Pure-Rust Zero-Docker Local Epistemic Memory Brain for
+/// Claude Code, Cursor, Codex CLI, DeepSeek Harness, and any MCP client!
+pub fn handle_mcp_jsonrpc(
+    orch: &FocusOrchestrator,
+    body: &str,
+    bank_override: Option<&str>,
+) -> Value {
     let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let id = req.get("id").cloned().unwrap_or(json!(1));
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+    let bank_meta = bank_override
+        .and_then(|bid| orch.store.get_memory_bank(bid))
+        .unwrap_or_else(|| orch.ensure_active_memory_bank());
+    let target_bank_id = bank_override
+        .map(str::to_string)
+        .unwrap_or_else(|| bank_meta.bank_id.clone());
+    let is_read_only = bank_meta.read_only;
 
     match method {
         "initialize" => json!({
@@ -980,48 +998,144 @@ fn handle_mcp_jsonrpc(orch: &FocusOrchestrator, body: &str) -> Value {
             "id": id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": { "name": "xyzcode-local-mcp", "version": env!("CARGO_PKG_VERSION") },
-                "capabilities": { "tools": {} }
+                "serverInfo": {
+                    "name": "xyzcode-local-mcp",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "capabilities": { "tools": {} },
+                "instructions": bank_meta.mcp_instructions
             }
         }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "tools": [
-                    {
-                        "name": "xyzcode_status",
-                        "description": "获取 XyzCode 工作台状态、任务数、待拍板卡数与桌宠状态。",
-                        "inputSchema": { "type": "object", "properties": {} }
-                    },
-                    {
-                        "name": "xyzcode_bank_search",
-                        "description": "检索 XyzCode 上下文银行条目。",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "query": { "type": "string" } }
-                        }
-                    },
-                    {
-                        "name": "xyzcode_oracle_status",
-                        "description": "查询预言机校准系数与当前预判先手队列。",
-                        "inputSchema": { "type": "object", "properties": {} }
-                    },
-                    {
-                        "name": "xyzcode_steer",
-                        "description": "向运行中的 XyzCode 主控智能体注入一条中途纠偏指令（不中断当前运行）。",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "message": { "type": "string" } },
-                            "required": ["message"]
-                        }
+        "tools/list" => {
+            let mut tools = vec![
+                json!({
+                    "name": "xyzcode_status",
+                    "description": "获取 XyzCode 工作台状态、任务数、待拍板卡数与桌宠状态。",
+                    "inputSchema": { "type": "object", "properties": {} }
+                }),
+                json!({
+                    "name": "xyzcode_bank_search",
+                    "description": "检索 XyzCode 上下文银行条目。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "query": { "type": "string" } }
                     }
-                ]
+                }),
+                json!({
+                    "name": "xyzcode_oracle_status",
+                    "description": "查询预言机校准系数与当前预判先手队列。",
+                    "inputSchema": { "type": "object", "properties": {} }
+                }),
+                json!({
+                    "name": "xyzcode_steer",
+                    "description": "向运行中的 XyzCode 主控智能体注入一条中途纠偏指令（不中断当前运行）。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "message": { "type": "string" } },
+                        "required": ["message"]
+                    }
+                }),
+                json!({
+                    "name": "xyzcode_memory_recall",
+                    "description": "4 路并行召回（IDF BM25 + 语义 + 2跳图谱 + 中英时间窗口），返回排名空间 RRF 结果与 X 光追踪。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string" },
+                            "bank_id": { "type": "string" },
+                            "limit": { "type": "integer" },
+                            "dedup": { "type": "boolean" }
+                        },
+                        "required": ["query"]
+                    }
+                }),
+                json!({
+                    "name": "xyzcode_memory_reflect",
+                    "description": "基于当前记忆库 Disposition 人格、硬指令、活体知识页与证据化观察输出综合反思。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string" },
+                            "bank_id": { "type": "string" }
+                        },
+                        "required": ["query"]
+                    }
+                }),
+                json!({
+                    "name": "xyzcode_pages_list",
+                    "description": "列出当前记忆库的全部活体知识页（0-LLM 数据库直读）。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "bank_id": { "type": "string" } }
+                    }
+                }),
+                json!({
+                    "name": "xyzcode_pages_read",
+                    "description": "按 slug 读取单张活体知识页完整 Markdown（含 YAML Frontmatter）。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "slug": { "type": "string" },
+                            "bank_id": { "type": "string" }
+                        },
+                        "required": ["slug"]
+                    }
+                }),
+                json!({
+                    "name": "xyzcode_pages_search",
+                    "description": "按关键词检索活体知识页。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string" },
+                            "bank_id": { "type": "string" }
+                        },
+                        "required": ["query"]
+                    }
+                }),
+            ];
+            // Read-Only Knowledge Bank write-gate: hide mutating tools from MCP clients automatically!
+            if !is_read_only {
+                tools.push(json!({
+                    "name": "xyzcode_memory_retain",
+                    "description": "向 XyzCode 本地认识论记忆库写入一条带 45 规则隐私防线的长期记忆（world/experience/constraint/dead_end/procedural）。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "content": { "type": "string" },
+                            "fact_type": { "type": "string" },
+                            "context": { "type": "string" },
+                            "bank_id": { "type": "string" },
+                            "tags": { "type": "array", "items": { "type": "string" } }
+                        },
+                        "required": ["content"]
+                    }
+                }));
+                tools.push(json!({
+                    "name": "xyzcode_memory_retract",
+                    "description": "撤销过时记忆并自动触发 RetractedGrounding 洗净全部关联活体知识页。",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "unit_id": { "type": "string" } },
+                        "required": ["unit_id"]
+                    }
+                }));
             }
-        }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": tools }
+            })
+        }
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            let effective_bank = args
+                .get("bank_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&target_bank_id);
+
             let text = match name {
                 "xyzcode_status" => {
                     let comp = orch.companion_state();
@@ -1030,6 +1144,8 @@ fn handle_mcp_jsonrpc(orch: &FocusOrchestrator, body: &str) -> Value {
                         "busy": orch.coordinator_busy.load(Ordering::SeqCst),
                         "tasks": orch.store.list_tasks().len(),
                         "pending_l2": orch.store.list_outbox(true).len(),
+                        "active_bank": target_bank_id,
+                        "dead_end_intercepts": orch.total_dead_end_intercepts.load(Ordering::Relaxed),
                         "pet": comp.nickname,
                         "pet_stage": comp.stage().label(),
                     })
@@ -1051,6 +1167,95 @@ fn handle_mcp_jsonrpc(orch: &FocusOrchestrator, body: &str) -> Value {
                     let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
                     let n = orch.push_steer(msg);
                     json!({ "ok": true, "queued_steers": n }).to_string()
+                }
+                "xyzcode_memory_retain" => {
+                    if is_read_only {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32001, "message": "只读标准知识库禁止写入 (read_only=true)" }
+                        });
+                    }
+                    let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    let ftype = crate::epistemic_memory::MemoryFactType::parse(
+                        args.get("fact_type").and_then(|v| v.as_str()).unwrap_or("world"),
+                    );
+                    let ctx = args.get("context").and_then(|v| v.as_str()).unwrap_or("mcp_retain");
+                    let tags: Vec<String> = args
+                        .get("tags")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                        .unwrap_or_else(|| vec!["scope:main".into(), "source:mcp".into()]);
+                    match orch.epistemic_retain(Some(effective_bank), ftype, content, ctx, tags, None, None, None) {
+                        Ok((unit, def, verdict)) => json!({
+                            "ok": unit.is_some(),
+                            "unit_id": unit.as_ref().map(|u| u.id.as_str()),
+                            "defense_hits": def.hit_count,
+                            "defense_matched": def.matched_types,
+                            "triage": format!("{:?}", verdict),
+                        })
+                        .to_string(),
+                        Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
+                    }
+                }
+                "xyzcode_memory_recall" => {
+                    let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+                    let dedup = args.get("dedup").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let (units, trace) = orch.epistemic_recall(Some(effective_bank), q, None, limit, dedup);
+                    json!({
+                        "ok": true,
+                        "bank_id": effective_bank,
+                        "elapsed_ms": trace.elapsed_ms,
+                        "units": units,
+                        "trace": trace,
+                    })
+                    .to_string()
+                }
+                "xyzcode_memory_reflect" => {
+                    let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                    let report = orch.epistemic_reflect(Some(effective_bank), q);
+                    json!({ "ok": true, "bank_id": effective_bank, "reflection": report }).to_string()
+                }
+                "xyzcode_memory_retract" => {
+                    if is_read_only {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32001, "message": "只读标准知识库禁止撤销 (read_only=true)" }
+                        });
+                    }
+                    let uid = args.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+                    match orch.epistemic_retract(uid) {
+                        Ok(pages_cleaned) => json!({ "ok": true, "unit_id": uid, "pages_cleaned": pages_cleaned }).to_string(),
+                        Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
+                    }
+                }
+                "xyzcode_pages_list" => {
+                    let pages = orch.store.list_living_pages(effective_bank);
+                    let summary: Vec<Value> = pages
+                        .into_iter()
+                        .map(|p| json!({ "slug": p.slug, "title": p.title, "type": p.page_type, "version": p.version, "empty": p.content.trim().is_empty() }))
+                        .collect();
+                    json!({ "ok": true, "bank_id": effective_bank, "pages": summary }).to_string()
+                }
+                "xyzcode_pages_read" => {
+                    let slug = args.get("slug").and_then(|v| v.as_str()).unwrap_or("");
+                    match orch.read_living_page_markdown(Some(effective_bank), slug) {
+                        Some(md) => md,
+                        None => json!({ "ok": false, "error": format!("未找到活体知识页 '{}'", slug) }).to_string(),
+                    }
+                }
+                "xyzcode_pages_search" => {
+                    let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                    let hits: Vec<Value> = orch
+                        .store
+                        .list_living_pages(effective_bank)
+                        .into_iter()
+                        .filter(|p| p.title.to_lowercase().contains(&q) || p.content.to_lowercase().contains(&q) || p.slug.contains(&q))
+                        .map(|p| json!({ "slug": p.slug, "title": p.title, "excerpt": p.content.chars().take(240).collect::<String>() }))
+                        .collect();
+                    json!({ "ok": true, "hits": hits }).to_string()
                 }
                 _ => return json!({
                     "jsonrpc": "2.0",

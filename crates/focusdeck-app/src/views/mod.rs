@@ -7,6 +7,7 @@ mod chat_messages;
 mod chat_terminal;
 mod cockpit;
 mod diff;
+mod epistemic_brain;
 mod goldmines;
 mod inspector;
 mod mind_read_ui;

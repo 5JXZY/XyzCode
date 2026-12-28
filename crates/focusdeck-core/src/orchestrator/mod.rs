@@ -7,6 +7,7 @@
 mod bank_oracle;
 mod chat;
 mod companion;
+mod epistemic;
 mod mind_read;
 mod review;
 mod workers;
@@ -45,6 +46,7 @@ use crate::worktree_env::{
 use crate::companion::{
     CompanionAction, CompanionRuntime, CompanionState, FloatingPetMode, PetMotionTier,
 };
+use crate::epistemic_memory::SearchTrace;
 use crate::local_gateway::{
     start_local_gateway, ExternalEventItem, GatewayHandle, DEFAULT_GATEWAY_PORT,
 };
@@ -135,6 +137,10 @@ pub struct FocusOrchestrator {
     pub pii_shield: Mutex<PiiShieldSession>,
     /// v3.0 Phase 2: Pinned Moodboard visual reference wall images (attachable via `@moodboard`).
     pub moodboard_images: Mutex<Vec<ImageAttachment>>,
+    /// v3.1: Latest 4-Way Epistemic Recall X-Ray trace (displayed in Chat capsule & Inspector).
+    pub last_recall_trace: Mutex<Option<SearchTrace>>,
+    /// v3.1: Cumulative count of historical Dead-Ends intercepted before rework!
+    pub total_dead_end_intercepts: AtomicU64,
 }
 
 impl FocusOrchestrator {
@@ -222,6 +228,8 @@ impl FocusOrchestrator {
             attach_repo_map: AtomicBool::new(false),
             pii_shield: Mutex::new(PiiShieldSession::default()),
             moodboard_images: Mutex::new(Vec::new()),
+            last_recall_trace: Mutex::new(None),
+            total_dead_end_intercepts: AtomicU64::new(0),
         });
         // Non-punitive 48h warm return + real-world holiday/anniversary check
         let mut comp_st = orch.companion_state();

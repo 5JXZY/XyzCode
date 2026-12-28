@@ -45,6 +45,14 @@ impl FocusOrchestrator {
                                     Ok(m) => {
                                         wt.merged = true;
                                         extra = format!("；{}", m);
+                                        let bid = self.active_memory_bank_id();
+                                        let btag = format!("branch:{}", wt.branch);
+                                        if let Ok(promoted) = self.store.merge_branch_memories_to_main(&bid, &btag) {
+                                            if promoted > 0 {
+                                                let _ = self.store.refresh_living_pages(&bid, "Worktree 拍板合并回流");
+                                                extra.push_str(&format!("（分支记忆已回流 {} 条）", promoted));
+                                            }
+                                        }
                                     }
                                     Err(e) => extra = format!("；Worktree 合并提示: {}", e),
                                 }
@@ -94,6 +102,15 @@ impl FocusOrchestrator {
                             ));
                         }
                         task.status = TaskStatus::Stopped;
+                        if let Some(ref wt) = task.worktree {
+                            let bid = self.active_memory_bank_id();
+                            let why = if note.trim().is_empty() {
+                                "拍板台主动止损废弃该实验分支"
+                            } else {
+                                note.trim()
+                            };
+                            let _ = self.store.archive_branch_as_dead_end(&bid, &wt.branch, why);
+                        }
                         self.store.save_task(&task)?;
                         return Ok(format!("已忽略并止损「{}」", task.title));
                     }

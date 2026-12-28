@@ -448,6 +448,23 @@ impl FocusDeckApp {
                     if m.compacted {
                         pill_badge(ui, p, "0.6E 软压", Tone::Neutral);
                     }
+                    if msgs.last().map(|last| last.id == m.id).unwrap_or(false) {
+                        if let Some(trace) = self.orch.last_recall_trace() {
+                            if !trace.hits.is_empty()
+                                && btn_ghost(
+                                    ui,
+                                    p,
+                                    &format!("◆ 记忆×{} · {:.1}ms", trace.hits.len(), trace.elapsed_ms),
+                                )
+                                .on_hover_text("展开右侧 4 路召回 X 光透视镜（支持一键置顶硬指令 / 撤销 / 跳原文）")
+                                .clicked()
+                            {
+                                self.inspector_open = true;
+                                self.inspector_tab = crate::state::InspectorTab::Memory;
+                                self.save_ui_prefs();
+                            }
+                        }
+                    }
                 });
                 ui.add_space(16.0);
             }

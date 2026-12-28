@@ -58,6 +58,9 @@ impl FocusDeckApp {
             let q = self.chat_input.trim().to_lowercase();
             let slash_cmds = [
                 ("/side", "零污染旁问"),
+                ("/brain", "活体认识论大脑"),
+                ("/archeology", "Git 隐性决策考古"),
+                ("/reflect", "认识论综合反思"),
                 ("/new-part", "开启新分节"),
                 ("/role", "切换角色权限锁"),
                 ("/rules", "项目规则体检"),
@@ -169,6 +172,29 @@ impl FocusDeckApp {
                     });
                 });
             ui.add_space(4.0);
+        }
+
+        // v3.1 Causal Oracle 4.0: <5ms live historical Dead-End / Procedural Skill warning pill!
+        if self.chat_input.trim().chars().count() >= 6 && !self.chat_input.trim_start().starts_with('/') {
+            let advice = self.orch.epistemic_causal_oracle_for_draft(&self.chat_input);
+            if let Some(ref warn) = advice.warning_summary {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    pill_badge(
+                        ui,
+                        p,
+                        if advice.matched_dead_ends > 0 { "⚠ 因果预言机 4.0" } else { "⚡ 肌肉操作记忆" },
+                        if advice.matched_dead_ends > 0 { Tone::Orange } else { Tone::Success },
+                    );
+                    ui.label(RichText::new(truncate_chars(warn, 64)).color(p.fg_muted).size(11.0));
+                    if let Some((lbl, move_prompt)) = advice.defensive_move {
+                        if btn_secondary(ui, p, &format!("+ {}", lbl)).clicked() {
+                            self.chat_input.push_str(&format!("\n{}", move_prompt));
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
         }
 
         // Pending Vision Image Attachments strip (above Composer when user attaches image / screenshot)

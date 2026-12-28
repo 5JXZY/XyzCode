@@ -4,7 +4,9 @@ use super::FocusOrchestrator;
 use crate::agent::{run_byok_agent, run_external_cli, ByokRequest};
 use crate::compaction::{
     build_segment_handoff_header, emergency_rule_trim, evaluate_waterline, extract_rare_clue_terms,
-    format_ledger_70_30_buckets, WaterlineMetrics, WaterlineZone, DEFAULT_EFFECTIVE_WINDOW_TOKENS,
+    format_ledger_70_30_buckets, safe_work_piece_split_index, select_non_contiguous_related_turns,
+    strip_repeated_boilerplate_lines, WaterlineMetrics, WaterlineZone,
+    DEFAULT_EFFECTIVE_WINDOW_TOKENS,
 };
 use crate::companion::{CompanionAction, GeneAxis};
 use crate::context_bank::{expand_hash_shortcuts, extract_habit_phrases};
@@ -611,14 +613,45 @@ impl FocusOrchestrator {
                     cap_section.push_str(&rmap.markdown);
                 }
             }
+            // v3.1: 0-LLM Turn-1 Living Pages + Directives + 4-Way Epistemic Recall + Disposition!
+            let (epistemic_block, _recall_trace) = self.epistemic_prompt_bundle(content);
+            if !epistemic_block.is_empty() {
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&epistemic_block);
+            }
             let hc_refs: Vec<&str> = prof.hard_constraints.iter().map(String::as_str).collect();
             let sys_prompt = build_coordinator_system_prompt(mode, &cwd, &prof.name, &hc_refs, &cap_section, &ledger, &dead_ends, &recall_hits);
 
-            // Zone 2 + Zone 3: Optional pre-computed 0.12E Handoff Header + Recent Full Turns
+            // Zone 2 + Zone 3: Optional pre-computed 0.12E Handoff Header + Non-Contiguous Jump-Back + Recent Full Turns
             let mut history: Vec<(String, String)> = Vec::new();
             if let Some(handoff) = self.store.get_meta("latest_segment_handoff") {
                 if !handoff.trim().is_empty() {
                     history.push(("system".into(), handoff));
+                }
+            }
+            // v3.1 `scan.py` non-contiguous earlier turn jump-back for back-reference cues ("回到刚才/上次那版")
+            let all_earlier = self.store.list_messages(COORDINATOR_SESSION_ID, false, 80);
+            let older_slice_end = all_earlier.len().saturating_sub(24);
+            if older_slice_end > 0 {
+                let jump_turns = select_non_contiguous_related_turns(
+                    content,
+                    &all_earlier[..older_slice_end],
+                    3,
+                    3_200,
+                );
+                if !jump_turns.is_empty() {
+                    let mut jb = String::from("【跨轮非连续回溯（关联早期原话）】\n");
+                    for jm in jump_turns {
+                        jb.push_str(&format!(
+                            "- Turn #{} ({}): {}\n",
+                            jm.turn,
+                            jm.role,
+                            jm.content.chars().take(600).collect::<String>()
+                        ));
+                    }
+                    history.push(("system".into(), jb));
                 }
             }
             for m in self
@@ -634,6 +667,9 @@ impl FocusOrchestrator {
                     last.1 = enriched_prompt.clone();
                 }
             }
+            // v3.1 `scan.py` zero-token repeated boilerplate line stripper (keeps first occurrence only!)
+            let (deduped_history, _stripped_lines) = strip_repeated_boilerplate_lines(&history, 4);
+            history = deduped_history;
 
             // Bunny 0.95E Hard Guardrail: deterministic emergency rule trim before hitting model limit
             let wl = self.context_waterline();
@@ -730,6 +766,27 @@ impl FocusOrchestrator {
             if res.tool_calls.is_empty() && res.ok {
                 self.record_companion_merit(CompanionAction::Coding, 5, GeneAxis::Coding, None);
             }
+            // v3.1: 5th-Layer Procedural Skill Muscle Memory from recovered tool calls!
+            self.record_procedural_skill_from_tools(&res.tool_calls, turn);
+            // v3.1: Append-only Epistemic Experience retain (never overwritten by compaction!)
+            if res.ok && content.chars().count() >= 18 {
+                let summary_ep = format!(
+                    "Turn #{} 任务「{}」已完成（工具调用 {} 次）",
+                    turn,
+                    content.lines().next().unwrap_or("").chars().take(120).collect::<String>(),
+                    res.tool_calls.len()
+                );
+                let _ = self.epistemic_retain(
+                    None,
+                    crate::epistemic_memory::MemoryFactType::Experience,
+                    &summary_ep,
+                    "coordinator_turn",
+                    vec!["scope:main".into()],
+                    Some(COORDINATOR_SESSION_ID.into()),
+                    Some(turn),
+                    None,
+                );
+            }
 
             // Spawn any background tasks requested by Steward tool calls
             let mut dispatched_ids = Vec::new();
@@ -766,9 +823,11 @@ impl FocusOrchestrator {
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
                         let all_active = orch_bg.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
-                        let keep_recent = 10usize;
-                        if all_active.len() > keep_recent {
-                            let to_archive = &all_active[..all_active.len() - keep_recent];
+                        // v3.1 `scan.py` Work-Piece Boundary Guard: never slice mid [request -> attempts -> verdict]!
+                        let split_idx = safe_work_piece_split_index(&all_active, 10);
+                        if split_idx >= 3 {
+                            let keep_recent = all_active.len().saturating_sub(split_idx).max(6);
+                            let to_archive = &all_active[..split_idx];
                             let header = build_segment_handoff_header(
                                 to_archive,
                                 None,
@@ -782,7 +841,7 @@ impl FocusOrchestrator {
                                 CompanionAction::Compacting,
                                 15,
                                 GeneAxis::Guard,
-                                Some("完成 0.60E 后台无感软压换段"),
+                                Some("完成 0.60E 完整工作块无感软压换段"),
                             );
                         }
                     });

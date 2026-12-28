@@ -233,6 +233,16 @@ pub(crate) struct FocusDeckApp {
     pub(crate) bank_var_values: HashMap<String, String>,
     pub(crate) bank_selected_bundle: Vec<String>,
     pub(crate) bank_rev_open_id: Option<String>,
+    // v3.1 Bank 3.0 Epistemic Brain UI state
+    pub(crate) bank_show_epistemic: bool,
+    pub(crate) ep_retain_input: String,
+    pub(crate) ep_retain_type_idx: usize,
+    pub(crate) ep_directive_title: String,
+    pub(crate) ep_directive_rule: String,
+    pub(crate) ep_dry_run_preview: Option<focusdeck_core::living_pages::DryRunPreview>,
+    pub(crate) ep_selected_page_slug: Option<String>,
+    pub(crate) ep_merge_src_id: String,
+    pub(crate) ep_mcp_snippet: Option<String>,
 
     // Task Oracle & Speculative Next-Move Queue input state
     pub(crate) oracle_target_id: String,
@@ -302,12 +312,36 @@ impl FocusDeckApp {
         let palette = Palette::from_dark(dark_mode);
         apply_studio_theme(&cc.egui_ctx, &palette);
         let (logo_light_tex, logo_dark_tex) = load_brand_logo_textures(&cc.egui_ctx);
+        let snap_brain = std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() == Some("brain");
+        let snap_insp_mem = std::env::var("FOCUSDECK_SNAPSHOT_INSP").ok().as_deref() == Some("memory");
+        if snap_brain || snap_insp_mem {
+            let meta = orch.ensure_active_memory_bank();
+            let _ = orch.epistemic_run_git_archeology(Some(&meta.bank_id));
+            let _ = orch.add_bank_directive(
+                Some(&meta.bank_id),
+                "纯 Rust 零依赖红线",
+                "绝不引入 Python / Docker / 外部数据库，全链路 SQLite WAL + FTS5 毫秒级闭环。",
+                10,
+            );
+            let _ = orch.epistemic_retain(
+                Some(&meta.bank_id),
+                focusdeck_core::epistemic_memory::MemoryFactType::DeadEnd,
+                "PowerShell 5.1 不支持 && 命令串联，需改用分号并检查 $LASTEXITCODE。",
+                "demo_seed",
+                vec!["scope:main".into()],
+                None,
+                Some(1),
+                None,
+            );
+            let _ = orch.epistemic_recall(Some(&meta.bank_id), "PowerShell 踩坑 规则", None, 5, false);
+        }
         let initial_tab = match std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() {
             Some("cockpit") => MainTab::Cockpit,
             Some("workers") => MainTab::Workers,
             Some("goldmines") => MainTab::Goldmines,
             Some("workflows") => MainTab::Workflows,
             Some("notify") => MainTab::Notify,
+            Some("brain") => MainTab::Bank,
             Some("providers") => MainTab::Providers,
             Some("bank") => MainTab::Bank,
             Some("gateway") => MainTab::Gateway,
@@ -484,8 +518,8 @@ impl FocusDeckApp {
             sidebar_open: saved_sidebar,
             split_diff_open: saved_diff,
             split_ratio: saved_split_ratio,
-            inspector_open: saved_insp,
-            inspector_tab: InspectorTab::Changes,
+            inspector_open: saved_insp || snap_insp_mem,
+            inspector_tab: if snap_insp_mem { InspectorTab::Memory } else { InspectorTab::Changes },
             selected_diff_file: None,
             sidebar_search: String::new(),
             worktrees,
@@ -631,6 +665,15 @@ impl FocusDeckApp {
             bank_var_values: HashMap::new(),
             bank_selected_bundle: Vec::new(),
             bank_rev_open_id: None,
+            bank_show_epistemic: snap_brain,
+            ep_retain_input: String::new(),
+            ep_retain_type_idx: 2,
+            ep_directive_title: String::new(),
+            ep_directive_rule: String::new(),
+            ep_dry_run_preview: None,
+            ep_selected_page_slug: None,
+            ep_merge_src_id: String::new(),
+            ep_mcp_snippet: None,
             oracle_target_id: "coordinator".into(),
             oracle_move_cond: MoveCondition::OnSuccess,
             oracle_move_prompt: String::new(),
@@ -767,6 +810,28 @@ impl FocusDeckApp {
             }
             "/gateway" => {
                 self.tab = MainTab::Gateway;
+                true
+            }
+            "/brain" => {
+                self.tab = MainTab::Bank;
+                self.bank_show_epistemic = true;
+                true
+            }
+            "/archeology" => {
+                let n = self.orch.epistemic_run_git_archeology(None);
+                self.tab = MainTab::Bank;
+                self.bank_show_epistemic = true;
+                self.set_toast(format!("Git 隐性决策考古完成：沉淀 {} 条约定与踩坑，活体页已刷新", n));
+                true
+            }
+            "/reflect" => {
+                let q = parts.collect::<Vec<_>>().join(" ");
+                let query = if q.is_empty() { "当前项目核心决策与风险" } else { &q };
+                let rep = self.orch.epistemic_reflect(None, query);
+                if let Ok(mut list) = self.side_qa.lock() {
+                    list.push((format!("/reflect {}", query), rep));
+                }
+                self.show_side_drawer = true;
                 true
             }
             "/rules" => {

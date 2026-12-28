@@ -7,7 +7,21 @@
 //! - Durable `command_id` Idempotency Receipts (eliminates duplicate side effects!)
 
 use crate::context_bank::{normalize_shortcut, BankEntry, HabitCandidate};
+use crate::epistemic_memory::{
+    extract_entities_zero_token, extract_multilingual_terms, interleave_fusion,
+    local_semantic_similarity, parse_temporal_window, reciprocal_rank_fusion,
+    screen_memory_defense, select_idf_selective_terms, triage_memory_zero_token, ArmCandidate,
+    BankDirective, BoostLevel, CausalLinkDescriptor, EvidenceQuote,
+    MemoryBankMeta, MemoryDefenseAction, MemoryDefensePolicy, MemoryDefenseResult, MemoryEntity,
+    MemoryFactType, MemoryObservation, MemoryStatus, MemoryUnit, RetrievalArm, SearchTrace,
+    TraceHitDetail, TriageVerdict, WeightComponents,
+};
+use crate::living_pages::{
+    epistemic_profile_for_profession, reconcile_page_retractions, synthesize_living_page_content,
+    LivingPage, LivingPageRevision, XyzBrainBundle, XYZBRAIN_SCHEMA_VERSION,
+};
 use crate::oracle::SpeculativeMove;
+use crate::professions::ProfessionDomain;
 use crate::types::{
     ChatMessage, CustomWorkflow, DeadEndEntry, DecoupledTelemetry, GitCheckpoint,
     GuardrailSettings, L5Proposal, LedgerEntry, NotifyChannelConfig, OutboxItem, OutboxLevel,
@@ -179,6 +193,127 @@ impl FocusStore {
                 status TEXT NOT NULL,
                 json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+
+            -- XyzCode v3.1 Epistemic Memory Substrate (4+1 Layers, Graph, Observations, Living Pages)
+            CREATE TABLE IF NOT EXISTS memory_banks (
+                bank_id TEXT PRIMARY KEY,
+                generation_id TEXT NOT NULL,
+                read_only INTEGER NOT NULL DEFAULT 0,
+                json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_units (
+                id TEXT PRIMARY KEY,
+                bank_id TEXT NOT NULL,
+                fact_type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                context TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                occurred_start TEXT,
+                occurred_end TEXT,
+                mentioned_at TEXT NOT NULL,
+                source_session_id TEXT,
+                source_turn INTEGER,
+                confidence REAL NOT NULL DEFAULT 0.85,
+                proof_count INTEGER NOT NULL DEFAULT 1,
+                generation_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'live',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_mem_units_bank_status ON memory_units(bank_id, status, mentioned_at DESC);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS memory_units_fts USING fts5(
+                unit_id UNINDEXED,
+                bank_id UNINDEXED,
+                content,
+                context,
+                tokenize='unicode61'
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_observations (
+                id TEXT PRIMARY KEY,
+                bank_id TEXT NOT NULL,
+                claim TEXT NOT NULL,
+                proof_count INTEGER NOT NULL DEFAULT 1,
+                confidence REAL NOT NULL DEFAULT 0.80,
+                evidence_json TEXT NOT NULL DEFAULT '[]',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                last_mentioned_at TEXT NOT NULL,
+                retracted_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_mem_obs_bank ON memory_observations(bank_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS memory_entities (
+                id TEXT PRIMARY KEY,
+                bank_id TEXT NOT NULL,
+                canonical_name TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT 'concept',
+                mention_count INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL,
+                UNIQUE(bank_id, canonical_name)
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_entity_aliases (
+                bank_id TEXT NOT NULL,
+                alias_lower TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                PRIMARY KEY(bank_id, alias_lower)
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_unit_entities (
+                unit_id TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                PRIMARY KEY(unit_id, entity_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_edges (
+                src_id TEXT NOT NULL,
+                dst_id TEXT NOT NULL,
+                bank_id TEXT NOT NULL,
+                link_type TEXT NOT NULL,
+                weight REAL NOT NULL DEFAULT 1.0,
+                created_at TEXT NOT NULL,
+                CHECK(src_id != dst_id),
+                PRIMARY KEY(src_id, dst_id, link_type)
+            );
+            CREATE INDEX IF NOT EXISTS idx_mem_edges_bank ON memory_edges(bank_id, src_id);
+
+            CREATE TABLE IF NOT EXISTS archived_causal_links (
+                unit_id TEXT PRIMARY KEY,
+                bank_id TEXT NOT NULL,
+                links_json TEXT NOT NULL,
+                archived_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bank_directives (
+                id TEXT PRIMARY KEY,
+                bank_id TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 5,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS living_pages (
+                id TEXT PRIMARY KEY,
+                bank_id TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(bank_id, slug)
+            );
+
+            CREATE TABLE IF NOT EXISTS living_page_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                page_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                previous_content TEXT NOT NULL,
+                change_note TEXT NOT NULL,
+                changed_at TEXT NOT NULL
             );
             ",
         )?;
@@ -1121,5 +1256,1421 @@ impl FocusStore {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM speculative_moves WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    // ========================================================================
+    // XyzCode v3.1 Epistemic Memory Substrate (Banks, Units, Observations,
+    // Entities/Aliases, Causal Edges, Directives, Living Pages, 4-Way Recall)
+    // ========================================================================
+
+    pub fn ensure_memory_bank(
+        &self,
+        bank_id: &str,
+        name: &str,
+        profession_id: &str,
+        domain: ProfessionDomain,
+        read_only: bool,
+    ) -> Result<MemoryBankMeta> {
+        if let Some(existing) = self.get_memory_bank(bank_id) {
+            return Ok(existing);
+        }
+        let profile = epistemic_profile_for_profession(profession_id, domain);
+        let now = Utc::now().to_rfc3339();
+        let gen_id = format!("gen_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let meta = MemoryBankMeta {
+            bank_id: bank_id.to_string(),
+            name: name.to_string(),
+            profession_id: profession_id.to_string(),
+            read_only,
+            generation_id: gen_id.clone(),
+            disposition: profile.disposition,
+            entity_labels: profile.entity_labels.clone(),
+            mcp_instructions: format!(
+                "你是接入 XyzCode 本地纯 Rust 记忆库「{}」的智能体。{}。开工前先读活体知识页，重要踩坑与决策请调用 retain 沉淀。",
+                name,
+                profile.disposition.prompt_hint()
+            ),
+            updated_at: now.clone(),
+        };
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO memory_banks(bank_id, generation_id, read_only, json, updated_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![bank_id, gen_id, if read_only { 1 } else { 0 }, serde_json::to_string(&meta)?, now],
+            )?;
+        }
+        // Seed 3 default Living Pages for this profession (body starts empty -> presentation-only notice on read!)
+        for (slug, title, ptype, query) in profile.default_pages {
+            let page = LivingPage {
+                id: format!("page_{}_{}", bank_id.replace(':', "_"), slug),
+                bank_id: bank_id.to_string(),
+                slug: slug.to_string(),
+                title: title.to_string(),
+                page_type: ptype.to_string(),
+                source_query: query.to_string(),
+                content: String::new(),
+                tags: vec![format!("type:{}", ptype), format!("profession:{}", profession_id)],
+                max_tokens: 1600,
+                based_on: Vec::new(),
+                version: 1,
+                updated_at: now.clone(),
+            };
+            let _ = self.upsert_living_page(&page, None);
+        }
+        Ok(meta)
+    }
+
+    pub fn get_memory_bank(&self, bank_id: &str) -> Option<MemoryBankMeta> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM memory_banks WHERE bank_id = ?1",
+                params![bank_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    pub fn list_memory_banks(&self) -> Vec<MemoryBankMeta> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) =
+            conn.prepare("SELECT json FROM memory_banks ORDER BY read_only DESC, updated_at DESC")
+        else {
+            return vec![];
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|s| serde_json::from_str(&s).ok())
+            .collect()
+    }
+
+    pub fn set_memory_bank_read_only(&self, bank_id: &str, read_only: bool) -> Result<()> {
+        if let Some(mut meta) = self.get_memory_bank(bank_id) {
+            meta.read_only = read_only;
+            meta.updated_at = Utc::now().to_rfc3339();
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE memory_banks SET read_only = ?2, json = ?3, updated_at = ?4 WHERE bank_id = ?1",
+                params![bank_id, if read_only { 1 } else { 0 }, serde_json::to_string(&meta)?, meta.updated_at],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a bank and all its data (any in-flight background job holding an older `generation_id`
+    /// will immediately fail `assert_bank_generation` instead of resurrecting ghost rows!).
+    pub fn delete_memory_bank(&self, bank_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM memory_units_fts WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM memory_edges WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM archived_causal_links WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute(
+            "DELETE FROM memory_unit_entities WHERE unit_id IN (SELECT id FROM memory_units WHERE bank_id = ?1)",
+            params![bank_id],
+        )?;
+        conn.execute("DELETE FROM memory_entity_aliases WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM memory_entities WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM memory_observations WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM memory_units WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM bank_directives WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM living_pages WHERE bank_id = ?1", params![bank_id])?;
+        conn.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
+        Ok(())
+    }
+
+    pub fn assert_bank_generation(&self, bank_id: &str, expected_generation_id: &str) -> Result<()> {
+        let bank = self
+            .get_memory_bank(bank_id)
+            .ok_or_else(|| anyhow::anyhow!("记忆库 '{}' 已被删除", bank_id))?;
+        if bank.generation_id != expected_generation_id {
+            anyhow::bail!(
+                "记忆库 '{}' 已被重建（generation mismatch），拒绝写入过期后台任务数据",
+                bank_id
+            );
+        }
+        Ok(())
+    }
+
+    /// Retains a memory unit with:
+    /// - Read-only Knowledge Bank protection
+    /// - 45-pattern Memory Defense screening (`Allow`/`Redact`/`Block`)
+    /// - 0-Token Triage & `stated_after` temporal immutability guard
+    /// - Automatic native-script entity extraction + entity alias resolution + causal edge linking
+    pub fn retain_memory_unit(
+        &self,
+        bank_id: &str,
+        fact_type: MemoryFactType,
+        raw_content: &str,
+        context: &str,
+        tags: Vec<String>,
+        occurred_start: Option<String>,
+        occurred_end: Option<String>,
+        mentioned_at: Option<String>,
+        source_session_id: Option<String>,
+        source_turn: Option<u32>,
+        causal_parent_id: Option<&str>,
+        defense_policy: &MemoryDefensePolicy,
+        expected_generation_id: Option<&str>,
+    ) -> Result<(Option<MemoryUnit>, MemoryDefenseResult, TriageVerdict)> {
+        let bank = self.ensure_memory_bank(
+            bank_id,
+            bank_id,
+            "fullstack",
+            ProfessionDomain::Engineering,
+            false,
+        )?;
+        if bank.read_only {
+            anyhow::bail!("记忆库「{}」为只读标准知识库，禁止写入修改", bank.name);
+        }
+        if let Some(exp_gen) = expected_generation_id {
+            self.assert_bank_generation(bank_id, exp_gen)?;
+        }
+
+        // 1. 45-pattern Memory Defense screen BEFORE touching storage
+        let defense = screen_memory_defense(raw_content, defense_policy);
+        if defense.action == MemoryDefenseAction::Block {
+            return Ok((None, defense, TriageVerdict::Chatter));
+        }
+        let clean_content = defense.sanitized_content.trim().to_string();
+        if clean_content.is_empty() {
+            return Ok((None, defense, TriageVerdict::Chatter));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let mentioned = mentioned_at.unwrap_or_else(|| now.clone());
+
+        // Idempotent exact-content dedup: if an identical live unit already exists in this bank,
+        // reinforce its `proof_count` instead of inserting duplicate rows!
+        {
+            let conn = self.conn.lock().unwrap();
+            let dup_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM memory_units WHERE bank_id = ?1 AND fact_type = ?2 AND content = ?3 AND status = 'live' LIMIT 1",
+                    params![bank_id, fact_type.as_str(), clean_content],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(existing_id) = dup_id {
+                conn.execute(
+                    "UPDATE memory_units SET proof_count = proof_count + 1, updated_at = ?2 WHERE id = ?1",
+                    params![existing_id, now],
+                )?;
+                let updated = self
+                    .list_memory_units(bank_id, 500)
+                    .into_iter()
+                    .find(|u| u.id == existing_id);
+                return Ok((updated, defense, TriageVerdict::Restates(existing_id)));
+            }
+        }
+
+        // 2. 0-Token Triage against existing live observations
+        let existing_obs = self.list_observations(bank_id);
+        let verdict = triage_memory_zero_token(&clean_content, &mentioned, &existing_obs, false);
+        if verdict == TriageVerdict::Chatter && fact_type == MemoryFactType::World {
+            return Ok((None, defense, verdict));
+        }
+
+        let unit_id = format!("mem_{}", &uuid::Uuid::new_v4().to_string()[..10]);
+        let unit = MemoryUnit {
+            id: unit_id.clone(),
+            bank_id: bank_id.to_string(),
+            fact_type,
+            content: clean_content.clone(),
+            context: context.to_string(),
+            tags: tags.clone(),
+            occurred_start: occurred_start.or_else(|| Some(mentioned.clone())),
+            occurred_end,
+            mentioned_at: mentioned.clone(),
+            source_session_id,
+            source_turn,
+            confidence: if matches!(fact_type, MemoryFactType::Constraint | MemoryFactType::DeadEnd) {
+                0.95
+            } else {
+                0.85
+            },
+            proof_count: 1,
+            generation_id: bank.generation_id.clone(),
+            status: MemoryStatus::Live,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO memory_units(
+                    id, bank_id, fact_type, content, context, tags_json,
+                    occurred_start, occurred_end, mentioned_at, source_session_id, source_turn,
+                    confidence, proof_count, generation_id, status, created_at, updated_at
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                params![
+                    unit.id,
+                    unit.bank_id,
+                    unit.fact_type.as_str(),
+                    unit.content,
+                    unit.context,
+                    serde_json::to_string(&unit.tags)?,
+                    unit.occurred_start,
+                    unit.occurred_end,
+                    unit.mentioned_at,
+                    unit.source_session_id,
+                    unit.source_turn,
+                    unit.confidence,
+                    unit.proof_count,
+                    unit.generation_id,
+                    unit.status.as_str(),
+                    unit.created_at,
+                    unit.updated_at,
+                ],
+            )?;
+            let _ = conn.execute(
+                "INSERT INTO memory_units_fts(unit_id, bank_id, content, context) VALUES(?1, ?2, ?3, ?4)",
+                params![unit.id, unit.bank_id, unit.content, unit.context],
+            );
+        }
+
+        // 3. Extract & link native-script entities (respecting controlled taxonomy & existing aliases)
+        let entities = extract_entities_zero_token(&clean_content, &bank.entity_labels);
+        let mut linked_entity_ids = Vec::new();
+        for (ename, elabel) in entities {
+            if let Ok(eid) = self.upsert_entity_and_link(bank_id, &ename, &elabel, &unit.id) {
+                linked_entity_ids.push(eid);
+            }
+        }
+        // Connect co-occurring units sharing an entity (graph arm!)
+        if !linked_entity_ids.is_empty() {
+            let conn = self.conn.lock().unwrap();
+            for eid in &linked_entity_ids {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT unit_id FROM memory_unit_entities WHERE entity_id = ?1 AND unit_id != ?2 LIMIT 6",
+                ) {
+                    let peers: Vec<String> = stmt
+                        .query_map(params![eid, unit.id], |r| r.get(0))
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .collect();
+                    for peer_id in peers {
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO memory_edges(src_id, dst_id, bank_id, link_type, weight, created_at)
+                             VALUES(?1, ?2, ?3, 'relates_to', 0.85, ?4)",
+                            params![unit.id, peer_id, bank_id, now],
+                        );
+                    }
+                }
+            }
+        }
+
+        // 4. Optional causal edge (guaranteed non-self-loop via CHECK + Rust guard)
+        if let Some(parent_id) = causal_parent_id {
+            if let Some(link) = CausalLinkDescriptor::validated(&unit.id, parent_id, "caused_by", 1.0) {
+                let _ = self.add_memory_edge(bank_id, &link);
+            }
+        }
+
+        // 5. Update/Refine Observations (proof_count += 1, exact evidence quote, never silent overwrite)
+        match &verdict {
+            TriageVerdict::Restates(obs_id) => {
+                let _ = self.reinforce_observation(
+                    obs_id,
+                    EvidenceQuote {
+                        unit_id: unit.id.clone(),
+                        quote: clean_content.chars().take(180).collect(),
+                        mentioned_at: mentioned.clone(),
+                    },
+                );
+            }
+            TriageVerdict::Changes(obs_id) => {
+                let _ = self.revise_observation_with_contradiction(
+                    obs_id,
+                    &clean_content,
+                    EvidenceQuote {
+                        unit_id: unit.id.clone(),
+                        quote: clean_content.chars().take(180).collect(),
+                        mentioned_at: mentioned.clone(),
+                    },
+                );
+            }
+            TriageVerdict::New => {
+                if clean_content.chars().count() >= 14 {
+                    let obs = MemoryObservation {
+                        id: format!("obs_{}", &uuid::Uuid::new_v4().to_string()[..10]),
+                        bank_id: bank_id.to_string(),
+                        claim: clean_content.chars().take(240).collect(),
+                        proof_count: 1,
+                        confidence: unit.confidence,
+                        evidence: vec![EvidenceQuote {
+                            unit_id: unit.id.clone(),
+                            quote: clean_content.chars().take(180).collect(),
+                            mentioned_at: mentioned.clone(),
+                        }],
+                        tags,
+                        last_mentioned_at: mentioned,
+                        retracted_at: None,
+                        updated_at: now,
+                    };
+                    let _ = self.upsert_observation(&obs);
+                }
+            }
+            TriageVerdict::Chatter => {}
+        }
+
+        Ok((Some(unit), defense, verdict))
+    }
+
+    pub fn add_memory_edge(&self, bank_id: &str, link: &CausalLinkDescriptor) -> Result<()> {
+        if link.from_unit_id == link.to_unit_id {
+            return Ok(()); // Double-guard against self-loops
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO memory_edges(src_id, dst_id, bank_id, link_type, weight, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(src_id, dst_id, link_type) DO UPDATE SET weight = MAX(weight, excluded.weight)",
+            params![
+                link.from_unit_id,
+                link.to_unit_id,
+                bank_id,
+                link.link_type,
+                link.weight,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_memory_edges(&self, bank_id: &str) -> Vec<CausalLinkDescriptor> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT src_id, dst_id, link_type, weight FROM memory_edges WHERE bank_id = ?1 LIMIT 400",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![bank_id], |r| {
+            Ok(CausalLinkDescriptor {
+                from_unit_id: r.get(0)?,
+                to_unit_id: r.get(1)?,
+                link_type: r.get(2)?,
+                weight: r.get(3)?,
+            })
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+    }
+
+    /// Invalidates (retracts) a memory unit:
+    /// - Snapshots its incident causal edges into `archived_causal_links` for lossless Undo (`#2864`)
+    /// - Removes live FTS5 & edge rows + runs incremental entity prune maintenance (recomputes `mention_count`)
+    /// - Reconciles all Living Pages in the bank via `RetractedGrounding` so stale citations vanish immediately!
+    pub fn retract_memory_unit(&self, unit_id: &str) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let bank_id: String = {
+            let conn = self.conn.lock().unwrap();
+            let bid: Option<String> = conn
+                .query_row(
+                    "SELECT bank_id FROM memory_units WHERE id = ?1",
+                    params![unit_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(bid) = bid else {
+                return Ok(0);
+            };
+            // Snapshot causal links before deletion so restore rematerializes them!
+            let links: Vec<CausalLinkDescriptor> = {
+                let mut stmt = conn.prepare(
+                    "SELECT src_id, dst_id, link_type, weight FROM memory_edges
+                     WHERE src_id = ?1 OR dst_id = ?1",
+                )?;
+                stmt.query_map(params![unit_id], |r| {
+                    Ok(CausalLinkDescriptor {
+                        from_unit_id: r.get(0)?,
+                        to_unit_id: r.get(1)?,
+                        link_type: r.get(2)?,
+                        weight: r.get(3)?,
+                    })
+                })?
+                .flatten()
+                .collect()
+            };
+            if !links.is_empty() {
+                conn.execute(
+                    "INSERT INTO archived_causal_links(unit_id, bank_id, links_json, archived_at)
+                     VALUES(?1, ?2, ?3, ?4)
+                     ON CONFLICT(unit_id) DO UPDATE SET links_json = excluded.links_json, archived_at = excluded.archived_at",
+                    params![unit_id, bid, serde_json::to_string(&links)?, now],
+                )?;
+            }
+            conn.execute(
+                "UPDATE memory_units SET status = 'invalidated', updated_at = ?2 WHERE id = ?1",
+                params![unit_id, now],
+            )?;
+            conn.execute("DELETE FROM memory_units_fts WHERE unit_id = ?1", params![unit_id])?;
+            conn.execute(
+                "DELETE FROM memory_edges WHERE src_id = ?1 OR dst_id = ?1",
+                params![unit_id],
+            )?;
+
+            // Event-driven entity maintenance pass: prune orphaned entities & recompute exact mention_count
+            let affected_entities: Vec<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT entity_id FROM memory_unit_entities WHERE unit_id = ?1",
+                )?;
+                stmt.query_map(params![unit_id], |r| r.get(0))?
+                    .flatten()
+                    .collect()
+            };
+            conn.execute("DELETE FROM memory_unit_entities WHERE unit_id = ?1", params![unit_id])?;
+            for eid in affected_entities {
+                let remaining: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM memory_unit_entities WHERE entity_id = ?1",
+                        params![eid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                if remaining == 0 {
+                    let _ = conn.execute("DELETE FROM memory_entity_aliases WHERE entity_id = ?1", params![eid]);
+                    let _ = conn.execute("DELETE FROM memory_entities WHERE id = ?1", params![eid]);
+                } else {
+                    let _ = conn.execute(
+                        "UPDATE memory_entities SET mention_count = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![eid, remaining, now],
+                    );
+                }
+            }
+            bid
+        };
+
+        // Reconcile Living Pages with `RetractedGrounding`!
+        let live_ids = self.live_memory_id_set(&bank_id);
+        let mut updated_pages = 0usize;
+        for mut page in self.list_living_pages(&bank_id) {
+            let prev = page.content.clone();
+            let retracted = reconcile_page_retractions(&mut page, &live_ids);
+            if !retracted.is_empty() {
+                let _ = self.upsert_living_page(
+                    &page,
+                    Some((&prev, &format!("反向撤销清理 {} 条作废引用", retracted.retracted_facts.len()))),
+                );
+                updated_pages += 1;
+            }
+        }
+        Ok(updated_pages)
+    }
+
+    /// Undoes a retraction and rematerializes snapshotted causal links from `archived_causal_links`!
+    pub fn restore_memory_unit(&self, unit_id: &str) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT bank_id, content, context FROM memory_units WHERE id = ?1",
+                params![unit_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((bank_id, content, context)) = row else {
+            return Ok(0);
+        };
+        conn.execute(
+            "UPDATE memory_units SET status = 'live', updated_at = ?2 WHERE id = ?1",
+            params![unit_id, now],
+        )?;
+        let _ = conn.execute(
+            "INSERT INTO memory_units_fts(unit_id, bank_id, content, context) VALUES(?1, ?2, ?3, ?4)",
+            params![unit_id, bank_id, content, context],
+        );
+
+        let mut restored_links = 0usize;
+        let archived: Option<String> = conn
+            .query_row(
+                "SELECT links_json FROM archived_causal_links WHERE unit_id = ?1",
+                params![unit_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(json) = archived {
+            if let Ok(links) = serde_json::from_str::<Vec<CausalLinkDescriptor>>(&json) {
+                for l in links {
+                    if let Some(valid) = CausalLinkDescriptor::validated(
+                        &l.from_unit_id,
+                        &l.to_unit_id,
+                        &l.link_type,
+                        l.weight,
+                    ) {
+                        if conn
+                            .execute(
+                                "INSERT OR IGNORE INTO memory_edges(src_id, dst_id, bank_id, link_type, weight, created_at)
+                                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                                params![valid.from_unit_id, valid.to_unit_id, bank_id, valid.link_type, valid.weight, now],
+                            )
+                            .is_ok()
+                        {
+                            restored_links += 1;
+                        }
+                    }
+                }
+            }
+            let _ = conn.execute("DELETE FROM archived_causal_links WHERE unit_id = ?1", params![unit_id]);
+        }
+        Ok(restored_links)
+    }
+
+    pub fn live_memory_id_set(&self, bank_id: &str) -> std::collections::HashSet<String> {
+        let conn = self.conn.lock().unwrap();
+        let mut set = std::collections::HashSet::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id FROM memory_units WHERE bank_id = ?1 AND status = 'live'",
+        ) {
+            for id in stmt.query_map(params![bank_id], |r| r.get::<_, String>(0)).ok().into_iter().flatten().flatten() {
+                set.insert(id);
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id FROM memory_observations WHERE bank_id = ?1 AND retracted_at IS NULL",
+        ) {
+            for id in stmt.query_map(params![bank_id], |r| r.get::<_, String>(0)).ok().into_iter().flatten().flatten() {
+                set.insert(id);
+            }
+        }
+        set
+    }
+
+    pub fn list_memory_units(&self, bank_id: &str, limit: usize) -> Vec<MemoryUnit> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, bank_id, fact_type, content, context, tags_json, occurred_start, occurred_end,
+                    mentioned_at, source_session_id, source_turn, confidence, proof_count, generation_id,
+                    status, created_at, updated_at
+             FROM memory_units WHERE bank_id = ?1 AND status = 'live'
+             ORDER BY mentioned_at DESC LIMIT ?2",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![bank_id, limit as i64], |r| {
+            let tags_s: String = r.get(5)?;
+            Ok(MemoryUnit {
+                id: r.get(0)?,
+                bank_id: r.get(1)?,
+                fact_type: MemoryFactType::parse(&r.get::<_, String>(2)?),
+                content: r.get(3)?,
+                context: r.get(4)?,
+                tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                occurred_start: r.get(6)?,
+                occurred_end: r.get(7)?,
+                mentioned_at: r.get(8)?,
+                source_session_id: r.get(9)?,
+                source_turn: r.get(10)?,
+                confidence: r.get(11)?,
+                proof_count: r.get(12)?,
+                generation_id: r.get(13)?,
+                status: MemoryStatus::parse(&r.get::<_, String>(14)?),
+                created_at: r.get(15)?,
+                updated_at: r.get(16)?,
+            })
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+    }
+
+    /// 4-Way Parallel Pure-Rust Local Recall (<5ms):
+    /// 1. BM25/FTS5 with IDF-selective query term pruning
+    /// 2. Local CJK 2-gram + word semantic similarity
+    /// 3. 2-Hop entity/causal graph spreading activation
+    /// 4. Chinese + English temporal window proximity
+    /// Supports both Rank-Space Boosted RRF (`dedup_mode = false`) & `interleave_fusion` (`dedup_mode = true`)!
+    pub fn recall_epistemic_4way(
+        &self,
+        bank_id: &str,
+        query: &str,
+        required_tag: Option<&str>,
+        limit: usize,
+        dedup_mode: bool,
+    ) -> (Vec<MemoryUnit>, SearchTrace) {
+        let started = std::time::Instant::now();
+        let now = Utc::now();
+        let all_live = self.list_memory_units(bank_id, 500);
+        // Optional branch/client tag scoping (strictly respects non-empty tag filter!)
+        let scoped: Vec<MemoryUnit> = if let Some(req_tag) = required_tag {
+            all_live
+                .into_iter()
+                .filter(|u| {
+                    u.tags.is_empty()
+                        || u.tags.iter().any(|t| t == "scope:main" || t.eq_ignore_ascii_case(req_tag))
+                })
+                .collect()
+        } else {
+            all_live
+        };
+
+        let mut by_id: std::collections::HashMap<String, MemoryUnit> = scoped
+            .iter()
+            .cloned()
+            .map(|u| (u.id.clone(), u))
+            .collect();
+
+        // Build per-bank lightweight doc-frequency table for IDF-selective BM25 pruning
+        let total_docs = (scoped.len().max(1)) as f64;
+        let mut df_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for u in &scoped {
+            let unique_terms: std::collections::HashSet<String> =
+                extract_multilingual_terms(&u.content).into_iter().collect();
+            for t in unique_terms {
+                *df_counts.entry(t).or_insert(0) += 1;
+            }
+        }
+        let doc_freqs: std::collections::HashMap<String, f64> = df_counts
+            .into_iter()
+            .map(|(k, c)| (k, c as f64 / total_docs))
+            .collect();
+
+        let query_terms = extract_multilingual_terms(query);
+        let selective_terms = select_idf_selective_terms(&query_terms, &doc_freqs, 6, 0.65);
+
+        // --- Arm 1: IDF-Selective BM25 / FTS5 ---
+        let mut bm25_arm = Vec::new();
+        if !selective_terms.is_empty() {
+            let fts_query = selective_terms
+                .iter()
+                .map(|t| format!("\"{}\"", t.replace('"', "")))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let conn = self.conn.lock().unwrap();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT unit_id, bm25(memory_units_fts) AS rank_score
+                 FROM memory_units_fts
+                 WHERE bank_id = ?1 AND memory_units_fts MATCH ?2
+                 ORDER BY rank_score ASC LIMIT 40",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![bank_id, fts_query], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+                }) {
+                    for (uid, raw_bm25) in rows.flatten() {
+                        if by_id.contains_key(&uid) {
+                            bm25_arm.push(ArmCandidate {
+                                unit_id: uid,
+                                arm: RetrievalArm::Bm25,
+                                raw_score: (-raw_bm25).max(0.01),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Arm 2: Local CJK 2-gram + Word Semantic ---
+        let mut semantic_scored: Vec<(String, f64)> = scoped
+            .iter()
+            .map(|u| (u.id.clone(), local_semantic_similarity(query, &u.content)))
+            .filter(|(_, s)| *s >= 0.08)
+            .collect();
+        semantic_scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let semantic_arm: Vec<ArmCandidate> = semantic_scored
+            .into_iter()
+            .take(40)
+            .map(|(uid, score)| ArmCandidate {
+                unit_id: uid,
+                arm: RetrievalArm::Semantic,
+                raw_score: score,
+            })
+            .collect();
+
+        // --- Arm 3: 2-Hop Entity / Causal Graph Spreading Activation ---
+        let mut seed_ids: Vec<String> = semantic_arm
+            .iter()
+            .take(4)
+            .chain(bm25_arm.iter().take(4))
+            .map(|c| c.unit_id.clone())
+            .collect();
+        seed_ids.sort();
+        seed_ids.dedup();
+
+        let edges = self.list_memory_edges(bank_id);
+        let mut adj: std::collections::HashMap<&str, Vec<(&str, f64)>> = std::collections::HashMap::new();
+        for e in &edges {
+            adj.entry(e.from_unit_id.as_str()).or_default().push((e.to_unit_id.as_str(), e.weight));
+            adj.entry(e.to_unit_id.as_str()).or_default().push((e.from_unit_id.as_str(), e.weight * 0.85));
+        }
+        let mut activation: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        for seed in &seed_ids {
+            if let Some(n1) = adj.get(seed.as_str()) {
+                for &(hop1, w1) in n1 {
+                    *activation.entry(hop1.to_string()).or_insert(0.0) += 0.70 * w1;
+                    if let Some(n2) = adj.get(hop1) {
+                        for &(hop2, w2) in n2 {
+                            if hop2 != seed.as_str() {
+                                *activation.entry(hop2.to_string()).or_insert(0.0) += 0.30 * w1 * w2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut graph_scored: Vec<(String, f64)> = activation
+            .into_iter()
+            .filter(|(uid, _)| by_id.contains_key(uid))
+            .collect();
+        graph_scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let graph_arm: Vec<ArmCandidate> = graph_scored
+            .into_iter()
+            .take(30)
+            .map(|(uid, act)| ArmCandidate {
+                unit_id: uid,
+                arm: RetrievalArm::Graph,
+                raw_score: act,
+            })
+            .collect();
+
+        // --- Arm 4: Chinese + English Temporal Proximity ---
+        let temp_window = parse_temporal_window(query, now);
+        let mut temporal_scored: Vec<(String, f64)> = Vec::new();
+        for u in &scoped {
+            let dt = u
+                .occurred_start
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .or_else(|| chrono::DateTime::parse_from_rfc3339(&u.mentioned_at).ok())
+                .map(|d| d.with_timezone(&Utc));
+            if let Some(d) = dt {
+                if let Some(ref win) = temp_window {
+                    if d >= win.start && d <= win.end {
+                        let mid = win.start + (win.end - win.start) / 2;
+                        let span = (win.end - win.start).num_seconds().abs().max(60) as f64;
+                        let dist = (d - mid).num_seconds().abs() as f64;
+                        let prox = (1.0 - (dist / span)).clamp(0.15, 1.0);
+                        temporal_scored.push((u.id.clone(), prox));
+                    }
+                } else {
+                    let age_days = (now - d).num_hours().max(0) as f64 / 24.0;
+                    let rec = (-age_days / 21.0).exp();
+                    if rec >= 0.25 {
+                        temporal_scored.push((u.id.clone(), rec));
+                    }
+                }
+            }
+        }
+        temporal_scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let temporal_arm: Vec<ArmCandidate> = temporal_scored
+            .into_iter()
+            .take(30)
+            .map(|(uid, sc)| ArmCandidate {
+                unit_id: uid,
+                arm: RetrievalArm::Temporal,
+                raw_score: sc,
+            })
+            .collect();
+
+        // Dynamic Rank-Space Boosting: boost Temporal when query names a time window, Graph for causal/error queries
+        let mut boosts = std::collections::HashMap::new();
+        if temp_window.is_some() {
+            boosts.insert(RetrievalArm::Temporal, BoostLevel::High);
+        }
+        let ql = query.to_ascii_lowercase();
+        if ql.contains("为什么") || ql.contains("报错") || ql.contains("踩坑") || ql.contains("关系") || ql.contains("why") || ql.contains("error") {
+            boosts.insert(RetrievalArm::Graph, BoostLevel::Medium);
+        }
+
+        let mut arm_counts = std::collections::BTreeMap::new();
+        arm_counts.insert("semantic".to_string(), semantic_arm.len());
+        arm_counts.insert("bm25".to_string(), bm25_arm.len());
+        arm_counts.insert("graph".to_string(), graph_arm.len());
+        arm_counts.insert("temporal".to_string(), temporal_arm.len());
+
+        let arms = vec![
+            (RetrievalArm::Semantic, semantic_arm),
+            (RetrievalArm::Bm25, bm25_arm),
+            (RetrievalArm::Graph, graph_arm),
+            (RetrievalArm::Temporal, temporal_arm),
+        ];
+
+        let merged = if dedup_mode {
+            interleave_fusion(&arms)
+        } else {
+            reciprocal_rank_fusion(&arms, &boosts, 30, 60.0)
+        };
+
+        let mut results = Vec::new();
+        let mut hits = Vec::new();
+        let mut dead_end_intercepts = 0usize;
+
+        for (final_idx, mc) in merged.into_iter().take(limit.max(1)).enumerate() {
+            if let Some(u) = by_id.remove(&mc.unit_id) {
+                if u.fact_type == MemoryFactType::DeadEnd {
+                    dead_end_intercepts += 1;
+                }
+                let act = mc.arm_scores.get("graph").copied().unwrap_or(0.0);
+                let sem = mc.arm_scores.get("semantic").copied().unwrap_or(0.0);
+                let rec = mc.arm_scores.get("temporal").copied().unwrap_or(0.4);
+                let freq = ((u.proof_count as f64).ln_1p() / 3.0).clamp(0.1, 1.0);
+                let weights = WeightComponents::compute(act, sem, rec, freq);
+                hits.push(TraceHitDetail {
+                    unit_id: u.id.clone(),
+                    fact_type: u.fact_type,
+                    content: u.content.clone(),
+                    source_turn: u.source_turn,
+                    proof_count: u.proof_count,
+                    mentioned_at: u.mentioned_at.clone(),
+                    rrf_rank: mc.rrf_rank,
+                    final_rank: final_idx + 1,
+                    source_ranks: mc.source_ranks,
+                    weights,
+                });
+                results.push(u);
+            }
+        }
+
+        let trace = SearchTrace {
+            bank_id: bank_id.to_string(),
+            query: query.to_string(),
+            temporal_window: temp_window.map(|w| w.matched_phrase),
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            arm_counts,
+            hits,
+            dead_end_intercepts,
+            directives_applied: self.list_directives(bank_id).iter().filter(|d| d.enabled).count(),
+            living_pages_loaded: self
+                .list_living_pages(bank_id)
+                .into_iter()
+                .filter(|p| !p.content.trim().is_empty())
+                .map(|p| p.title)
+                .collect(),
+        };
+
+        (results, trace)
+    }
+
+    // ---- Observations ----
+
+    pub fn upsert_observation(&self, obs: &MemoryObservation) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO memory_observations(
+                id, bank_id, claim, proof_count, confidence, evidence_json, tags_json,
+                last_mentioned_at, retracted_at, updated_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(id) DO UPDATE SET
+                claim=excluded.claim, proof_count=excluded.proof_count, confidence=excluded.confidence,
+                evidence_json=excluded.evidence_json, tags_json=excluded.tags_json,
+                last_mentioned_at=excluded.last_mentioned_at, retracted_at=excluded.retracted_at,
+                updated_at=excluded.updated_at",
+            params![
+                obs.id,
+                obs.bank_id,
+                obs.claim,
+                obs.proof_count,
+                obs.confidence,
+                serde_json::to_string(&obs.evidence)?,
+                serde_json::to_string(&obs.tags)?,
+                obs.last_mentioned_at,
+                obs.retracted_at,
+                obs.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_observations(&self, bank_id: &str) -> Vec<MemoryObservation> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, bank_id, claim, proof_count, confidence, evidence_json, tags_json,
+                    last_mentioned_at, retracted_at, updated_at
+             FROM memory_observations WHERE bank_id = ?1 AND retracted_at IS NULL
+             ORDER BY proof_count DESC, updated_at DESC LIMIT 80",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![bank_id], |r| {
+            let ev_s: String = r.get(5)?;
+            let tg_s: String = r.get(6)?;
+            Ok(MemoryObservation {
+                id: r.get(0)?,
+                bank_id: r.get(1)?,
+                claim: r.get(2)?,
+                proof_count: r.get(3)?,
+                confidence: r.get(4)?,
+                evidence: serde_json::from_str(&ev_s).unwrap_or_default(),
+                tags: serde_json::from_str(&tg_s).unwrap_or_default(),
+                last_mentioned_at: r.get(7)?,
+                retracted_at: r.get(8)?,
+                updated_at: r.get(9)?,
+            })
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+    }
+
+    pub fn reinforce_observation(&self, obs_id: &str, quote: EvidenceQuote) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(u32, f64, String)> = conn
+            .query_row(
+                "SELECT proof_count, confidence, evidence_json FROM memory_observations WHERE id = ?1",
+                params![obs_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((pc, conf, ev_json)) = row {
+            let mut evs: Vec<EvidenceQuote> = serde_json::from_str(&ev_json).unwrap_or_default();
+            evs.push(quote.clone());
+            if evs.len() > 10 {
+                evs.drain(0..evs.len() - 10);
+            }
+            let next_conf = (conf + 0.04).clamp(0.10, 0.99);
+            conn.execute(
+                "UPDATE memory_observations
+                 SET proof_count = ?2, confidence = ?3, evidence_json = ?4, last_mentioned_at = ?5, updated_at = ?6
+                 WHERE id = ?1",
+                params![obs_id, pc + 1, next_conf, serde_json::to_string(&evs)?, quote.mentioned_at, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn revise_observation_with_contradiction(
+        &self,
+        obs_id: &str,
+        new_claim: &str,
+        quote: EvidenceQuote,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(f64, String)> = conn
+            .query_row(
+                "SELECT confidence, evidence_json FROM memory_observations WHERE id = ?1",
+                params![obs_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((conf, ev_json)) = row {
+            let mut evs: Vec<EvidenceQuote> = serde_json::from_str(&ev_json).unwrap_or_default();
+            evs.push(quote.clone());
+            // Contradiction double-penalizes prior confidence and refines claim instead of silent wipe
+            let next_conf = (conf - 0.16).clamp(0.35, 0.95);
+            conn.execute(
+                "UPDATE memory_observations
+                 SET claim = ?2, confidence = ?3, evidence_json = ?4, last_mentioned_at = ?5, updated_at = ?6
+                 WHERE id = ?1",
+                params![
+                    obs_id,
+                    new_claim.chars().take(240).collect::<String>(),
+                    next_conf,
+                    serde_json::to_string(&evs)?,
+                    quote.mentioned_at,
+                    now
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    // ---- Entities & First-Class Alias Merge (Fixes fragmented entities #3216) ----
+
+    fn upsert_entity_and_link(
+        &self,
+        bank_id: &str,
+        name: &str,
+        label: &str,
+        unit_id: &str,
+    ) -> Result<String> {
+        let trimmed = name.trim();
+        let lower = trimmed.to_lowercase();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        // Check alias map first so `rust-lang` resolves straight to canonical `Rust`
+        let resolved: Option<String> = conn
+            .query_row(
+                "SELECT entity_id FROM memory_entity_aliases WHERE bank_id = ?1 AND alias_lower = ?2",
+                params![bank_id, lower],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let eid = if let Some(id) = resolved {
+            conn.execute(
+                "UPDATE memory_entities SET mention_count = mention_count + 1, updated_at = ?2 WHERE id = ?1",
+                params![id, now],
+            )?;
+            id
+        } else {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM memory_entities WHERE bank_id = ?1 AND canonical_name = ?2",
+                    params![bank_id, trimmed],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                conn.execute(
+                    "UPDATE memory_entities SET mention_count = mention_count + 1, updated_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )?;
+                id
+            } else {
+                let id = format!("ent_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+                conn.execute(
+                    "INSERT INTO memory_entities(id, bank_id, canonical_name, label, mention_count, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, 1, ?5)",
+                    params![id, bank_id, trimmed, label, now],
+                )?;
+                conn.execute(
+                    "INSERT OR IGNORE INTO memory_entity_aliases(bank_id, alias_lower, entity_id) VALUES(?1, ?2, ?3)",
+                    params![bank_id, lower, id],
+                )?;
+                id
+            }
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO memory_unit_entities(unit_id, entity_id) VALUES(?1, ?2)",
+            params![unit_id, eid],
+        )?;
+        Ok(eid)
+    }
+
+    pub fn list_entities(&self, bank_id: &str) -> Vec<MemoryEntity> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, bank_id, canonical_name, label, mention_count FROM memory_entities
+             WHERE bank_id = ?1 ORDER BY mention_count DESC LIMIT 80",
+        ) else {
+            return vec![];
+        };
+        let mut ents: Vec<MemoryEntity> = stmt
+            .query_map(params![bank_id], |r| {
+                Ok(MemoryEntity {
+                    id: r.get(0)?,
+                    bank_id: r.get(1)?,
+                    canonical_name: r.get(2)?,
+                    label: r.get(3)?,
+                    aliases: Vec::new(),
+                    mention_count: r.get(4)?,
+                })
+            })
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        for e in &mut ents {
+            if let Ok(mut asmt) = conn.prepare(
+                "SELECT alias_lower FROM memory_entity_aliases WHERE entity_id = ?1",
+            ) {
+                e.aliases = asmt
+                    .query_map(params![e.id], |r| r.get::<_, String>(0))
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .collect();
+            }
+        }
+        ents
+    }
+
+    /// Merges `source_entity_id` into `target_entity_id`, migrating aliases & unit postings cleanly!
+    pub fn merge_entities(
+        &self,
+        bank_id: &str,
+        source_entity_id: &str,
+        target_entity_id: &str,
+    ) -> Result<()> {
+        if source_entity_id == target_entity_id {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let src_name: Option<String> = conn
+            .query_row(
+                "SELECT canonical_name FROM memory_entities WHERE id = ?1 AND bank_id = ?2",
+                params![source_entity_id, bank_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(sn) = src_name {
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_entity_aliases(bank_id, alias_lower, entity_id) VALUES(?1, ?2, ?3)",
+                params![bank_id, sn.to_lowercase(), target_entity_id],
+            )?;
+        }
+        conn.execute(
+            "UPDATE memory_entity_aliases SET entity_id = ?1 WHERE entity_id = ?2 AND bank_id = ?3",
+            params![target_entity_id, source_entity_id, bank_id],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO memory_unit_entities(unit_id, entity_id)
+             SELECT unit_id, ?1 FROM memory_unit_entities WHERE entity_id = ?2",
+            params![target_entity_id, source_entity_id],
+        )?;
+        conn.execute(
+            "DELETE FROM memory_unit_entities WHERE entity_id = ?1",
+            params![source_entity_id],
+        )?;
+        conn.execute("DELETE FROM memory_entities WHERE id = ?1", params![source_entity_id])?;
+        let new_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_unit_entities WHERE entity_id = ?1",
+                params![target_entity_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        conn.execute(
+            "UPDATE memory_entities SET mention_count = ?2, updated_at = ?3 WHERE id = ?1",
+            params![target_entity_id, new_cnt.max(1), now],
+        )?;
+        Ok(())
+    }
+
+    // ---- Hard Directives ----
+
+    pub fn upsert_directive(&self, d: &BankDirective) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO bank_directives(id, bank_id, priority, enabled, json, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET priority=excluded.priority, enabled=excluded.enabled, json=excluded.json",
+            params![
+                d.id,
+                d.bank_id,
+                d.priority,
+                if d.enabled { 1 } else { 0 },
+                serde_json::to_string(d)?,
+                d.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_directives(&self, bank_id: &str) -> Vec<BankDirective> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT json FROM bank_directives WHERE bank_id = ?1 ORDER BY priority DESC, created_at ASC",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![bank_id], |r| r.get::<_, String>(0))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|s| serde_json::from_str(&s).ok())
+            .collect()
+    }
+
+    pub fn delete_directive(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM bank_directives WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // ---- Living Pages + Refresh History ----
+
+    pub fn upsert_living_page(
+        &self,
+        page: &LivingPage,
+        prev_snapshot: Option<(&str, &str)>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if let Some((prev_content, note)) = prev_snapshot {
+            let _ = conn.execute(
+                "INSERT INTO living_page_history(page_id, version, previous_content, change_note, changed_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![page.id, page.version.saturating_sub(1), prev_content, note, page.updated_at],
+            );
+        }
+        conn.execute(
+            "INSERT INTO living_pages(id, bank_id, slug, json, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
+            params![page.id, page.bank_id, page.slug, serde_json::to_string(page)?, page.updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_living_pages(&self, bank_id: &str) -> Vec<LivingPage> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT json FROM living_pages WHERE bank_id = ?1 ORDER BY slug ASC",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![bank_id], |r| r.get::<_, String>(0))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|s| serde_json::from_str(&s).ok())
+            .collect()
+    }
+
+    pub fn list_living_page_history(&self, page_id: &str) -> Vec<LivingPageRevision> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, page_id, version, previous_content, change_note, changed_at
+             FROM living_page_history WHERE page_id = ?1 ORDER BY id DESC LIMIT 20",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![page_id], |r| {
+            Ok(LivingPageRevision {
+                id: r.get(0)?,
+                page_id: r.get(1)?,
+                version: r.get(2)?,
+                previous_content: r.get(3)?,
+                change_note: r.get(4)?,
+                changed_at: r.get(5)?,
+            })
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+    }
+
+    /// Deterministically refreshes all Living Pages in a bank within hard `max_tokens` budgets.
+    pub fn refresh_living_pages(&self, bank_id: &str, note: &str) -> Result<usize> {
+        let units = self.list_memory_units(bank_id, 200);
+        let obs = self.list_observations(bank_id);
+        let pages = self.list_living_pages(bank_id);
+        let mut refreshed = 0usize;
+        for mut page in pages {
+            let prev = page.content.clone();
+            let (body, grounded, _trunc) = synthesize_living_page_content(&page, &units, &obs);
+            if body != prev {
+                page.content = body;
+                page.based_on = grounded;
+                page.version += 1;
+                page.updated_at = Utc::now().to_rfc3339();
+                self.upsert_living_page(&page, Some((&prev, note)))?;
+                refreshed += 1;
+            }
+        }
+        Ok(refreshed)
+    }
+
+    // ---- Worktree Branch Memory Merge-Back & Discarded Dead-End Archive ----
+
+    /// Promotes verified branch-scoped memories (`branch:<name>`) into `scope:main` upon PR/Cockpit approval!
+    pub fn merge_branch_memories_to_main(&self, bank_id: &str, branch_tag: &str) -> Result<usize> {
+        let units = self.list_memory_units(bank_id, 300);
+        let now = Utc::now().to_rfc3339();
+        let mut promoted = 0usize;
+        let conn = self.conn.lock().unwrap();
+        for mut u in units {
+            if u.tags.iter().any(|t| t == branch_tag) && !u.tags.iter().any(|t| t == "scope:main") {
+                u.tags.push("scope:main".to_string());
+                conn.execute(
+                    "UPDATE memory_units SET tags_json = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![u.id, serde_json::to_string(&u.tags)?, now],
+                )?;
+                promoted += 1;
+            }
+        }
+        Ok(promoted)
+    }
+
+    /// Converts discarded experimental branch findings into `DeadEnd` tombstones with causal link.
+    pub fn archive_branch_as_dead_end(
+        &self,
+        bank_id: &str,
+        branch_name: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let _ = self.retain_memory_unit(
+            bank_id,
+            MemoryFactType::DeadEnd,
+            &format!("废弃探索分支「{}」：{}", branch_name, reason),
+            "worktree_discard",
+            vec!["scope:main".to_string(), format!("branch:{}", branch_name)],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &MemoryDefensePolicy::default(),
+            None,
+        );
+        Ok(())
+    }
+
+    // ---- Portable `.xyzbrain` Export / Import / Clone (Credential-Stripped!) ----
+
+    pub fn export_xyzbrain(&self, bank_id: &str) -> Result<XyzBrainBundle> {
+        let bank = self
+            .get_memory_bank(bank_id)
+            .ok_or_else(|| anyhow::anyhow!("未找到记忆库 '{}'", bank_id))?;
+        let bundle = XyzBrainBundle {
+            schema_version: XYZBRAIN_SCHEMA_VERSION,
+            exported_at: Utc::now().to_rfc3339(),
+            bank,
+            directives: self.list_directives(bank_id),
+            living_pages: self.list_living_pages(bank_id),
+            observations: self.list_observations(bank_id),
+            entities: self.list_entities(bank_id),
+        };
+        Ok(bundle.sanitized())
+    }
+
+    pub fn import_xyzbrain(
+        &self,
+        bundle: &XyzBrainBundle,
+        target_bank_id: Option<&str>,
+    ) -> Result<MemoryBankMeta> {
+        let safe = bundle.clone().sanitized();
+        let new_bank_id = target_bank_id
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| safe.bank.bank_id.clone());
+        let now = Utc::now().to_rfc3339();
+        let mut meta = safe.bank;
+        meta.bank_id = new_bank_id.clone();
+        meta.generation_id = format!("gen_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        meta.updated_at = now.clone();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO memory_banks(bank_id, generation_id, read_only, json, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(bank_id) DO UPDATE SET generation_id=excluded.generation_id, read_only=excluded.read_only, json=excluded.json, updated_at=excluded.updated_at",
+                params![
+                    meta.bank_id,
+                    meta.generation_id,
+                    if meta.read_only { 1 } else { 0 },
+                    serde_json::to_string(&meta)?,
+                    now
+                ],
+            )?;
+        }
+        for mut d in safe.directives {
+            d.bank_id = new_bank_id.clone();
+            d.id = format!("dir_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+            self.upsert_directive(&d)?;
+        }
+        for mut p in safe.living_pages {
+            p.bank_id = new_bank_id.clone();
+            p.id = format!("page_{}_{}", new_bank_id.replace(':', "_"), p.slug);
+            self.upsert_living_page(&p, None)?;
+        }
+        for mut o in safe.observations {
+            o.bank_id = new_bank_id.clone();
+            o.id = format!("obs_{}", &uuid::Uuid::new_v4().to_string()[..10]);
+            self.upsert_observation(&o)?;
+        }
+        Ok(meta)
     }
 }

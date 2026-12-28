@@ -42,6 +42,7 @@ async fn main() -> Result<()> {
         println!("XyzCode CLI (100% Pure Rust v{})", env!("CARGO_PKG_VERSION"));
         println!("子命令: status | doctor | run [--json] <prompt> | chat <msg> | side <q> | new-part [title] | recall <query>");
         println!("        bank [list|search|add|distill|pack|dedup|export|import] | bank-stats");
+        println!("        memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <agent>]");
         println!("        oracle [status|compare <prompt>|pack <target> [title]] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
         println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
         println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
@@ -62,7 +63,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v2.3.0 · MITNC-1.0)");
+            println!("XyzCode (Pure Rust v{} · MITNC-1.0)", env!("CARGO_PKG_VERSION"));
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -1089,6 +1090,120 @@ async fn main() -> Result<()> {
             let rm = orch.build_workspace_repo_map();
             println!("=== 纯 Rust RepoMap ({} 扫描 / {} 收录 / {} 符号 / ~{} tok) ===", rm.files_scanned, rm.files_included, rm.symbols_extracted, rm.estimated_tokens);
             println!("{}", rm.markdown);
+        }
+        "memory" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            let meta = orch.ensure_active_memory_bank();
+            match sub {
+                "status" => {
+                    let units = orch.store.list_memory_units(&meta.bank_id, 500);
+                    let obs = orch.store.list_observations(&meta.bank_id);
+                    let ents = orch.store.list_entities(&meta.bank_id);
+                    let dirs = orch.store.list_directives(&meta.bank_id);
+                    let pages = orch.store.list_living_pages(&meta.bank_id);
+                    println!("=== 🧠 XyzCode 纯 Rust 认识论记忆大脑 ({}) ===", meta.name);
+                    println!("Bank ID: {} | 世代: {} | 只读: {}", meta.bank_id, meta.generation_id, meta.read_only);
+                    println!("{}", meta.disposition.prompt_hint());
+                    println!(
+                        "记忆单元: {} | 观察认知: {} | 规范实体: {} | 硬指令: {} | 活体页: {}",
+                        units.len(), obs.len(), ents.len(), dirs.len(), pages.len()
+                    );
+                }
+                "retain" => {
+                    let ftype_str = args.get(2).map(String::as_str).unwrap_or("world");
+                    let content = if args.len() > 3 { args[3..].join(" ") } else { args[2..].join(" ") };
+                    let ftype = focusdeck_core::epistemic_memory::MemoryFactType::parse(ftype_str);
+                    let (unit, def, verdict) = orch.epistemic_retain(
+                        None,
+                        ftype,
+                        &content,
+                        "cli_retain",
+                        vec!["scope:main".into(), "source:cli".into()],
+                        None,
+                        None,
+                        None,
+                    )?;
+                    println!(
+                        "Retain 完成: id={:?} | 防线命中={} ({:?}) | Triage={:?}",
+                        unit.map(|u| u.id),
+                        def.hit_count,
+                        def.matched_types,
+                        verdict
+                    );
+                }
+                "recall" => {
+                    let q = args[2..].join(" ");
+                    let (units, trace) = orch.epistemic_recall(None, &q, None, 8, false);
+                    println!(
+                        "=== 4 路召回 ({:.2}ms | 命中 {} | 窗口 {:?}) ===",
+                        trace.elapsed_ms, units.len(), trace.temporal_window
+                    );
+                    for (i, u) in units.iter().enumerate() {
+                        println!("{}. [{}|{}] {}", i + 1, u.fact_type.zh_label(), u.id, u.content);
+                    }
+                }
+                "reflect" => {
+                    let q = args[2..].join(" ");
+                    println!("{}", orch.epistemic_reflect(None, &q));
+                }
+                "retract" => {
+                    let uid = args.get(2).map(String::as_str).unwrap_or("");
+                    let n = orch.epistemic_retract(uid)?;
+                    println!("已撤销 `{}`，自动洗净 {} 张活体知识页的过期引用。", uid, n);
+                }
+                "restore" => {
+                    let uid = args.get(2).map(String::as_str).unwrap_or("");
+                    let links = orch.epistemic_restore(uid)?;
+                    println!("已恢复 `{}`，重建 {} 条因果边。", uid, links);
+                }
+                "pages" => {
+                    if let Some(slug) = args.get(2) {
+                        if let Some(md) = orch.read_living_page_markdown(None, slug) {
+                            println!("{}", md);
+                        } else {
+                            eprintln!("未找到活体知识页 `{}`", slug);
+                        }
+                    } else {
+                        for p in orch.store.list_living_pages(&meta.bank_id) {
+                            println!("- {:14} | v{} | {} ({})", p.slug, p.version, p.title, p.page_type);
+                        }
+                    }
+                }
+                "sync" => {
+                    let rep = orch.epistemic_sync_mirror(None, None, true)?;
+                    println!(
+                        "活体知识页只读镜像同步完成: {} | 总页数 {} | 写入 {} | 未变 {} | 纠偏漂移 {} | 清理 {}",
+                        rep.dir, rep.total_pages, rep.written, rep.unchanged, rep.reverted_drift, rep.removed
+                    );
+                }
+                "archeology" => {
+                    let n = orch.epistemic_run_git_archeology(None);
+                    println!("Git 历史隐性决策考古完成：新增沉淀 {} 条约定与踩坑记录。", n);
+                }
+                "export" => {
+                    let bundle = orch.export_active_xyzbrain(None)?;
+                    let out = serde_json::to_string_pretty(&bundle)?;
+                    if let Some(path) = args.get(2) {
+                        std::fs::write(path, &out)?;
+                        println!("已导出无凭证 .xyzbrain 便携大脑至 {}", path);
+                    } else {
+                        println!("{}", out);
+                    }
+                }
+                "import" => {
+                    let path = args.get(2).map(String::as_str).unwrap_or("");
+                    let raw = std::fs::read_to_string(path)?;
+                    let imported = orch.import_xyzbrain_json(&raw, args.get(3).map(String::as_str))?;
+                    println!("已导入 .xyzbrain 大脑: {} ({})", imported.name, imported.bank_id);
+                }
+                "connect" => {
+                    let agent = args.get(2).map(String::as_str).unwrap_or("all");
+                    println!("{}", orch.generate_mcp_connect_snippet(agent, DEFAULT_GATEWAY_PORT));
+                }
+                _ => {
+                    println!("用法: xyzcode memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <claude-code|cursor|codex|all>]");
+                }
+            }
         }
         _ => {
             eprintln!("未知子命令: `{}`", cmd);

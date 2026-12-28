@@ -331,3 +331,143 @@ pub fn emergency_rule_trim(
     }
     trimmed
 }
+
+// ============================================================================
+// v3.1 `scan.py`-Inspired Zero-Token Context Hygiene Upgrades:
+// 1. Repeated Boilerplate Line Stripping (15-35% instant input token savings)
+// 2. Work-Piece Boundary Guard (never cuts mid [request -> attempt -> verdict])
+// 3. Non-Contiguous Turn Outline Jump-Back ("回到刚才那个方案/上次的条款")
+// ============================================================================
+
+/// Strips identical non-trivial lines repeated across `>= min_repeat_turns` messages,
+/// keeping the first occurrence and collapsing excess spaces.
+pub fn strip_repeated_boilerplate_lines(
+    history: &[(String, String)],
+    min_repeat_turns: usize,
+) -> (Vec<(String, String)>, usize) {
+    let threshold = min_repeat_turns.max(2);
+    if history.len() < threshold {
+        return (history.to_vec(), 0);
+    }
+    let mut line_turns: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (_, content) in history {
+        let mut seen_in_turn = HashSet::new();
+        for ln in content.lines() {
+            let norm = ln.trim();
+            if norm.chars().count() >= 12 && seen_in_turn.insert(norm.to_string()) {
+                *line_turns.entry(norm.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut shown_once = HashSet::new();
+    let mut stripped_count = 0usize;
+    let mut out = Vec::with_capacity(history.len());
+    for (role, content) in history {
+        let mut kept = Vec::new();
+        for ln in content.lines() {
+            let norm = ln.trim();
+            if norm.chars().count() >= 12 && line_turns.get(norm).copied().unwrap_or(0) >= threshold {
+                if !shown_once.insert(norm.to_string()) {
+                    stripped_count += 1;
+                    continue;
+                }
+            }
+            kept.push(ln);
+        }
+        out.push((role.clone(), kept.join("\n")));
+    }
+    (out, stripped_count)
+}
+
+/// Computes a safe split index for `soft_compact` that avoids slicing in the middle of a
+/// `[user request -> assistant/tool attempts -> verdict]` work piece (`MIN_PIECE_TURNS = 3`).
+pub fn safe_work_piece_split_index(msgs: &[ChatMessage], desired_keep_recent: usize) -> usize {
+    if msgs.len() <= desired_keep_recent.max(3) {
+        return 0;
+    }
+    let mut split = msgs.len().saturating_sub(desired_keep_recent.max(3));
+    // Walk backward to the nearest `user` boundary so we keep the whole active work piece intact,
+    // without letting the compacted prefix become a tiny <3-turn stub.
+    while split > 0 && msgs[split].role != "user" {
+        split -= 1;
+    }
+    if split < 3 {
+        0
+    } else {
+        split
+    }
+}
+
+/// Builds a compact 1-line-per-turn outline (`#turn ROLE HH:MM chars | preview`) for jump-back recall.
+pub fn build_turn_outline(msgs: &[ChatMessage]) -> String {
+    msgs.iter()
+        .map(|m| {
+            let role_ch = m.role.chars().next().unwrap_or('?').to_ascii_uppercase();
+            let preview: String = m
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(120)
+                .collect();
+            let ts: String = m.created_at.chars().take(16).collect();
+            format!(
+                "#{} {} {} {}c | {}",
+                m.turn,
+                role_ch,
+                ts,
+                m.content.chars().count(),
+                preview
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Detects anaphoric/back-reference cues ("刚才那个方案", "之前那版", "earlier thing") and pulls
+/// up to `max_turns` non-contiguous earlier turns matching the query within `max_chars`.
+pub fn select_non_contiguous_related_turns(
+    user_msg: &str,
+    earlier_msgs: &[ChatMessage],
+    max_turns: usize,
+    max_chars: usize,
+) -> Vec<ChatMessage> {
+    if earlier_msgs.is_empty() || max_turns == 0 {
+        return Vec::new();
+    }
+    let cues = [
+        "刚才", "之前", "上次", "那个方案", "那版", "前面提到", "回到", "earlier", "previous",
+        "before", "that version", "back to",
+    ];
+    let low = user_msg.to_ascii_lowercase();
+    if !cues.iter().any(|c| low.contains(c)) {
+        return Vec::new();
+    }
+    let mut scored: Vec<(f64, usize)> = earlier_msgs
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let sim = crate::epistemic_memory::local_semantic_similarity(user_msg, &m.content);
+            // Small recency tie-breaker
+            let rec = (idx as f64 + 1.0) / (earlier_msgs.len() as f64 + 1.0);
+            (sim + 0.05 * rec, idx)
+        })
+        .filter(|(s, _)| *s >= 0.14)
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut chosen_idx = Vec::new();
+    let mut chars_used = 0usize;
+    for (_, idx) in scored.into_iter().take(max_turns) {
+        let len = earlier_msgs[idx].content.chars().count();
+        if chars_used + len > max_chars && !chosen_idx.is_empty() {
+            continue;
+        }
+        chars_used += len;
+        chosen_idx.push(idx);
+    }
+    chosen_idx.sort_unstable(); // Preserve chronological order!
+    chosen_idx.into_iter().map(|i| earlier_msgs[i].clone()).collect()
+}

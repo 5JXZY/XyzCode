@@ -434,14 +434,114 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                 });
             }
             InspectorTab::Memory => {
-                ui.label(RichText::new("SQLITE FTS5 RECALL").color(p.fg_subtle).strong().size(10.8));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("◆ 4路召回 X光透视 · FTS5").color(p.fg_subtle).strong().size(10.8));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "大脑面板").clicked() {
+                            self.tab = MainTab::Bank;
+                            self.bank_show_epistemic = true;
+                        }
+                    });
+                });
                 ui.add_space(4.0);
-                let qr = studio_text_input(ui, p, &mut self.recall_query, "输入关键词回车秒搜...", false, f32::INFINITY);
+                let qr = studio_text_input(ui, p, &mut self.recall_query, "输入关键词/时间词回车秒搜...", false, f32::INFINITY);
                 if qr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.recall_hits = self.orch.store.search_recall(&self.recall_query, None, 1);
+                    let q = self.recall_query.clone();
+                    self.recall_hits = self.orch.store.search_recall(&q, None, 1);
+                    let _ = self.orch.epistemic_recall(None, &q, None, 6, false);
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 egui::ScrollArea::vertical().id_salt("orca_insp_mem").show(ui, |ui| {
+                    // 1. Live 4-Way Epistemic Recall X-Ray (`SearchTrace`)
+                    if let Some(trace) = self.orch.last_recall_trace() {
+                        Frame::NONE
+                            .fill(p.card)
+                            .corner_radius(CornerRadius::same(8))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "最近召回 {:.1}ms · 命中 {} · 硬指令 {}",
+                                            trace.elapsed_ms,
+                                            trace.hits.len(),
+                                            trace.directives_applied
+                                        ))
+                                        .color(p.fg)
+                                        .strong()
+                                        .size(11.0),
+                                    );
+                                    let arm_line = format!(
+                                        "语义:{} · BM25:{} · 图谱:{} · 时间:{}",
+                                        trace.arm_counts.get("semantic").copied().unwrap_or(0),
+                                        trace.arm_counts.get("bm25").copied().unwrap_or(0),
+                                        trace.arm_counts.get("graph").copied().unwrap_or(0),
+                                        trace.arm_counts.get("temporal").copied().unwrap_or(0),
+                                    );
+                                    ui.label(RichText::new(arm_line).color(p.fg_subtle).size(10.2));
+                                    if let Some(ref tw) = trace.temporal_window {
+                                        ui.label(RichText::new(format!("时间窗: {}", tw)).color(p.accent_fg).size(10.2));
+                                    }
+                                    ui.add_space(4.0);
+                                    for hit in trace.hits.iter().take(5) {
+                                        let ranks: String = hit
+                                            .source_ranks
+                                            .iter()
+                                            .map(|(k, r)| format!("{}#{}", k, r))
+                                            .collect::<Vec<_>>()
+                                            .join(" ");
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "#{} [{}] {} ({:.0}%)",
+                                                hit.final_rank,
+                                                hit.fact_type.zh_label(),
+                                                ranks,
+                                                hit.weights.final_weight * 100.0
+                                            ))
+                                            .color(p.fg)
+                                            .strong()
+                                            .size(10.4),
+                                        );
+                                        ui.label(
+                                            RichText::new(truncate_chars(&hit.content, 84))
+                                                .color(p.fg_muted)
+                                                .size(10.6),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if btn_ghost(ui, p, "★硬指令").clicked() {
+                                                let _ = self.orch.add_bank_directive(
+                                                    Some(&trace.bank_id),
+                                                    "透视置顶",
+                                                    &hit.content,
+                                                    9,
+                                                );
+                                                self.set_toast("已置顶为最高优先级硬指令！");
+                                            }
+                                            if btn_ghost(ui, p, "×撤销").clicked() {
+                                                if let Ok(cleaned) = self.orch.epistemic_retract(&hit.unit_id) {
+                                                    self.set_toast(format!(
+                                                        "已撤销 {} 并洗净 {} 张活体页死引用",
+                                                        hit.unit_id, cleaned
+                                                    ));
+                                                }
+                                            }
+                                            if let Some(turn_n) = hit.source_turn {
+                                                if btn_ghost(ui, p, &format!("→#{}", turn_n)).clicked() {
+                                                    self.recall_hits = self
+                                                        .orch
+                                                        .store
+                                                        .search_recall(&hit.content.chars().take(18).collect::<String>(), None, 1);
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(3.0);
+                                    }
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
                     for h in &self.recall_hits {
                         ui.label(RichText::new(format!("Turn #{} · {}", h.turn, h.role)).color(p.fg).strong().size(11.0));
                         ui.label(RichText::new(&h.snippet).color(p.fg_muted).size(11.0));

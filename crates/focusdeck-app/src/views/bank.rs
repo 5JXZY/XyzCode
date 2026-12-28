@@ -57,6 +57,25 @@ impl FocusDeckApp {
         );
 
         egui::ScrollArea::vertical().id_salt("amber_bank_scroll").show(ui, |ui| {
+            // Bank 3.0 Segmented Switcher: Classic Shortcuts & Distiller | v3.1 Epistemic Brain
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if !self.bank_show_epistemic {
+                    let _ = btn_accent(ui, p, "◈ 快捷语 & 抽丝剥茧");
+                } else if btn_secondary(ui, p, "◈ 快捷语 & 抽丝剥茧").clicked() {
+                    self.bank_show_epistemic = false;
+                }
+                if self.bank_show_epistemic {
+                    let _ = btn_accent(ui, p, "◆ 活体认识论大脑 (v3.1)");
+                } else if btn_secondary(ui, p, "◆ 活体认识论大脑 (v3.1)").clicked() {
+                    self.bank_show_epistemic = true;
+                }
+            });
+            ui.add_space(8.0);
+            if self.bank_show_epistemic {
+                self.render_epistemic_brain_panel(ui, p);
+                return;
+            }
             // Top 4 Bank ROI KPIs
             ui.columns(4, |cols| {
                 kpi_tile(
