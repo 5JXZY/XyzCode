@@ -401,6 +401,7 @@ impl FocusDeckApp {
                     ("wellness_open", "打开贴心作息与健康守护设置", "CARE"),
                     ("open_gateway", "打开安全保险箱 · 能力包 · 本地网关与远端配对", "Ctrl 9"),
                     ("open_pet", "打开典藏数码蛋孵化殿与宠物伙伴", "PET"),
+                    ("open_pet_metaverse", "进入数码蛋元宇宙广场（漫游 · 建造 · 讨伐 · 串门）", "META"),
                     ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
                     ("open_pet_studio", "打开工坊软装、随身配饰与盲盒礼盒", "DECOR"),
                     ("open_pet_pasture", "打开 3 宠牧场、抛球解压、小黄鸭排错与技能", "PASTURE"),
@@ -568,6 +569,10 @@ impl FocusDeckApp {
                             } else {
                                 self.show_companion_adopt = true;
                             }
+                        }
+                        "open_pet_metaverse" => {
+                            self.companion_hall_tab = CompanionHallTab::Metaverse;
+                            self.show_companion_hall = true;
                         }
                         "open_pet_dex" => {
                             self.companion_hall_tab = CompanionHallTab::Dex240;

@@ -302,6 +302,7 @@ impl FocusDeckApp {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 let tabs = [
                                     (CompanionHallTab::Partner, "伙伴与孵化".to_string()),
+                                    (CompanionHallTab::Metaverse, "元宇宙广场".to_string()),
                                     (CompanionHallTab::Dex240, format!("240 图鉴 ({})", st.unlocked_species.len())),
                                     (CompanionHallTab::PastureSkills, "牧场·排错·技能".to_string()),
                                     (
@@ -341,6 +342,10 @@ impl FocusDeckApp {
                 hairline_divider(ui, p);
                 ui.add_space(10.0);
 
+                if self.companion_hall_tab == CompanionHallTab::Metaverse {
+                    self.render_companion_metaverse_tab(ui, ctx, p, &st, time_secs);
+                    return;
+                }
                 if self.companion_hall_tab == CompanionHallTab::PastureSkills {
                     self.render_companion_pasture_tab(ui, p, &st, time_secs);
                     return;

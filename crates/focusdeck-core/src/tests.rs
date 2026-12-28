@@ -4994,3 +4994,67 @@ fn test_v34_rule_ablation_custom_lenses_pareto_and_mcp15() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v34_digital_egg_metaverse_world_biomes_build_raid_and_passport() {
+    use crate::pet_dex::PetFamily;
+    use crate::pet_metaverse::{LandmarkKind, MetaverseBiome};
+
+    let st1 = std::env::temp_dir().join(format!("xyzcode-meta1-{}", Uuid::new_v4()));
+    let ws1 = std::env::temp_dir().join(format!("xyzcode-metaws1-{}", Uuid::new_v4()));
+    let st2 = std::env::temp_dir().join(format!("xyzcode-meta2-{}", Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws1);
+
+    let orch1 = FocusOrchestrator::open(Some(st1.clone()), Some(ws1.clone())).unwrap();
+    let orch2 = FocusOrchestrator::open(Some(st2.clone()), Some(ws1.clone())).unwrap();
+
+    // 1. Adopt digital eggs on both worlds & grant stardust
+    let _ = orch1.adopt_egg_family(PetFamily::Verdant, "青苔蛋".into()).unwrap();
+    let _ = orch2.adopt_egg_family(PetFamily::Astral, "星穹游侠".into()).unwrap();
+    let mut c1 = orch1.companion_state();
+    c1.stardust = 300;
+    orch1.save_companion_state(&c1).unwrap();
+
+    // 2. Travel & unlock paid NeonArcade biome + craft & place landmark
+    let t_msg = orch1.metaverse_travel(MetaverseBiome::NeonArcade).unwrap();
+    assert!(t_msg.contains("极客霓虹游乐场"));
+    let b_msg = orch1.metaverse_build_landmark(LandmarkKind::RetroArcade).unwrap();
+    assert!(b_msg.contains("像素街机台"));
+    assert!(orch1.metaverse_state().prosperity_score() >= 44);
+
+    // 3. Wave at resident & harvest daily homestead Stardust
+    let first_peer = orch1.metaverse_state().peers[0].id.clone();
+    let w_msg = orch1.metaverse_wave_peer(&first_peer).unwrap();
+    assert!(w_msg.contains("+3 星尘"));
+    let h_msg = orch1.metaverse_harvest_daily().unwrap();
+    assert!(h_msg.contains("星尘红利"));
+    assert!(orch1.metaverse_harvest_daily().is_err()); // strictly once per day
+
+    // 4. Zero-server P2P Metaverse Passport roundtrip (orch2 -> orch1)
+    let pass_code = orch2.metaverse_export_passport();
+    assert!(pass_code.starts_with("XYZMETA:"));
+    let imp_msg = orch1.metaverse_import_friend(&pass_code).unwrap();
+    assert!(imp_msg.contains("星穹游侠"));
+    assert!(orch1.metaverse_state().peers.iter().any(|p| p.is_friend_import && p.nickname == "星穹游侠"));
+
+    // 5. Real-Work Resonance Raid -> defeat Tier 1 World Boss -> drop Rare Relic & advance Tier 2!
+    let mut defeated = false;
+    for _ in 0..12 {
+        let use_ult = orch1.metaverse_state().resonance_energy >= 50;
+        let res = orch1.metaverse_strike_boss(use_ult);
+        assert!(res.damage > 0);
+        if res.boss_defeated {
+            assert!(res.dropped_relic.is_some());
+            defeated = true;
+            break;
+        }
+    }
+    assert!(defeated);
+    let final_ms = orch1.metaverse_state();
+    assert_eq!(final_ms.boss.tier, 2);
+    assert!(!final_ms.relics.is_empty());
+
+    let _ = fs::remove_dir_all(&ws1);
+    let _ = fs::remove_dir_all(&st1);
+    let _ = fs::remove_dir_all(&st2);
+}

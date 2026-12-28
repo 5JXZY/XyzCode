@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod companion_metaverse_ui;
 mod companion_modal;
 mod companion_pasture_tab;
 mod companion_roadmap;

@@ -53,6 +53,7 @@ pub(crate) enum LeftPaneMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompanionHallTab {
     Partner,
+    Metaverse,
     Dex240,
     StudioDecor,
     RecipesJogress,
@@ -218,6 +219,11 @@ pub(crate) struct FocusDeckApp {
     pub(crate) roadmap_fx_preview_until: f64,
     pub(crate) pet_catchphrase_input: String,
     pub(crate) pet_quiz_feedback: Option<(bool, String)>,
+    // Digital Egg Metaverse live plaza state
+    pub(crate) meta_pos_initialized: bool,
+    pub(crate) meta_avatar_pos: (f32, f32),
+    pub(crate) meta_avatar_target: (f32, f32),
+    pub(crate) meta_passport_input: String,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -522,10 +528,13 @@ impl FocusDeckApp {
         let snap_studio = std::env::var("FOCUSDECK_SNAPSHOT_STUDIO").ok().as_deref() == Some("1");
         let snap_recipes = std::env::var("FOCUSDECK_SNAPSHOT_RECIPES").ok().as_deref() == Some("1");
         let snap_pasture = std::env::var("FOCUSDECK_SNAPSHOT_PASTURE").ok().as_deref() == Some("1");
+        let snap_metaverse = std::env::var("FOCUSDECK_SNAPSHOT_METAVERSE").ok().as_deref() == Some("1");
         let show_companion_adopt = snap_adopt
             || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
-        let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes || snap_pasture;
-        let companion_hall_tab = if snap_dex {
+        let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes || snap_pasture || snap_metaverse;
+        let companion_hall_tab = if snap_metaverse {
+            CompanionHallTab::Metaverse
+        } else if snap_dex {
             CompanionHallTab::Dex240
         } else if snap_studio {
             CompanionHallTab::StudioDecor
@@ -725,6 +734,10 @@ impl FocusDeckApp {
             },
             pet_catchphrase_input: comp_st.catchphrase.clone(),
             pet_quiz_feedback: None,
+            meta_pos_initialized: false,
+            meta_avatar_pos: (0.5, 0.58),
+            meta_avatar_target: (0.5, 0.58),
+            meta_passport_input: String::new(),
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

@@ -517,6 +517,64 @@ async fn main() -> Result<()> {
         "pet" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("status");
             match sub {
+                "metaverse" => {
+                    let action = args.get(2).map(String::as_str).unwrap_or("status");
+                    match action {
+                        "travel" => {
+                            let target = args.get(3).map(String::as_str).unwrap_or("meadow_hub");
+                            match focusdeck_core::pet_metaverse::MetaverseBiome::from_str_loose(target) {
+                                Some(b) => match orch.metaverse_travel(b) {
+                                    Ok(m) => println!("{}", m),
+                                    Err(e) => eprintln!("{}", e),
+                                },
+                                None => eprintln!("未知空岛 `{}`，可选: meadow|glacier|forge|arcade|sky", target),
+                            }
+                        }
+                        "build" => {
+                            let target = args.get(3).map(String::as_str).unwrap_or("campfire");
+                            match focusdeck_core::pet_metaverse::LandmarkKind::from_str_loose(target) {
+                                Some(k) => match orch.metaverse_build_landmark(k) {
+                                    Ok(m) => println!("{}", m),
+                                    Err(e) => eprintln!("{}", e),
+                                },
+                                None => eprintln!("未知地标 `{}`，可选: campfire|coffee|telescope|fountain|arcade|sakura|crystal|portal", target),
+                            }
+                        }
+                        "harvest" => match orch.metaverse_harvest_daily() {
+                            Ok(m) => println!("{}", m),
+                            Err(e) => eprintln!("{}", e),
+                        },
+                        "raid" => {
+                            let use_ult = args.get(3).map(String::as_str) == Some("ult");
+                            let r = orch.metaverse_strike_boss(use_ult);
+                            println!("{}", r.summary);
+                        }
+                        "passport" => {
+                            println!("{}", orch.metaverse_export_passport());
+                        }
+                        "visit" => {
+                            let code = args.get(3).map(String::as_str).unwrap_or("");
+                            match orch.metaverse_import_friend(code) {
+                                Ok(m) => println!("{}", m),
+                                Err(e) => eprintln!("{}", e),
+                            }
+                        }
+                        _ => {
+                            let ms = orch.metaverse_state();
+                            println!(
+                                "XyzCode 数码蛋元宇宙 | 当前空岛: {} | 繁荣度: {} | 共鸣: {}/100 | 地标: {} | 广场伙伴: {} | Boss: {} ({}/{})",
+                                ms.current_biome.label_zh(),
+                                ms.prosperity_score(),
+                                ms.resonance_energy,
+                                ms.landmarks.len(),
+                                ms.peers.len(),
+                                ms.boss.name,
+                                ms.boss.current_hp,
+                                ms.boss.max_hp
+                            );
+                        }
+                    }
+                }
                 "adopt" => {
                     let fam_raw = args.get(2).map(String::as_str).unwrap_or("ember").to_ascii_lowercase();
                     let fam = match fam_raw.as_str() {

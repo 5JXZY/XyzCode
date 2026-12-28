@@ -22,6 +22,7 @@ pub mod oracle;
 pub mod orchestrator;
 pub mod pet_dex;
 pub mod pet_ecosystem;
+pub mod pet_metaverse;
 pub mod pet_retention;
 pub mod professions;
 pub mod project_rules;

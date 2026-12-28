@@ -148,6 +148,10 @@ impl FocusOrchestrator {
         let (evolved, line) = st.award_merit(action, delta_xp, gene, detail);
         let _ = evaluate_pet_achievements(&mut st);
         let _ = self.save_companion_state(&st);
+        // Real work automatically charges Metaverse Resonance Energy!
+        let mut meta = self.metaverse_state();
+        meta.charge_resonance(((delta_xp / 2).max(4).min(18)) as u32);
+        let _ = self.save_metaverse_state(&meta);
         if let Ok(mut rt) = self.companion_rt.lock() {
             let bubble = if st.muted && !evolved { None } else { Some(line) };
             rt.trigger_action(action, bubble, delta_xp, evolved, if evolved { 10 } else { 5 });
@@ -531,6 +535,120 @@ impl FocusOrchestrator {
             );
         }
         (ok, msg)
+    }
+
+    // ========================================================================
+    // Digital Egg Metaverse ("EggVerse") Engine Facade
+    // ========================================================================
+
+    pub fn metaverse_state(&self) -> crate::pet_metaverse::MetaverseState {
+        self.store
+            .get_meta("xyz_pet_metaverse_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_metaverse_state(&self, state: &crate::pet_metaverse::MetaverseState) -> Result<()> {
+        self.store
+            .set_meta("xyz_pet_metaverse_json", &serde_json::to_string(state)?)
+    }
+
+    pub fn metaverse_move_avatar(&self, nx: f32, ny: f32) -> Result<()> {
+        let mut ms = self.metaverse_state();
+        ms.avatar_x = nx.clamp(0.08, 0.92);
+        ms.avatar_y = ny.clamp(0.16, 0.88);
+        self.save_metaverse_state(&ms)
+    }
+
+    pub fn metaverse_travel(&self, biome: crate::pet_metaverse::MetaverseBiome) -> Result<String, String> {
+        let mut ms = self.metaverse_state();
+        let mut st = self.companion_state();
+        let msg = ms.travel_or_unlock_biome(biome, &mut st)?;
+        let _ = self.save_companion_state(&st);
+        let _ = self.save_metaverse_state(&ms);
+        Ok(msg)
+    }
+
+    pub fn metaverse_build_landmark(&self, kind: crate::pet_metaverse::LandmarkKind) -> Result<String, String> {
+        let mut ms = self.metaverse_state();
+        let mut st = self.companion_state();
+        let msg = ms.craft_and_place_landmark(kind, &mut st)?;
+        let _ = self.save_companion_state(&st);
+        let _ = self.save_metaverse_state(&ms);
+        Ok(msg)
+    }
+
+    pub fn metaverse_wave_peer(&self, peer_id: &str) -> Result<String, String> {
+        let mut ms = self.metaverse_state();
+        let mut st = self.companion_state();
+        let msg = ms.wave_at_peer(peer_id, &mut st)?;
+        let _ = self.save_companion_state(&st);
+        let _ = self.save_metaverse_state(&ms);
+        Ok(msg)
+    }
+
+    pub fn metaverse_harvest_daily(&self) -> Result<String, String> {
+        let mut ms = self.metaverse_state();
+        let mut st = self.companion_state();
+        let msg = ms.harvest_daily_homestead(&mut st)?;
+        let _ = self.save_companion_state(&st);
+        let _ = self.save_metaverse_state(&ms);
+        Ok(msg)
+    }
+
+    pub fn metaverse_strike_boss(&self, use_ult: bool) -> crate::pet_metaverse::RaidStrikeResult {
+        let mut ms = self.metaverse_state();
+        let mut st = self.companion_state();
+        let res = ms.strike_world_boss(use_ult, &mut st);
+        let _ = self.save_companion_state(&st);
+        let _ = self.save_metaverse_state(&ms);
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                if res.boss_defeated || res.is_resonance_crit {
+                    CompanionAction::Celebrating
+                } else {
+                    CompanionAction::Exploring
+                },
+                Some(res.summary.clone()),
+                if res.boss_defeated { 25 } else { 6 },
+                res.boss_defeated,
+                8,
+            );
+        }
+        res
+    }
+
+    pub fn metaverse_export_passport(&self) -> String {
+        let st = self.companion_state();
+        let ms = self.metaverse_state();
+        let prof = self.resolved_profession();
+        let pass = crate::pet_metaverse::MetaversePassport {
+            v: 1,
+            nickname: st.nickname.clone(),
+            role_title: prof.name.clone(),
+            family: st.family,
+            species_id: st.species_id.max(1),
+            stage: st.stage(),
+            motto: if st.catchphrase.trim().is_empty() {
+                "在 XyzCode 元宇宙一起优雅造物！".into()
+            } else {
+                st.catchphrase.clone()
+            },
+            biome: ms.current_biome,
+            prosperity: ms.prosperity_score(),
+            bosses_cleared: ms.boss.defeated_count,
+            relics_count: ms.relics.len(),
+        };
+        crate::pet_metaverse::encode_metaverse_passport(&pass)
+    }
+
+    pub fn metaverse_import_friend(&self, code: &str) -> Result<String, String> {
+        let mut ms = self.metaverse_state();
+        let mut st = self.companion_state();
+        let msg = ms.import_friend_passport(code, &mut st)?;
+        let _ = self.save_companion_state(&st);
+        let _ = self.save_metaverse_state(&ms);
+        Ok(msg)
     }
 
     // ========================================================================
