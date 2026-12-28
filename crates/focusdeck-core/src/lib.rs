@@ -10,6 +10,7 @@ pub mod git;
 pub mod goldmines;
 pub mod local_gateway;
 pub mod mcp_client;
+pub mod mind_read;
 pub mod modes;
 pub mod notify;
 pub mod oracle;

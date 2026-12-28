@@ -3,8 +3,8 @@
 use crate::state::{CompanionHallTab, FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider, pill_badge,
-    rich_markdown_block, studio_multiline_input, studio_text_input, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider,
+    pill_badge, rich_markdown_block, studio_multiline_input, studio_text_input, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::FloatingPetMode;
@@ -13,7 +13,7 @@ use focusdeck_core::oracle::{format_eta_range, OracleRiskLevel};
 use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode, COORDINATOR_SESSION_ID};
 
 /// Unified Apple/Linear floating sheet frame with concentric 14px corners & ambient backdrop shadow.
-fn modal_sheet_frame(p: &Palette) -> Frame {
+pub(crate) fn modal_sheet_frame(p: &Palette) -> Frame {
     Frame::NONE
         .fill(p.canvas)
         .corner_radius(CornerRadius::same(14))
@@ -789,7 +789,7 @@ impl FocusDeckApp {
         }
     }
 
-    /// v2.2 AGY Output: Structured Markdown Artifact Document Reader Sheet (`create_artifact`).
+    /// v3.0 AGY Interactive Artifact Reader + Paragraph Inline Commenting + Standalone HTML/Print Exporter.
     pub(crate) fn render_artifact_reader_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some((title, rel_path, md)) = self.artifact_reader_modal.clone() {
             let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -797,15 +797,15 @@ impl FocusDeckApp {
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(true)
-                .default_width(680.0)
+                .default_width(720.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .frame(modal_sheet_frame(p))
                 .show(ctx, |ui| {
                     let row_w = ui.available_width();
                     ui.horizontal(|ui| {
-                        pill_badge(ui, p, "文档产物", Tone::Brand);
+                        pill_badge(ui, p, "交互式文档产物", Tone::Brand);
                         ui.allocate_ui_with_layout(
-                            Vec2::new((row_w - 118.0).max(120.0), 24.0),
+                            Vec2::new((row_w - 150.0).max(120.0), 24.0),
                             egui::Layout::left_to_right(Align::Center),
                             |ui| {
                                 ui.add(
@@ -820,23 +820,144 @@ impl FocusDeckApp {
                             }
                         });
                     });
-                    ui.label(RichText::new(&rel_path).monospace().color(p.fg_subtle).size(10.8));
+                    ui.label(
+                        RichText::new(format!("{} · 点击任意段落可留行内批注，汇总后一键让 AI 精准精修", rel_path))
+                            .color(p.fg_subtle)
+                            .size(10.6),
+                    );
                     ui.add_space(6.0);
                     hairline_divider(ui, p);
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical()
                         .id_salt("agy_artifact_reader_scroll")
-                        .max_height(450.0)
+                        .max_height(370.0)
                         .show(ui, |ui| {
                             rich_markdown_block(ui, p, &md);
+                            ui.add_space(8.0);
+                            hairline_divider(ui, p);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("按段落快速留批注（Inline Comment）：").color(p.fg_muted).strong().size(11.2));
+                            ui.add_space(4.0);
+                            let paras: Vec<String> = md
+                                .split("\n\n")
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .take(16)
+                                .collect();
+                            for (p_idx, para) in paras.iter().enumerate() {
+                                let short: String = para.lines().next().unwrap_or(para).chars().take(54).collect();
+                                let has_c = self.artifact_inline_comments.iter().any(|(i, _, _)| *i == p_idx);
+                                ui.horizontal(|ui| {
+                                    pill_badge(
+                                        ui,
+                                        p,
+                                        &format!("P{}", p_idx + 1),
+                                        if has_c { Tone::Warning } else { Tone::Neutral },
+                                    );
+                                    ui.label(RichText::new(&short).color(p.fg_muted).size(10.8));
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if btn_ghost(ui, p, "+ 批注").clicked() {
+                                            self.artifact_comment_target = Some((p_idx, short.clone()));
+                                            self.artifact_comment_draft.clear();
+                                        }
+                                    });
+                                });
+                            }
                         });
+
+                    if let Some((p_idx, quote)) = self.artifact_comment_target.clone() {
+                        ui.add_space(6.0);
+                        Frame::NONE
+                            .fill(p.card_elevated)
+                            .corner_radius(CornerRadius::same(8))
+                            .stroke(Stroke::new(1.0_f32, p.accent))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("为第 {} 段添加批注：「{}」", p_idx + 1, quote))
+                                        .color(p.fg)
+                                        .strong()
+                                        .size(11.0),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    studio_text_input(
+                                        ui,
+                                        p,
+                                        &mut self.artifact_comment_draft,
+                                        "输入精确修改意见（如：违约金上限改为 20% / 节奏加快）...",
+                                        false,
+                                        (ui.available_width() - 120.0).max(160.0),
+                                    );
+                                    if btn_accent(ui, p, "保存批注").clicked() && !self.artifact_comment_draft.trim().is_empty() {
+                                        let note = std::mem::take(&mut self.artifact_comment_draft);
+                                        self.artifact_inline_comments.push((p_idx, quote, note));
+                                        self.artifact_comment_target = None;
+                                    }
+                                    if btn_ghost(ui, p, "取消").clicked() {
+                                        self.artifact_comment_target = None;
+                                    }
+                                });
+                            });
+                    }
+
+                    if !self.artifact_inline_comments.is_empty() {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            pill_badge(
+                                ui,
+                                p,
+                                &format!("已暂存 {} 条段落批注", self.artifact_inline_comments.len()),
+                                Tone::Warning,
+                            );
+                            if btn_accent(ui, p, "按全部批注批量精修").clicked() {
+                                let list = std::mem::take(&mut self.artifact_inline_comments);
+                                let summary = list
+                                    .iter()
+                                    .map(|(idx, q, note)| format!("- [第{}段 「{}」]: {}", idx + 1, q, note))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                self.redline_old_text = md.clone();
+                                self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc;
+                                self.chat_input = format!(
+                                    "[Artifact 批量段落批注精修 · {}]\n请严格基于以下批注输出修订新版，其余段落保持不变：\n{}",
+                                    title, summary
+                                );
+                                close = true;
+                                self.set_toast("已将全部批注带入主输入框，按 Enter 立即精修并自动对比红蓝线！");
+                            }
+                            if btn_ghost(ui, p, "清空批注").clicked() {
+                                self.artifact_inline_comments.clear();
+                            }
+                        });
+                    }
+
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if btn_primary(ui, p, "复制 Markdown").clicked() {
                             ctx.copy_text(md.clone());
                             self.set_toast("已复制文档 Markdown 到剪贴板");
                         }
-                        if btn_secondary(ui, p, "在资源管理器中定位").clicked() {
+                        if btn_accent(ui, p, "导出精美 HTML/PDF")
+                            .on_hover_text("生成带专业排版的独立 HTML5 文档（浏览器按 Ctrl+P 一键存 PDF）")
+                            .clicked()
+                        {
+                            match self.orch.export_artifact_as_html(&title, &md) {
+                                Ok(out_p) => {
+                                    let _ = focusdeck_core::tools::desktop::reveal_in_file_manager(std::path::Path::new(&out_p));
+                                    self.set_toast(format!("已导出专业交付稿：{}", out_p));
+                                }
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                        if btn_secondary(ui, p, "载入红蓝对照").clicked() {
+                            self.redline_old_text = md.clone();
+                            self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc;
+                            self.split_diff_open = true;
+                            close = true;
+                            self.set_toast("已载入右侧 Redline 红蓝对照底稿");
+                        }
+                        if btn_ghost(ui, p, "定位文件").clicked() {
                             let full = self.orch.workspace_dir().join(&rel_path);
                             match focusdeck_core::tools::desktop::reveal_in_file_manager(&full) {
                                 Ok(m) => self.set_toast(m),
@@ -852,6 +973,7 @@ impl FocusDeckApp {
                 });
             if close {
                 self.artifact_reader_modal = None;
+                self.artifact_comment_target = None;
             }
         }
     }

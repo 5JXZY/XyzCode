@@ -21,7 +21,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
         pane_w: f32,
         pane_h: f32,
     ) {
-        // 36px Tab Strip ("All Changes" — symmetric 14px outer radius matching Chat pane!)
+        // 36px Adaptive Right-Pane Tab Strip (`All Changes` / `红蓝修订` / `分镜·参考墙` / `决策矩阵`)
         Frame::NONE
             .fill(p.tab_strip)
             .corner_radius(CornerRadius { nw: 0, ne: 14, sw: 0, se: 0 })
@@ -29,34 +29,70 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
                     ui.horizontal_centered(|ui| {
-                        let tab_label = if let Some(ref sf) = self.selected_diff_file {
-                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 22)
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let code_label = if let Some(ref sf) = self.selected_diff_file {
+                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 16)
                         } else {
                             "All Changes".into()
                         };
-                        orca_pane_tab(ui, p, &tab_label, Some(p.success), true);
-                        if self.selected_diff_file.is_some() && btn_ghost(ui, p, "全部").clicked() {
+                        if orca_pane_tab(
+                            ui,
+                            p,
+                            &code_label,
+                            if self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff {
+                                Some(p.success)
+                            } else {
+                                None
+                            },
+                            self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff,
+                        ) {
+                            self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
+                        }
+                        for (kind, lbl) in [
+                            (focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc, "红蓝修订"),
+                            (focusdeck_core::professions::WorkspaceCanvasKind::Storyboard, "分镜·墙"),
+                            (focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix, "决策矩阵"),
+                        ] {
+                            let is_cur = self.right_canvas_mode == kind
+                                || (kind == focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix
+                                    && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::ChecklistBoard);
+                            if orca_pane_tab(ui, p, lbl, if is_cur { Some(p.accent) } else { None }, is_cur) {
+                                self.right_canvas_mode = kind;
+                            }
+                        }
+                        if self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                            && self.selected_diff_file.is_some()
+                            && btn_ghost(ui, p, "全部").clicked()
+                        {
                             self.selected_diff_file = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if btn_ghost(ui, p, "×").on_hover_text("收起 Diff 分屏").clicked() {
+                            if btn_ghost(ui, p, "×").on_hover_text("收起右侧分屏").clicked() {
                                 self.split_diff_open = false;
+                                self.save_ui_prefs();
                             }
-                            if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
-                                self.refresh_workspace_views();
-                            }
-                            if !self.diff_cache.2.is_empty()
-                                && btn_ghost(ui, p, "生成 PR")
-                                    .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
-                                    .clicked()
-                            {
-                                self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                            if self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff {
+                                if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
+                                    self.refresh_workspace_views();
+                                }
+                                if !self.diff_cache.2.is_empty()
+                                    && btn_ghost(ui, p, "生成 PR")
+                                        .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
+                                        .clicked()
+                                {
+                                    self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                                }
                             }
                         });
                     });
                 });
             });
         hairline_divider(ui, p);
+
+        if self.right_canvas_mode != focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff {
+            self.render_adaptive_right_canvas(ui, ctx, p, pane_w, pane_h);
+            return;
+        }
 
         // Sub-header: `N changed files vs main  +X -Y  [Collapse All]  [Filter]`
         let branch = if self.diff_cache.1.is_empty() { "main" } else { &self.diff_cache.1 };

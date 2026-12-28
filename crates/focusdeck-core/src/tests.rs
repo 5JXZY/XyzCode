@@ -3446,3 +3446,171 @@ fn test_v23_seven_dimension_stress_and_hardening() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v30_universal_mindread_workbench_e2e() {
+    use crate::mind_read::{
+        check_story_continuity, compute_redline_lines, extract_markdown_table, scan_legal_citations,
+        RedlineKind,
+    };
+    use crate::professions::{all_professions, WorkspaceCanvasKind};
+    use crate::types::LedgerEntry;
+    use flate2::{write::DeflateEncoder, Compression};
+    use std::collections::HashSet;
+    use std::io::Write;
+
+    let state = make_temp_dir("xyz_v30_mindread_state");
+    let ws = make_temp_dir("xyz_v30_mindread_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. All 26 curated professions have unique IDs & complete adaptive schemas
+    let profs = all_professions();
+    assert_eq!(profs.len(), 26);
+    let mut ids = HashSet::new();
+    for pr in profs {
+        assert!(ids.insert(pr.id), "duplicate profession id: {}", pr.id);
+        assert_eq!(pr.role_slots.len(), 5);
+        assert!(!pr.clarify_chips.is_empty());
+        assert!(pr.next_moves.len() >= 3);
+    }
+
+    // 2. Meta-Profession Synthesizer: 1 sentence creates a persistent custom workbench
+    let custom = orch.create_custom_profession("半导体封装工艺工程师").unwrap();
+    assert_eq!(custom.canvas_kind, WorkspaceCanvasKind::DecisionMatrix);
+    assert_eq!(orch.resolved_profession().id, custom.id);
+    assert_eq!(orch.list_custom_professions().len(), 1);
+    orch.delete_custom_profession(&custom.id).unwrap();
+    assert_eq!(orch.profession_id(), "fullstack");
+
+    // 3. 0-Token Live Mind-Read Sniffer + Clarity Score + Next-3-Moves
+    let s_dir = orch.infer_live_intent("帮我写30秒产品发布视频分镜", &[]);
+    assert_eq!(s_dir.detected_prof_id, "director");
+    assert_eq!(s_dir.canvas_kind, WorkspaceCanvasKind::Storyboard);
+    assert!(s_dir.clarity_pct < 75, "short vague prompt should offer quick-answer capsules");
+
+    let s_law = orch.infer_live_intent("审一下保密协议违约金条款", &["NDA_2026.docx".into()]);
+    assert_eq!(s_law.detected_prof_id, "legal");
+    assert!(s_law.suggest_pii_shield);
+
+    let s_fin = orch.infer_live_intent("测算现金流ROI敏感度", &["q4.csv".into()]);
+    assert_eq!(s_fin.detected_prof_id, "finance");
+
+    // 4. Local 0-Token Privacy Shield (PII Vault): zero leakage outbound + 100% lossless restore inbound!
+    orch.set_pii_shield_enabled(true);
+    orch.set_pii_custom_terms("星辰科技有限公司, 绝密代号猎鹰");
+    let raw_contract = "甲方：星辰科技有限公司，联系人手机 13812345678，邮箱 ceo@star.cn，身份证 110101199001011234，合同金额 ¥500,000，项目：绝密代号猎鹰。";
+    let (sanitized, redacted_n) = orch.redact_with_pii_shield(raw_contract);
+    assert!(redacted_n >= 6, "redacted_n={}", redacted_n);
+    assert!(!sanitized.contains("星辰科技有限公司"));
+    assert!(!sanitized.contains("13812345678"));
+    assert!(!sanitized.contains("ceo@star.cn"));
+    assert!(!sanitized.contains("110101199001011234"));
+    assert!(!sanitized.contains("500,000"));
+    let (restored, restored_n) = orch.restore_with_pii_shield(&sanitized);
+    assert_eq!(restored, raw_contract);
+    assert!(restored_n >= 6);
+
+    // 5. Pure-Rust Universal Document Parser (.docx Deflate ZIP + .csv + .srt)
+    let xml_body = r#"<?xml version="1.0" encoding="UTF-8"?><w:document><w:body><w:p><w:r><w:t>第一条 商业保密条款</w:t></w:r></w:p><w:p><w:r><w:t>违约金不超过总额20%</w:t></w:r></w:p></w:body></w:document>"#;
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(xml_body.as_bytes()).unwrap();
+    let comp = enc.finish().unwrap();
+    let entry_name = b"word/document.xml";
+    let mut zip_buf = Vec::new();
+    // Local file header (PK\x03\x04)
+    zip_buf.extend_from_slice(b"PK\x03\x04");
+    zip_buf.extend_from_slice(&20u16.to_le_bytes()); // version
+    zip_buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+    zip_buf.extend_from_slice(&8u16.to_le_bytes()); // method = Deflate
+    zip_buf.extend_from_slice(&0u32.to_le_bytes()); // time/date
+    zip_buf.extend_from_slice(&0u32.to_le_bytes()); // crc
+    zip_buf.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+    zip_buf.extend_from_slice(&(xml_body.len() as u32).to_le_bytes());
+    zip_buf.extend_from_slice(&(entry_name.len() as u16).to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(entry_name);
+    zip_buf.extend_from_slice(&comp);
+    let cd_offset = zip_buf.len() as u32;
+    // Central directory header (PK\x01\x02)
+    zip_buf.extend_from_slice(b"PK\x01\x02");
+    zip_buf.extend_from_slice(&20u16.to_le_bytes());
+    zip_buf.extend_from_slice(&20u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&8u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u32.to_le_bytes());
+    zip_buf.extend_from_slice(&0u32.to_le_bytes());
+    zip_buf.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+    zip_buf.extend_from_slice(&(xml_body.len() as u32).to_le_bytes());
+    zip_buf.extend_from_slice(&(entry_name.len() as u16).to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u32.to_le_bytes());
+    zip_buf.extend_from_slice(&0u32.to_le_bytes()); // local offset = 0
+    zip_buf.extend_from_slice(entry_name);
+    let cd_size = (zip_buf.len() as u32) - cd_offset;
+    // EOCD (PK\x05\x06)
+    zip_buf.extend_from_slice(b"PK\x05\x06");
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    zip_buf.extend_from_slice(&1u16.to_le_bytes());
+    zip_buf.extend_from_slice(&1u16.to_le_bytes());
+    zip_buf.extend_from_slice(&cd_size.to_le_bytes());
+    zip_buf.extend_from_slice(&cd_offset.to_le_bytes());
+    zip_buf.extend_from_slice(&0u16.to_le_bytes());
+    let docx_p = ws.join("sample_contract.docx");
+    fs::write(&docx_p, &zip_buf).unwrap();
+    let docx_doc = orch.parse_dropped_document(&docx_p).unwrap();
+    assert!(docx_doc.content.contains("第一条 商业保密条款"));
+    assert!(docx_doc.content.contains("违约金不超过总额20%"));
+
+    let csv_p = ws.join("metrics.csv");
+    fs::write(&csv_p, "项目,毛利率,状态\n产品A,42%,稳健\n产品B,11%,高危\n").unwrap();
+    let csv_doc = orch.parse_dropped_document(&csv_p).unwrap();
+    assert!(csv_doc.content.contains("| 项目 | 毛利率 | 状态 |"));
+    let (tbl_h, tbl_r) = extract_markdown_table(&csv_doc.content).unwrap();
+    assert_eq!(tbl_h.len(), 3);
+    assert_eq!(tbl_r.len(), 2);
+
+    let srt_p = ws.join("ep01.srt");
+    fs::write(&srt_p, "1\n00:00:01,000 --> 00:00:04,500\n三秒抓住观众注意力！\n\n").unwrap();
+    let srt_doc = orch.parse_dropped_document(&srt_p).unwrap();
+    assert!(srt_doc.content.contains("[00:00:01.000] 三秒抓住观众注意力！"));
+
+    // 6. Redline Diff + HTML5 Deliverable Export + Legal Citation Scanner + Director Continuity Guard
+    let rl = compute_redline_lines("违约金50%\n管辖法院", "违约金20%\n管辖法院");
+    assert!(rl.iter().any(|l| l.kind == RedlineKind::Del && l.text.contains("50%")));
+    assert!(rl.iter().any(|l| l.kind == RedlineKind::Add && l.text.contains("20%")));
+    assert!(rl.iter().any(|l| l.kind == RedlineKind::Keep && l.text == "管辖法院"));
+
+    let html_path = orch.export_artifact_as_html("合同审查报告", "# 结论\n\n> 核心红线已标注").unwrap();
+    let html_raw = fs::read_to_string(&html_path).unwrap();
+    assert!(html_raw.contains("XyzCode v3.0") && html_raw.contains("合同审查报告"));
+
+    let cites = scan_legal_citations("依据《中华人民共和国民法典》第五百八十五条及《著作权法》第十条规定");
+    assert_eq!(cites.len(), 2);
+    assert!(cites[0].contains("民法典"));
+
+    let ledger = vec![LedgerEntry {
+        id: "l1".into(),
+        kind: "constraint".into(),
+        content: "主角林峰左手有旧伤，严禁右手持枪穿帮".into(),
+        status: "active".into(),
+        created_model: None,
+        hit_count: 0,
+        last_hit_at: None,
+        created_at: String::new(),
+    }];
+    let cont = check_story_continuity("第5场：林峰推开门，举起枪瞄准前方。", &ledger);
+    assert_eq!(cont.len(), 1);
+
+    // 7. Personal Mind-Graph persistence
+    let _ = orch.switch_profession_with_mind_graph("director").unwrap();
+    orch.record_mind_graph_next_move("+1 生成逐镜视觉提示词");
+    let mg = orch.personal_mind_graph();
+    assert!(mg.top_professions(3).iter().any(|(k, _)| k == "director"));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

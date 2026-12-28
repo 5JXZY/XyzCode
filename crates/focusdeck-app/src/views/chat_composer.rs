@@ -268,6 +268,9 @@ impl FocusDeckApp {
             ui.add_space(6.0);
         }
 
+        // v3.0 Live 0-Token Mind-Read Bar + 3-Sec Clarity Capsules + Oracle 3.0 "猜你下一招" Radar
+        self.render_live_mind_read_bar(ui, p, is_busy);
+
         // Apple/Linear-Grade Elevated Floating Pill Composer with Soft Ambient Shadow & Focus Ring
         let comp_id = ui.make_persistent_id("orca_composer_input");
         let focused = ctx.memory(|m| m.has_focus(comp_id));
@@ -456,6 +459,26 @@ impl FocusDeckApp {
                             let next_eff = cur_effort.next();
                             let _ = self.orch.set_reasoning_effort(next_eff);
                             self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                        }
+
+                        // v3.0 Local 0-Token Privacy Shield (`脱敏`) quick toggle
+                        let pii_on = self.orch.pii_shield_enabled();
+                        let pii_lbl = if pii_on { "脱敏●" } else { "脱敏" };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(pii_lbl)
+                                        .color(if pii_on { p.success_fg } else { p.fg_muted })
+                                        .size(10.6),
+                                )
+                                .fill(if pii_on { p.success_surface } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(5)),
+                            )
+                            .on_hover_text("本地 0-Token 隐私脱敏盾：发云端前自动替换身份证/手机/金额与机密公司名，返回后本地无损还原")
+                            .clicked()
+                        {
+                            self.show_pii_popover = !self.show_pii_popover;
                         }
 
                         // v2.2 AGY Output: Configurable Max Autonomous Steps cycle (`15 / 25 / 40 / 60` steps)

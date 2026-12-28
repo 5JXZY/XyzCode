@@ -516,9 +516,23 @@ impl FocusOrchestrator {
         let (fs_enriched, attached_files) = self.expand_at_mentions_fs_direct(content);
         // Context Bank: expand any inline `#shortcut` references & bump habit usage count
         let bank_all = self.store.list_bank_entries();
-        let (enriched_prompt, used_bank_ids) = expand_hash_shortcuts(&fs_enriched, &bank_all);
+        let (mut enriched_prompt, used_bank_ids) = expand_hash_shortcuts(&fs_enriched, &bank_all);
         for bid in used_bank_ids {
             let _ = self.store.bump_bank_use(&bid);
+        }
+
+        // v3.0 Privacy Shield (PII Vault): redact confidential entities locally BEFORE cloud LLM call!
+        let (redacted_prompt, pii_redacted_n) = self.redact_with_pii_shield(&enriched_prompt);
+        if pii_redacted_n > 0 {
+            enriched_prompt = redacted_prompt;
+        }
+
+        // v3.0 Phase 2 Moodboard: when prompt references `@moodboard`, attach pinned visual reference wall images!
+        let mut effective_images = user_images;
+        if enriched_prompt.contains("@moodboard") {
+            for mimg in self.list_moodboard_images().into_iter().take(4) {
+                effective_images.push(mimg);
+            }
         }
 
         let mut turn_passed = true;
@@ -549,7 +563,7 @@ impl FocusOrchestrator {
             }
         } else if let Some(provider) = self.store.get_default_provider() {
             let g = self.store.get_guardrails();
-            let prof = get_profession(&self.profession_id());
+            let prof = self.resolved_profession();
             let ledger = self.store.list_ledger(true);
             let ledger_ids: Vec<String> = ledger.iter().map(|r| r.id.clone()).collect();
             self.store.bump_ledger_hits_batch(&ledger_ids);
@@ -572,11 +586,21 @@ impl FocusOrchestrator {
                 }
                 cap_section.push_str(&rules_report.prompt_block);
             }
+            let slot_idx = self.active_prof_role_slot_idx();
+            if let Some((slot_name, slot_dir)) = prof.role_slots.get(slot_idx) {
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&format!(
+                    "【当前职业阶段焦点：{} · {}】\n{}",
+                    prof.name, slot_name, slot_dir
+                ));
+            }
             if !role_mode.system_directive.is_empty() {
                 if !cap_section.is_empty() {
                     cap_section.push_str("\n\n");
                 }
-                cap_section.push_str(&format!("【当前角色模式：{}】\n{}", role_mode.name, role_mode.system_directive));
+                cap_section.push_str(&format!("【当前工具权限模式：{}】\n{}", role_mode.name, role_mode.system_directive));
             }
             if self.repo_map_attached() {
                 let rmap = self.build_workspace_repo_map();
@@ -587,7 +611,8 @@ impl FocusOrchestrator {
                     cap_section.push_str(&rmap.markdown);
                 }
             }
-            let sys_prompt = build_coordinator_system_prompt(mode, &cwd, prof.name, prof.hard_constraints, &cap_section, &ledger, &dead_ends, &recall_hits);
+            let hc_refs: Vec<&str> = prof.hard_constraints.iter().map(String::as_str).collect();
+            let sys_prompt = build_coordinator_system_prompt(mode, &cwd, &prof.name, &hc_refs, &cap_section, &ledger, &dead_ends, &recall_hits);
 
             // Zone 2 + Zone 3: Optional pre-computed 0.12E Handoff Header + Recent Full Turns
             let mut history: Vec<(String, String)> = Vec::new();
@@ -629,7 +654,7 @@ impl FocusOrchestrator {
                 cwd: cwd.clone(),
                 system_prompt: sys_prompt,
                 history,
-                user_images,
+                user_images: effective_images,
                 read_only: role_mode.read_only,
                 allow_shell: role_mode.allow_shell,
                 allow_dispatch: mode == InteractionMode::Steward && role_mode.allow_dispatch,
@@ -764,18 +789,22 @@ impl FocusOrchestrator {
                 }
             }
 
+            let final_reply_text = if res.ok {
+                let (restored, _) = self.restore_with_pii_shield(&res.content);
+                restored
+            } else if res.content.trim().is_empty() {
+                format!("[提示] {}", res.error.unwrap_or_default())
+            } else {
+                let (restored, _) = self.restore_with_pii_shield(&res.content);
+                format!("{}\n\n[提示] {}", restored, res.error.unwrap_or_default())
+            };
+
             ChatMessage {
                 id: format!("msg_{}", &Uuid::new_v4().to_string()[..8]),
                 session_id: COORDINATOR_SESSION_ID.into(),
                 turn: self.store.next_turn(COORDINATOR_SESSION_ID),
                 role: "assistant".into(),
-                content: if res.ok {
-                    res.content
-                } else if res.content.trim().is_empty() {
-                    format!("[提示] {}", res.error.unwrap_or_default())
-                } else {
-                    format!("{}\n\n[提示] {}", res.content, res.error.unwrap_or_default())
-                },
+                content: final_reply_text,
                 mode,
                 tool_calls: res.tool_calls,
                 dispatched_task_ids: dispatched_ids,

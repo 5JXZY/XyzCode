@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "focusdeck-app"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "focusdeck-cli"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "focusdeck-core",
@@ -1205,12 +1205,13 @@ dependencies = [
 
 [[package]]
 name = "focusdeck-core"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
  "dirs",
+ "flate2",
  "futures-util",
  "hmac",
  "regex",

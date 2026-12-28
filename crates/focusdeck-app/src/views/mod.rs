@@ -9,6 +9,7 @@ mod cockpit;
 mod diff;
 mod goldmines;
 mod inspector;
+mod mind_read_ui;
 mod notify;
 mod providers;
 mod security_gateway;
@@ -92,6 +93,7 @@ impl eframe::App for FocusDeckApp {
         let any_modal_open = self.show_dispatch_modal
             || self.show_worktree_modal
             || self.show_cmd_palette
+            || self.show_intent_launchpad
             || self.show_companion_adopt
             || self.show_companion_hall
             || self.digest_modal.is_some()
@@ -105,7 +107,39 @@ impl eframe::App for FocusDeckApp {
             self.set_toast("已按 Esc 停止当前生成，正在安全收尾…");
         }
 
-        // Native Drag-and-Drop: drop folder -> switch workspace, drop image -> Vision, drop file -> @file mention!
+        // Alt+1 / Alt+2 / Alt+3: Oracle 3.0 1-keystroke "猜你下一招" enqueue/prefill!
+        if ctx.input(|i| i.modifiers.alt && !i.modifiers.command) {
+            let pick = if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
+                Some(0usize)
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Num2)) {
+                Some(1)
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Num3)) {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(idx) = pick {
+                let prof = self.orch.resolved_profession();
+                if let Some((lbl, prompt_txt)) = prof.next_moves.get(idx) {
+                    self.orch.record_mind_graph_next_move(lbl);
+                    if is_busy {
+                        if let Ok(mv) = self.orch.enqueue_speculative_move(
+                            "coordinator",
+                            focusdeck_core::oracle::MoveCondition::OnSuccess,
+                            prompt_txt,
+                        ) {
+                            self.set_toast(format!("Alt+{} 已预排 Step +{}「{}」", idx + 1, mv.step_order, lbl));
+                        }
+                    } else {
+                        self.chat_input = prompt_txt.clone();
+                        self.tab = MainTab::Chat;
+                        self.set_toast(format!("Alt+{} 已填入预判招式「{}」", idx + 1, lbl));
+                    }
+                }
+            }
+        }
+        // Native Drag-and-Drop: drop folder -> switch workspace, drop image -> Vision,
+        // drop .docx/.csv/.tsv/.srt/.vtt -> Pure-Rust Universal Document Parser + Mind-Read!
         let dropped_files = ctx.input(|i| i.raw.dropped_files.clone());
         for df in dropped_files {
             if let Some(path) = df.path {
@@ -135,6 +169,26 @@ impl eframe::App for FocusDeckApp {
                             }
                             Err(e) => self.set_toast(e),
                         }
+                    } else if matches!(ext.as_str(), "docx" | "csv" | "tsv" | "srt" | "vtt") {
+                        match self.orch.parse_dropped_document(&path) {
+                            Ok(doc) => {
+                                if !self.dropped_doc_names.contains(&doc.filename) {
+                                    self.dropped_doc_names.push(doc.filename.clone());
+                                }
+                                if ext == "docx" && self.redline_old_text.trim().is_empty() {
+                                    self.redline_old_text = doc.content.clone();
+                                    self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc;
+                                }
+                                let block = format!(
+                                    "\n[拖入专业资料 · {} ({})]\n{}\n",
+                                    doc.filename, doc.format_label, doc.content
+                                );
+                                self.chat_input.push_str(&block);
+                                self.tab = MainTab::Chat;
+                                self.set_toast(format!("{} — 读心引擎已就绪", doc.summary));
+                            }
+                            Err(e) => self.set_toast(e),
+                        }
                     } else {
                         let ws_root = self.orch.workspace_dir();
                         let canon_root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
@@ -148,7 +202,7 @@ impl eframe::App for FocusDeckApp {
                             self.tab = MainTab::Chat;
                             self.set_toast(format!("已拖入引用文件：@{}", rel_s));
                         } else {
-                            self.set_toast("仅支持拖入当前工作区内的代码文件、图片或项目文件夹");
+                            self.set_toast("支持拖入：工作区代码文件、DOCX/CSV/SRT 资料、图片或项目文件夹");
                         }
                     }
                 }
@@ -366,6 +420,7 @@ impl eframe::App for FocusDeckApp {
         self.render_pr_draft_modal(ctx, &p);
         self.render_repo_map_modal(ctx, &p);
         self.render_artifact_reader_modal(ctx, &p);
+        self.render_intent_launchpad_modal(ctx, &p);
 
         // Toggleable Bottom-Right Floating Desktop Electronic Egg Pet (with Micro-Command Popover!)
         self.render_floating_desktop_egg(ctx, &p, active_workers, &unread_l2);

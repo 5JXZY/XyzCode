@@ -150,6 +150,28 @@ impl FocusDeckApp {
 
                 rich_markdown_block(ui, p, &m.content);
 
+                // v3.0 Phase 2 Lawyer Statute Citation Grounding Badges (1-click /side web verification!)
+                let legal_cites = self.orch.scan_reply_legal_citations(&m.content);
+                if !legal_cites.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+                        pill_badge(ui, p, "待核实法条", Tone::Warning);
+                        for cite in legal_cites.iter().take(3) {
+                            if btn_ghost(ui, p, &format!("核查 {}", cite))
+                                .on_hover_text("在 /side 旁白窗口一键联网核验该法条现行有效条文，杜绝 AI 编造法条")
+                                .clicked()
+                            {
+                                self.show_side_drawer = true;
+                                self.ask_side_async(
+                                    format!("请联网核实「{}」的现行有效精确条文内容及修订年份，如不存在请明确指出。", cite),
+                                    ctx,
+                                );
+                            }
+                        }
+                    });
+                }
+
                 // AGY-Style Structured Artifact Cards (`create_artifact` -> 1-click Document Reader!)
                 if !m.artifacts.is_empty() {
                     ui.add_space(6.0);

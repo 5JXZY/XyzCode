@@ -7,6 +7,7 @@
 mod bank_oracle;
 mod chat;
 mod companion;
+mod mind_read;
 mod review;
 mod workers;
 
@@ -47,6 +48,8 @@ use crate::companion::{
 use crate::local_gateway::{
     start_local_gateway, ExternalEventItem, GatewayHandle, DEFAULT_GATEWAY_PORT,
 };
+use crate::mind_read::PiiShieldSession;
+use crate::tools::ImageAttachment;
 use crate::notify::{
     send_channel_message, send_desktop_popup, NotificationRecord, NotifyEventKind, NotifyPolicy,
 };
@@ -57,7 +60,6 @@ use crate::context_bank::{
 use crate::oracle::{predict_draft_prompt, OracleCalibration, TaskPrediction};
 use crate::pet_ecosystem::check_anniversary_and_holiday;
 use crate::pet_retention::check_warm_return;
-use crate::professions::get_profession;
 use crate::store::FocusStore;
 use crate::types::{
     provider_presets, ChatMessage, CliDriverInfo, ComputeSpec, CustomWorkflow, DeadEndEntry,
@@ -129,6 +131,10 @@ pub struct FocusOrchestrator {
     pub gateway_handle: Mutex<Option<GatewayHandle>>,
     /// P2-8: Toggle attaching Pure-Rust RepoMap architectural skeleton to prompts.
     pub attach_repo_map: AtomicBool,
+    /// v3.0: Local 0-Token Privacy Shield (PII redaction outbound -> lossless restore inbound).
+    pub pii_shield: Mutex<PiiShieldSession>,
+    /// v3.0 Phase 2: Pinned Moodboard visual reference wall images (attachable via `@moodboard`).
+    pub moodboard_images: Mutex<Vec<ImageAttachment>>,
 }
 
 impl FocusOrchestrator {
@@ -214,6 +220,8 @@ impl FocusOrchestrator {
             desktop_control_paused: Arc::new(AtomicBool::new(false)),
             gateway_handle: Mutex::new(None),
             attach_repo_map: AtomicBool::new(false),
+            pii_shield: Mutex::new(PiiShieldSession::default()),
+            moodboard_images: Mutex::new(Vec::new()),
         });
         // Non-punitive 48h warm return + real-world holiday/anniversary check
         let mut comp_st = orch.companion_state();
@@ -296,8 +304,9 @@ impl FocusOrchestrator {
     }
 
     pub fn set_profession_id(&self, id: &str) -> Result<()> {
-        let p = get_profession(id);
-        self.store.set_meta("profession_id", p.id)
+        let customs = self.list_custom_professions();
+        let resolved = crate::professions::resolve_profession(id, &customs);
+        self.store.set_meta("profession_id", &resolved.id)
     }
 
     pub fn reasoning_effort(&self) -> ReasoningEffort {

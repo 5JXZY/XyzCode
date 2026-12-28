@@ -270,7 +270,8 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
 
         // Inner padded chat stream + optional `/side` drawer + bottom-docked Orca Composer
         let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
-        let composer_h = 132.0;
+        let pii_h = if self.show_pii_popover { 74.0 } else { 0.0 };
+        let composer_h = 166.0 + pii_h;
         let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 28.0).max(96.0);
         // DS-Bot `#4715` fix: default to showing ONLY active-part messages (`!show_archived_chat`),
         // so `/new-part` genuinely clears visual clutter while keeping 1-click history expand!
@@ -295,11 +296,31 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     .max_height(feed_h)
                     .stick_to_bottom(msgs.len() > 1 || is_busy)
                     .show(ui, |ui| {
-                        // Sleek Single-Row Segmented Role Control (`Code | Arch | Debug | Review | TDD`) + Rules + RepoMap
+                        // v3.0 Adaptive Profession 5-Slot Segmented Role Control + `✨ 场景` Launchpad Toggle + Rules + RepoMap
+                        let resolved_prof = self.orch.resolved_profession();
+                        let is_eng_domain = resolved_prof.domain == focusdeck_core::professions::ProfessionDomain::Engineering;
                         let active_role = self.orch.active_role_mode();
                         let role_modes = self.orch.list_role_modes();
+                        let active_slot_idx = self.orch.active_prof_role_slot_idx();
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let lp_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(format!("✨ {}", resolved_prof.domain.short_tag()))
+                                        .color(if self.show_intent_launchpad { Color32::WHITE } else { p.accent_fg })
+                                        .strong()
+                                        .size(10.6),
+                                )
+                                .fill(if self.show_intent_launchpad { p.accent } else { p.accent_surface })
+                                .stroke(Stroke::new(1.0_f32, p.accent_border))
+                                .corner_radius(CornerRadius::same(7)),
+                            );
+                            if lp_btn
+                                .on_hover_text(format!("当前工作台：{} — 点击打开「你想做什么？」全职业读心启动台 (/intent)", resolved_prof.name))
+                                .clicked()
+                            {
+                                self.show_intent_launchpad = !self.show_intent_launchpad;
+                            }
                             Frame::NONE
                                 .fill(p.tab_strip)
                                 .corner_radius(CornerRadius::same(8))
@@ -308,22 +329,43 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
-                                        for rm in role_modes.iter().take(5) {
-                                            let is_cur = rm.id == active_role.id;
-                                            let btn = ui.add(
-                                                egui::Button::new(
-                                                    RichText::new(&rm.short_tag)
-                                                        .color(if is_cur { Color32::WHITE } else { p.fg_muted })
-                                                        .strong()
-                                                        .size(10.6),
-                                                )
-                                                .fill(if is_cur { p.accent } else { Color32::TRANSPARENT })
-                                                .stroke(Stroke::NONE)
-                                                .corner_radius(CornerRadius::same(6)),
-                                            );
-                                            if btn.on_hover_text(format!("{} — {}", rm.name, rm.tagline)).clicked() && !is_cur {
-                                                if let Ok(m) = self.orch.set_active_role_mode(&rm.id) {
-                                                    self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline));
+                                        if is_eng_domain {
+                                            for rm in role_modes.iter().take(5) {
+                                                let is_cur = rm.id == active_role.id;
+                                                let btn = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new(&rm.short_tag)
+                                                            .color(if is_cur { Color32::WHITE } else { p.fg_muted })
+                                                            .strong()
+                                                            .size(10.6),
+                                                    )
+                                                    .fill(if is_cur { p.accent } else { Color32::TRANSPARENT })
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                );
+                                                if btn.on_hover_text(format!("{} — {}", rm.name, rm.tagline)).clicked() && !is_cur {
+                                                    if let Ok(m) = self.orch.set_active_role_mode(&rm.id) {
+                                                        self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline));
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            for (s_idx, (s_lbl, s_dir)) in resolved_prof.role_slots.iter().take(5).enumerate() {
+                                                let is_cur = s_idx == active_slot_idx;
+                                                let btn = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new(s_lbl)
+                                                            .color(if is_cur { Color32::WHITE } else { p.fg_muted })
+                                                            .strong()
+                                                            .size(10.6),
+                                                    )
+                                                    .fill(if is_cur { p.accent } else { Color32::TRANSPARENT })
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                );
+                                                if btn.on_hover_text(s_dir).clicked() && !is_cur {
+                                                    self.orch.set_active_prof_role_slot_idx(s_idx);
+                                                    self.set_toast(format!("{} · 已切换阶段焦点：{}", resolved_prof.name, s_lbl));
                                                 }
                                             }
                                         }

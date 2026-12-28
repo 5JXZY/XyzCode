@@ -12,6 +12,7 @@ use focusdeck_core::git::{
 };
 use focusdeck_core::notify::all_channel_specs;
 use focusdeck_core::orchestrator::FocusOrchestrator;
+use focusdeck_core::professions::{ProfessionDomain, WorkspaceCanvasKind};
 use focusdeck_core::project_rules::RulesEvalReport;
 use focusdeck_core::repo_map::RepoMapSummary;
 use focusdeck_core::tools::ImageAttachment;
@@ -152,6 +153,19 @@ pub(crate) struct FocusDeckApp {
     // Digest & AGY Artifact Reader modals
     pub(crate) digest_modal: Option<String>,
     pub(crate) artifact_reader_modal: Option<(String, String, String)>, // (title, rel_path, markdown)
+    // v3.0 Mind-Read Universal Workbench state
+    pub(crate) show_intent_launchpad: bool,
+    pub(crate) launchpad_domain: ProfessionDomain,
+    pub(crate) custom_prof_input: String,
+    pub(crate) right_canvas_mode: WorkspaceCanvasKind,
+    pub(crate) redline_old_text: String,
+    pub(crate) redline_new_text: String,
+    pub(crate) dropped_doc_names: Vec<String>,
+    pub(crate) pii_custom_terms_input: String,
+    pub(crate) show_pii_popover: bool,
+    pub(crate) artifact_inline_comments: Vec<(usize, String, String)>,
+    pub(crate) artifact_comment_target: Option<(usize, String)>,
+    pub(crate) artifact_comment_draft: String,
 
     // Diff / Files / Terminal / Memory
     pub(crate) diff_cache: (bool, String, Vec<FileDiff>),
@@ -428,6 +442,31 @@ impl FocusDeckApp {
         } else {
             LeftPaneMode::Chat
         };
+        let snap_launchpad = std::env::var("FOCUSDECK_SNAPSHOT_LAUNCHPAD").ok().as_deref() == Some("1");
+        let snap_redline = std::env::var("FOCUSDECK_SNAPSHOT_REDLINE").ok().as_deref() == Some("1");
+        let snap_storyboard = std::env::var("FOCUSDECK_SNAPSHOT_STORYBOARD").ok().as_deref() == Some("1");
+        if snap_redline {
+            let _ = orch.switch_profession_with_mind_graph("legal");
+            orch.set_pii_shield_enabled(true);
+        } else if snap_storyboard {
+            let _ = orch.switch_profession_with_mind_graph("director");
+        }
+        let init_prof = orch.resolved_profession();
+        let init_canvas = if snap_redline {
+            WorkspaceCanvasKind::RedlineDoc
+        } else if snap_storyboard {
+            WorkspaceCanvasKind::Storyboard
+        } else {
+            init_prof.canvas_kind
+        };
+        let (init_redline_old, init_redline_new) = if snap_redline {
+            (
+                "第8.2条 违约金：乙方违约须赔付合同总额50%违约金，并承担甲方全部间接损失。\n第11.1条 管辖：争议由甲方所在地法院管辖。".into(),
+                "第8.2条 违约金：任何一方根本违约的，违约金累计不超过合同总额的20%，不包括间接损失。\n第11.1条 管辖：争议提交合同履行地仲裁委员会仲裁。".into(),
+            )
+        } else {
+            (String::new(), String::new())
+        };
 
         let presets = provider_presets();
         let first = &presets[0];
@@ -517,6 +556,18 @@ impl FocusDeckApp {
             speculative_queue_paused: false,
             digest_modal: None,
             artifact_reader_modal: None,
+            show_intent_launchpad: snap_launchpad,
+            launchpad_domain: init_prof.domain,
+            custom_prof_input: String::new(),
+            right_canvas_mode: init_canvas,
+            redline_old_text: init_redline_old,
+            redline_new_text: init_redline_new,
+            dropped_doc_names: vec![],
+            pii_custom_terms_input: String::new(),
+            show_pii_popover: false,
+            artifact_inline_comments: vec![],
+            artifact_comment_target: None,
+            artifact_comment_draft: String::new(),
             diff_cache,
             rel_dir: String::new(),
             file_entries,
@@ -687,6 +738,10 @@ impl FocusDeckApp {
             }
             "/term" => {
                 self.left_pane_mode = LeftPaneMode::Terminal;
+                true
+            }
+            "/intent" | "/scene" => {
+                self.show_intent_launchpad = !self.show_intent_launchpad;
                 true
             }
             "/theme" => {

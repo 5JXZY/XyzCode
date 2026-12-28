@@ -10,7 +10,6 @@ use crate::widgets::{
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::companion::CompanionAction;
 use focusdeck_core::git::remove_git_worktree;
-use focusdeck_core::professions::get_profession;
 use focusdeck_core::types::{
     InteractionMode, NotifyChannelConfig, OutboxItem, ProviderConfig, RealRoiSummary, Task,
 };
@@ -75,7 +74,7 @@ impl FocusDeckApp {
                         self.tab = MainTab::Goldmines;
                     }
                     ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, p, NavIcon::Grid, "14 现实职业包 & 工作流 (Ctrl+5)", self.tab == MainTab::Workflows, None) {
+                    if app_rail_icon_btn(ui, p, NavIcon::Grid, "26 专家职业包 & 自定义工作流 (Ctrl+5)", self.tab == MainTab::Workflows, None) {
                         self.tab = MainTab::Workflows;
                     }
                     ui.add_space(4.0);
@@ -292,7 +291,9 @@ impl FocusDeckApp {
                                 self.tab = MainTab::Workers;
                             }
 
-                            let prof = get_profession(&self.orch.profession_id());
+                            let prof = self.orch.resolved_profession();
+                            let prof_total = focusdeck_core::professions::all_professions().len()
+                                + self.orch.list_custom_professions().len();
                             if orca_bot_row(
                                 ui,
                                 p,
@@ -300,8 +301,8 @@ impl FocusDeckApp {
                                 p.orange_surface,
                                 p.orange_fg,
                                 "职业与工作流",
-                                prof.name,
-                                "14",
+                                &prof.name,
+                                &prof_total.to_string(),
                                 None,
                                 self.tab == MainTab::Workflows,
                             ) {
