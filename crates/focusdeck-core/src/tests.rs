@@ -3987,3 +3987,276 @@ fn test_v31_epistemic_store_living_pages_mirror_xyzbrain_worktree_mcp() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v32_hybrid_review_algorithms_json_repair_streak_secret_affinity_veto_compare() {
+    use crate::git::{DiffLine, FileDiff};
+    use crate::hybrid_review::{
+        build_affinity_review_groups, classify_llm_boundary_error, compare_review_sessions,
+        compute_rule_config_sha256, compute_suggested_patch_diff, filter_findings_with_protected_veto,
+        is_unconditional_secret_path, parse_tool_args_resilient, relocate_finding_line_in_diff,
+        run_l0_static_prescan, sniff_language_for_path, validate_observation_citations,
+        AffinityKind, FindingSeverity, LlmBoundaryClass, ReviewFinding, SuggestDiffLineKind,
+        ToolFailureEscalation, ToolFailureStreak,
+    };
+    use crate::professions::ProfessionDomain;
+    use std::collections::{HashMap, HashSet};
+
+    // 1. Unconditional Secret Path Fence (with explicit template exemptions)
+    assert!(is_unconditional_secret_path(".env"));
+    assert!(is_unconditional_secret_path("apps/web/.env.local"));
+    assert!(is_unconditional_secret_path("certs/prod.pem"));
+    assert!(is_unconditional_secret_path(".ssh/id_ed25519"));
+    assert!(is_unconditional_secret_path("githubtoken.txt"));
+    assert!(!is_unconditional_secret_path(".env.example"));
+    assert!(!is_unconditional_secret_path(".env.sample"));
+    assert!(!is_unconditional_secret_path(".env.template"));
+    assert!(!is_unconditional_secret_path("src/main.rs"));
+
+    // 2. Two-Stage LLM Tool-Call JSON Self-Healing
+    let harmony_glitched = r#"{"path":"src/lib.rs","start_line":10}<|start|><|channel|>final<|message|>done"#;
+    let (v1, rep1) = parse_tool_args_resilient(harmony_glitched);
+    assert!(rep1);
+    assert_eq!(v1["path"], "src/lib.rs");
+    assert_eq!(v1["start_line"], 10);
+
+    let win_backslash_json = "{\"path\":\"C:\\Users\\dev\\a.rs\",\"note\":\"say \"hello\" world\"}";
+    let (v2, rep2) = parse_tool_args_resilient(win_backslash_json);
+    assert!(rep2);
+    assert!(v2["path"].as_str().unwrap().contains("Users"));
+    assert!(v2["note"].as_str().unwrap().contains("hello"));
+
+    // 3. 3-Strike Tool Failure Escalation Streak + Boundary Classifier
+    let mut streak = ToolFailureStreak::default();
+    assert!(matches!(streak.record_failure("edit_file", "e1"), ToolFailureEscalation::PlainRetry(_)));
+    assert!(matches!(streak.record_failure("edit_file", "e2"), ToolFailureEscalation::ExplicitWarn(_)));
+    assert!(matches!(streak.record_failure("edit_file", "e3"), ToolFailureEscalation::GracefulSkip(_)));
+    streak.record_success("edit_file");
+    assert!(matches!(streak.record_failure("edit_file", "e1"), ToolFailureEscalation::PlainRetry(_)));
+
+    assert_eq!(classify_llm_boundary_error(true, None, false, false, false), LlmBoundaryClass::UserCancelled);
+    assert_eq!(classify_llm_boundary_error(false, Some(200), false, false, true), LlmBoundaryClass::StreamIntegrity);
+    assert_eq!(classify_llm_boundary_error(false, Some(502), false, false, false), LlmBoundaryClass::ProviderApi);
+
+    // 4. 4-Tier Ordinal Affinity Grouping + Secret Exclusion
+    let diffs = vec![
+        FileDiff {
+            path: "src/auth.rs".into(),
+            status: "M".into(),
+            additions: 3,
+            deletions: 0,
+            lines: vec![
+                DiffLine { kind: '@', text: "@@ -10,2 +10,5 @@".into() },
+                DiffLine { kind: '+', text: "pub fn verify_token() { panic!(\"boom\"); }".into() },
+            ],
+        },
+        FileDiff {
+            path: "src/auth_test.rs".into(),
+            status: "M".into(),
+            additions: 2,
+            deletions: 0,
+            lines: vec![
+                DiffLine { kind: '@', text: "@@ -1,1 +1,3 @@".into() },
+                DiffLine { kind: '+', text: "fn test_verify_token() { verify_token(); }".into() },
+            ],
+        },
+        FileDiff {
+            path: ".env.production".into(),
+            status: "M".into(),
+            additions: 1,
+            deletions: 0,
+            lines: vec![DiffLine { kind: '+', text: "SECRET=123".into() }],
+        },
+    ];
+    let (groups, edges, skipped) = build_affinity_review_groups(&diffs, 4);
+    assert_eq!(skipped, vec![".env.production"]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].files.len(), 2);
+    assert_eq!(edges[0].kind, AffinityKind::Companion);
+
+    // 5. First-Line Language Sniffer + rule_config_sha256 + L0 Static Prescan
+    assert_eq!(sniff_language_for_path("App.m", Some("#import <Foundation/Foundation.h>")), "objc");
+    assert_eq!(sniff_language_for_path("calc.m", Some("% MATLAB matrix solver")), "matlab");
+    let sha1 = compute_rule_config_sha256("fullstack", &[]);
+    let sha2 = compute_rule_config_sha256("legal", &[]);
+    assert_ne!(sha1, sha2);
+
+    let l0 = run_l0_static_prescan(&diffs, ProfessionDomain::Engineering, &HashSet::new());
+    assert!(l0.iter().any(|f| f.path == "src/auth.rs" && f.category == "memory_safety" && f.protected_subject));
+
+    // 6. Protected-Subject Veto 5-Step Reflection Filter (Ground A & B)
+    let mixed = vec![
+        ReviewFinding {
+            id: "f_prot".into(),
+            path: "src/auth.rs".into(),
+            line: 10,
+            severity: FindingSeverity::Blocking,
+            category: "memory_safety".into(),
+            protected_subject: true,
+            title: "panic".into(),
+            content: "panic".into(),
+            existing_code: "nonexistent_even_if_reworded".into(),
+            suggestion_code: None,
+            source: "llm_agent".into(),
+            observation_id: None,
+            suppressed: false,
+        },
+        ReviewFinding {
+            id: "f_ground_a".into(),
+            path: "src/auth.rs".into(),
+            line: 1,
+            severity: FindingSeverity::Info,
+            category: "style".into(),
+            protected_subject: false,
+            title: "ghost".into(),
+            content: "ghost".into(),
+            existing_code: "completely_absent_symbol_xyz".into(),
+            suggestion_code: None,
+            source: "llm_agent".into(),
+            observation_id: None,
+            suppressed: false,
+        },
+        ReviewFinding {
+            id: "f_ground_b".into(),
+            path: "src/auth.rs".into(),
+            line: 10,
+            severity: FindingSeverity::Info,
+            category: "style".into(),
+            protected_subject: false,
+            title: "contradicted".into(),
+            content: "contradicted".into(),
+            existing_code: "verify_token".into(),
+            suggestion_code: None,
+            source: "llm_agent".into(),
+            observation_id: None,
+            suppressed: false,
+        },
+    ];
+    let mut contradicted = HashSet::new();
+    contradicted.insert("f_ground_b".to_string());
+    let filt = filter_findings_with_protected_veto(mixed, &diffs, ProfessionDomain::Engineering, &contradicted);
+    assert_eq!(filt.protected_vetoed, 1);
+    assert_eq!(filt.kept.len(), 1);
+    assert_eq!(filt.kept[0].id, "f_prot");
+    assert_eq!(filt.removed_ground_a, vec!["f_ground_a"]);
+    assert_eq!(filt.removed_ground_b, vec!["f_ground_b"]);
+
+    // 7. Line Relocation + Fuzzy-Align/Exact-Emit LCS Suggested Patch Diff
+    assert_eq!(relocate_finding_line_in_diff("pub fn verify_token() { panic!(\"boom\"); }", &diffs[0]), Some(10));
+    let patch = compute_suggested_patch_diff("  let x = 1;\n  panic!();", "  let x = 1;\n  return Err(e);");
+    assert!(patch.iter().any(|l| l.kind == SuggestDiffLineKind::Context));
+    assert!(patch.iter().any(|l| l.kind == SuggestDiffLineKind::Deleted && l.content.contains("panic")));
+    assert!(patch.iter().any(|l| l.kind == SuggestDiffLineKind::Added && l.content.contains("Err")));
+
+    // 8. `[[obs-N]]` Deterministic Evidence Citation Validator
+    let mut ok_obs = HashSet::new();
+    ok_obs.insert("obs-000001".to_string());
+    assert!(validate_observation_citations("已核实调用链 [[obs-000001]]", &ok_obs).is_ok());
+    assert!(validate_observation_citations("捏造证据 [[obs-999999]]", &ok_obs).is_err());
+    assert!(validate_observation_citations("格式错误 [[obs-bad]]", &ok_obs).is_err());
+
+    // 9. Cross-Run 4-Quadrant Session Comparator (`New / Persisting / Resolved / NotReviewed` + Rename)
+    let mk = |id: &str, path: &str, line: u32, code: &str| ReviewFinding {
+        id: id.into(),
+        path: path.into(),
+        line,
+        severity: FindingSeverity::Warning,
+        category: "security".into(),
+        protected_subject: true,
+        title: id.into(),
+        content: id.into(),
+        existing_code: code.into(),
+        suggestion_code: None,
+        source: "l0_static".into(),
+        observation_id: None,
+        suppressed: false,
+    };
+    let before = vec![
+        mk("b_resolved", "a.rs", 10, "old_bug()"),
+        mk("b_persist", "old_name.rs", 5, "same_bug(  x  )"),
+        mk("b_not_rev", "untouched.rs", 8, "unreviewed_bug()"),
+    ];
+    let after = vec![
+        mk("a_persist", "new_name.rs", 42, "same_bug( x )"), // shifted line + renamed file + re-spaced!
+        mk("a_new", "a.rs", 25, "brand_new_bug()"),
+    ];
+    let mut rev_paths = HashSet::new();
+    rev_paths.insert("a.rs".to_string());
+    rev_paths.insert("new_name.rs".to_string());
+    let mut renames = HashMap::new();
+    renames.insert("old_name.rs".to_string(), "new_name.rs".to_string());
+
+    let cmp = compare_review_sessions(&before, &after, Some(&rev_paths), &renames);
+    assert_eq!(cmp.resolved.len(), 1);
+    assert_eq!(cmp.resolved[0].id, "b_resolved");
+    assert_eq!(cmp.persisting.len(), 1);
+    assert_eq!(cmp.persisting[0].line, 42);
+    assert_eq!(cmp.new.len(), 1);
+    assert_eq!(cmp.new[0].id, "a_new");
+    assert_eq!(cmp.not_reviewed.len(), 1);
+    assert_eq!(cmp.not_reviewed[0].id, "b_not_rev");
+}
+
+#[test]
+fn test_v32_orchestrator_review_persistence_suppression_fs_fence_and_mcp() {
+    use crate::local_gateway::handle_mcp_jsonrpc;
+    use crate::tools::fs::run_read_file;
+    use serde_json::json;
+
+    let ws = std::env::temp_dir().join(format!("xyz_v32_ws_{}", uuid::Uuid::new_v4()));
+    let state = std::env::temp_dir().join(format!("xyz_v32_st_{}", uuid::Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let _ = fs::create_dir_all(&state);
+
+    // Initialize a real Git repo with an uncommitted change + `.env` + `.env.example`
+    let _ = std::process::Command::new("git").args(["init"]).current_dir(&ws).output();
+    let _ = std::process::Command::new("git").args(["config", "user.email", "t@xyz.dev"]).current_dir(&ws).output();
+    let _ = std::process::Command::new("git").args(["config", "user.name", "tester"]).current_dir(&ws).output();
+    fs::write(ws.join("main.rs"), "fn main() {}\n").unwrap();
+    fs::write(ws.join(".env"), "OPENAI_API_KEY=sk-secret12345678901234567890\n").unwrap();
+    fs::write(ws.join(".env.example"), "OPENAI_API_KEY=your-key-here\n").unwrap();
+    let _ = std::process::Command::new("git").args(["add", "main.rs", ".env.example"]).current_dir(&ws).output();
+    let _ = std::process::Command::new("git").args(["commit", "-m", "init"]).current_dir(&ws).output();
+    fs::write(ws.join("main.rs"), "fn main() {\n    panic!(\"prod crash\");\n}\n").unwrap();
+
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Secret Path Fence blocks `.env` in BOTH `run_read_file` & `@file` FS-Direct, allows `.env.example`!
+    let read_env = run_read_file(&ws, &json!({ "path": ".env" }));
+    assert!(!read_env.ok);
+    assert!(read_env.output_for_model.contains("机密路径硬拦截"));
+    let read_example = run_read_file(&ws, &json!({ "path": ".env.example" }));
+    assert!(read_example.ok);
+    assert!(orch.read_workspace_file_fs_direct(".env", 500).is_err());
+    assert!(orch.read_workspace_file_fs_direct(".env.example", 500).is_ok());
+
+    // 2. Hybrid Review detects `panic!` on `main.rs`, persists snapshot, and Epistemic Suppression silences it!
+    let snap1 = orch.run_hybrid_workspace_review();
+    assert!(snap1.findings.iter().any(|f| f.path == "main.rs" && f.category == "memory_safety"));
+    let first_f = snap1.findings[0].clone();
+    orch.suppress_review_finding_in_memory(&first_f).unwrap();
+    let snap2 = orch.run_hybrid_workspace_review();
+    assert!(snap2.findings.is_empty());
+
+    // 3. 4-Quadrant Compare sees the suppressed/resolved item cleanly!
+    let cmp = orch.compare_latest_two_reviews().unwrap();
+    assert_eq!(cmp.resolved.len(), 1);
+    assert!(cmp.new.is_empty());
+
+    // 4. MCP `xyzcode_review_workspace` & `xyzcode_review_compare` end-to-end
+    let mcp_rev = handle_mcp_jsonrpc(
+        &orch,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"xyzcode_review_workspace","arguments":{}}}"#,
+        None,
+    );
+    assert!(mcp_rev["result"]["content"][0]["text"].as_str().unwrap().contains("rule_config_sha256"));
+    let mcp_cmp = handle_mcp_jsonrpc(
+        &orch,
+        r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"xyzcode_review_compare","arguments":{}}}"#,
+        None,
+    );
+    assert!(mcp_cmp["result"]["content"][0]["text"].as_str().unwrap().contains("persisting"));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

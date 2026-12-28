@@ -43,6 +43,7 @@ async fn main() -> Result<()> {
         println!("子命令: status | doctor | run [--json] <prompt> | chat <msg> | side <q> | new-part [title] | recall <query>");
         println!("        bank [list|search|add|distill|pack|dedup|export|import] | bank-stats");
         println!("        memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <agent>]");
+        println!("        review [workspace|compare|estimate|delegate|scan [dir]]");
         println!("        oracle [status|compare <prompt>|pack <target> [title]] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
         println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
         println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
@@ -1083,6 +1084,80 @@ async fn main() -> Result<()> {
                 println!("--- 本仓模型排行榜 ---");
                 for st in lb {
                     println!("- {} | 胜率 {}% ({}/{}) | 平均 {} τ", st.model_label, st.win_rate_pct(), st.wins, st.races, st.avg_tau());
+                }
+            }
+        }
+        "review" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("workspace");
+            match sub {
+                "workspace" | "run" => {
+                    let snap = orch.run_hybrid_workspace_review();
+                    println!("=== ◆ XyzCode v3.2 确定性混合审阅 ({}) ===", snap.id);
+                    println!("规则指纹: {} | 亲和分组: {} | 机密路径拦截: {} 个", snap.rule_config_sha256, snap.groups.len(), snap.skipped_secrets.len());
+                    println!("{}", snap.brief.summary_line);
+                    for g in &snap.groups {
+                        println!(
+                            "  [{}] ({} · ~{} tok): {}",
+                            g.group_id,
+                            g.rationale,
+                            focusdeck_core::hybrid_review::format_human_tokens(g.est_tokens),
+                            g.files.join(", ")
+                        );
+                    }
+                    if snap.findings.is_empty() {
+                        println!("✓ L0 静态预筛 + 保护性一票否决：0 条阻断/高危发现");
+                    } else {
+                        println!("--- 行级发现 ({}) ---", snap.findings.len());
+                        for f in &snap.findings {
+                            println!(
+                                "- [{}|{}{}] {}:{} {} — {}",
+                                f.severity.zh_label(),
+                                f.category,
+                                if f.protected_subject { "|受保护" } else { "" },
+                                f.path,
+                                f.line,
+                                f.title,
+                                f.content
+                            );
+                        }
+                    }
+                }
+                "compare" => {
+                    match orch.compare_latest_two_reviews() {
+                        Some(cmp) => {
+                            println!(
+                                "=== 跨轮审阅四象限对比 ===\n✓ 已修复 Resolved: {}\n⚠ 仍未修 Persisting: {}\n+ 新引入 New: {}\n○ 未复查 NotReviewed: {}",
+                                cmp.resolved.len(),
+                                cmp.persisting.len(),
+                                cmp.new.len(),
+                                cmp.not_reviewed.len()
+                            );
+                        }
+                        None => println!("至少需要两次审阅快照才能执行四象限对比（请先运行两次 `xyzcode review`）。"),
+                    }
+                }
+                "estimate" => {
+                    let snap = orch.run_hybrid_workspace_review();
+                    println!(
+                        "Token 地板预估：{} 文件 / {} 亲和组 | 输入 ~{} + 输出 ~{} ≈ 总计 ~{} tokens (rule_sha={})",
+                        snap.estimate.files,
+                        snap.estimate.groups,
+                        focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.input_tokens),
+                        focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.output_tokens),
+                        focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.total_tokens),
+                        snap.estimate.rule_config_sha256
+                    );
+                }
+                "delegate" => {
+                    println!("{}", orch.build_delegate_review_bundle());
+                }
+                "scan" => {
+                    let dir = args.get(2).map(String::as_str).unwrap_or(".");
+                    let (n, secrets) = orch.scan_directory_secret_audit(dir);
+                    println!("目录扫描完成: 可审文件 {} 个 | 硬围栏拦截机密路径 {} 个 {:?}", n, secrets.len(), secrets);
+                }
+                _ => {
+                    println!("用法: xyzcode review [workspace|compare|estimate|delegate|scan [dir]]");
                 }
             }
         }

@@ -357,6 +357,7 @@ where
 
     let turn_started = Instant::now();
     let mut tool_records = Vec::new();
+    let mut failure_streak = crate::hybrid_review::ToolFailureStreak::default();
     let mut plan_steps: Vec<PlanStep> = Vec::new();
     let mut artifacts: Vec<ArtifactRef> = Vec::new();
     let mut dispatches = Vec::new();
@@ -791,7 +792,8 @@ where
                     error: None,
                 };
             }
-            let parsed_args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let (parsed_args, _repaired_json) =
+                crate::hybrid_review::parse_tool_args_resilient(&tc.arguments);
             let t0 = Instant::now();
             on_heartbeat(&format!("执行工具 {}", tc.name));
 
@@ -1218,10 +1220,21 @@ where
                 };
             }
 
+            let model_tool_output = if out.ok {
+                failure_streak.record_success(&tc.name);
+                out.output_for_model
+            } else {
+                match failure_streak.record_failure(&tc.name, &out.output_for_model) {
+                    crate::hybrid_review::ToolFailureEscalation::PlainRetry(m)
+                    | crate::hybrid_review::ToolFailureEscalation::ExplicitWarn(m)
+                    | crate::hybrid_review::ToolFailureEscalation::GracefulSkip(m) => m,
+                }
+            };
+
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": tc.id,
-                "content": out.output_for_model
+                "content": model_tool_output
             }));
 
             // Multimodal Vision bridge: when inspect_image / desktop_screenshot / browser_inspect captures an image,

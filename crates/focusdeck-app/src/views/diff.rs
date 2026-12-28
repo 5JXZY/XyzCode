@@ -31,36 +31,55 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let code_label = if let Some(ref sf) = self.selected_diff_file {
-                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 16)
+                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 12)
                         } else {
-                            "All Changes".into()
+                            "Diff".into()
                         };
                         if orca_pane_tab(
                             ui,
                             p,
                             &code_label,
-                            if self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff {
+                            if !self.show_hybrid_review_pane
+                                && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                            {
                                 Some(p.success)
                             } else {
                                 None
                             },
-                            self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff,
+                            !self.show_hybrid_review_pane
+                                && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff,
                         ) {
+                            self.show_hybrid_review_pane = false;
                             self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
                         }
+                        if orca_pane_tab(
+                            ui,
+                            p,
+                            "审阅台",
+                            if self.show_hybrid_review_pane { Some(p.accent) } else { None },
+                            self.show_hybrid_review_pane,
+                        ) {
+                            self.show_hybrid_review_pane = true;
+                            if self.latest_review_snap.is_none() {
+                                self.latest_review_snap = Some(self.orch.run_hybrid_workspace_review());
+                            }
+                        }
                         for (kind, lbl) in [
-                            (focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc, "红蓝修订"),
-                            (focusdeck_core::professions::WorkspaceCanvasKind::Storyboard, "分镜·墙"),
-                            (focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix, "决策矩阵"),
+                            (focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc, "红蓝"),
+                            (focusdeck_core::professions::WorkspaceCanvasKind::Storyboard, "分镜"),
+                            (focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix, "矩阵"),
                         ] {
-                            let is_cur = self.right_canvas_mode == kind
-                                || (kind == focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix
-                                    && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::ChecklistBoard);
+                            let is_cur = !self.show_hybrid_review_pane
+                                && (self.right_canvas_mode == kind
+                                    || (kind == focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix
+                                        && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::ChecklistBoard));
                             if orca_pane_tab(ui, p, lbl, if is_cur { Some(p.accent) } else { None }, is_cur) {
+                                self.show_hybrid_review_pane = false;
                                 self.right_canvas_mode = kind;
                             }
                         }
-                        if self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                        if !self.show_hybrid_review_pane
+                            && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
                             && self.selected_diff_file.is_some()
                             && btn_ghost(ui, p, "全部").clicked()
                         {
@@ -71,12 +90,14 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                 self.split_diff_open = false;
                                 self.save_ui_prefs();
                             }
-                            if self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff {
+                            if !self.show_hybrid_review_pane
+                                && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                            {
                                 if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
                                     self.refresh_workspace_views();
                                 }
                                 if !self.diff_cache.2.is_empty()
-                                    && btn_ghost(ui, p, "生成 PR")
+                                    && btn_ghost(ui, p, "PR")
                                         .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
                                         .clicked()
                                 {
@@ -89,6 +110,10 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
             });
         hairline_divider(ui, p);
 
+        if self.show_hybrid_review_pane {
+            self.render_hybrid_review_pane(ui, ctx, p, pane_w);
+            return;
+        }
         if self.right_canvas_mode != focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff {
             self.render_adaptive_right_canvas(ui, ctx, p, pane_w, pane_h);
             return;

@@ -34,6 +34,9 @@ impl FocusOrchestrator {
         if clean.is_empty() || clean.contains("..") {
             return Err("非法路径：禁止目录穿越 (..)".into());
         }
+        if crate::hybrid_review::is_unconditional_secret_path(clean) {
+            return Err(format!("安全硬围栏：禁止 `@引用` 机密凭证文件 ({})", clean));
+        }
         let target = cwd.join(clean);
         let canon_root = std::fs::canonicalize(&cwd).map_err(|e| format!("工作区不可访问: {}", e))?;
         let canon_target = std::fs::canonicalize(&target).map_err(|e| format!("文件不存在: {}", e))?;

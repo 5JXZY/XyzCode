@@ -116,7 +116,7 @@ pub fn restore_hidden_checkpoint(ckpt: &GitCheckpoint) -> Result<String, String>
     if !is_git_repo(cwd) {
         return Err("目标目录不是 Git 仓库".into());
     }
-    run_git(cwd, &["rev-parse", "--verify", &ckpt.commit_hash])
+    run_git(cwd, &["rev-parse", "--verify", "--end-of-options", &ckpt.commit_hash])
         .map_err(|_| format!("隐式快照引用已失效: {}", ckpt.ref_name))?;
     run_git(cwd, &["checkout", &ckpt.commit_hash, "--", "."])?;
     Ok(format!(
@@ -337,7 +337,7 @@ pub fn compute_drift_diff_summary(cwd: &Path, from_commit: &str) -> (Vec<String>
     if !is_git_repo(cwd) {
         return (vec![], String::new());
     }
-    let mut files: Vec<String> = run_git(cwd, &["diff", "--name-only", from_commit])
+    let mut files: Vec<String> = run_git(cwd, &["diff", "--name-only", "--end-of-options", from_commit])
         .unwrap_or_default()
         .lines()
         .map(|s| s.trim().to_string())
@@ -351,8 +351,8 @@ pub fn compute_drift_diff_summary(cwd: &Path, from_commit: &str) -> (Vec<String>
             }
         }
     }
-    let stat = run_git(cwd, &["diff", "--stat", from_commit]).unwrap_or_default();
-    let patch = run_git(cwd, &["diff", "-U2", from_commit]).unwrap_or_default();
+    let stat = run_git(cwd, &["diff", "--stat", "--end-of-options", from_commit]).unwrap_or_default();
+    let patch = run_git(cwd, &["diff", "-U2", "--end-of-options", from_commit]).unwrap_or_default();
     let snippet: String = patch.chars().take(1200).collect();
     let summary = if stat.trim().is_empty() && !files.is_empty() {
         format!("新增未跟踪文件: {}", files.join(", "))

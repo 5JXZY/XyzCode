@@ -139,7 +139,10 @@ pub fn build_repo_map(cwd: &Path, max_chars: usize) -> RepoMapSummary {
                     .to_ascii_lowercase();
                 if is_supported_code_ext(&ext) {
                     if let Ok(rel) = p.strip_prefix(root) {
-                        out.push((rel.to_string_lossy().replace('\\', "/"), p, ext));
+                        let rel_s = rel.to_string_lossy().replace('\\', "/");
+                        if !crate::hybrid_review::is_unconditional_secret_path(&rel_s) {
+                            out.push((rel_s, p, ext));
+                        }
                     }
                 }
             }

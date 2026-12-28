@@ -13,6 +13,12 @@ pub fn run_read_file(cwd: &Path, args: &Value) -> ToolRunOutcome {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
+    if crate::hybrid_review::is_unconditional_secret_path(&rel) {
+        return err_outcome(format!(
+            "机密路径硬拦截：禁止将凭证/私钥文件送入模型上下文（模板文件 .env.example/.sample/.template 除外）: {}",
+            rel
+        ));
+    }
     let meta = match fs::metadata(&full) {
         Ok(m) => m,
         Err(_) => return err_outcome(format!("文件不存在或无法读取: {}", rel)),
@@ -155,6 +161,12 @@ pub fn run_write_file(
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
+    if crate::hybrid_review::is_unconditional_secret_path(&rel) {
+        return err_outcome(format!(
+            "机密路径硬拦截：禁止将凭证/私钥文件送入模型上下文（模板文件 .env.example/.sample/.template 除外）: {}",
+            rel
+        ));
+    }
     if let Err(lock_err) = check_existing_test_lock(cwd, &rel, protect_existing_tests) {
         return err_outcome(lock_err);
     }
@@ -198,6 +210,12 @@ pub fn run_edit_file(
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
+    if crate::hybrid_review::is_unconditional_secret_path(&rel) {
+        return err_outcome(format!(
+            "机密路径硬拦截：禁止将凭证/私钥文件送入模型上下文（模板文件 .env.example/.sample/.template 除外）: {}",
+            rel
+        ));
+    }
     if let Err(lock_err) = check_existing_test_lock(cwd, &rel, protect_existing_tests) {
         return err_outcome(lock_err);
     }

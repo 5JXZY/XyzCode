@@ -243,6 +243,9 @@ pub(crate) struct FocusDeckApp {
     pub(crate) ep_selected_page_slug: Option<String>,
     pub(crate) ep_merge_src_id: String,
     pub(crate) ep_mcp_snippet: Option<String>,
+    // v3.2 Right-Pane Hybrid Precision Review state
+    pub(crate) show_hybrid_review_pane: bool,
+    pub(crate) latest_review_snap: Option<focusdeck_core::hybrid_review::ReviewSessionSnapshot>,
 
     // Task Oracle & Speculative Next-Move Queue input state
     pub(crate) oracle_target_id: String,
@@ -476,6 +479,14 @@ impl FocusDeckApp {
         } else {
             LeftPaneMode::Chat
         };
+        let snap_review = std::env::var("FOCUSDECK_SNAPSHOT_REVIEW").ok().as_deref() == Some("1");
+        let snap_review_data = if snap_review {
+            let s1 = orch.run_hybrid_workspace_review();
+            let s2 = orch.run_hybrid_workspace_review();
+            Some(if s2.groups.is_empty() { s1 } else { s2 })
+        } else {
+            None
+        };
         let snap_launchpad = std::env::var("FOCUSDECK_SNAPSHOT_LAUNCHPAD").ok().as_deref() == Some("1");
         let snap_redline = std::env::var("FOCUSDECK_SNAPSHOT_REDLINE").ok().as_deref() == Some("1");
         let snap_storyboard = std::env::var("FOCUSDECK_SNAPSHOT_STORYBOARD").ok().as_deref() == Some("1");
@@ -516,7 +527,7 @@ impl FocusDeckApp {
             tab: initial_tab,
             left_pane_mode,
             sidebar_open: saved_sidebar,
-            split_diff_open: saved_diff,
+            split_diff_open: saved_diff || snap_review,
             split_ratio: saved_split_ratio,
             inspector_open: saved_insp || snap_insp_mem,
             inspector_tab: if snap_insp_mem { InspectorTab::Memory } else { InspectorTab::Changes },
@@ -674,6 +685,8 @@ impl FocusDeckApp {
             ep_selected_page_slug: None,
             ep_merge_src_id: String::new(),
             ep_mcp_snippet: None,
+            show_hybrid_review_pane: snap_review,
+            latest_review_snap: snap_review_data,
             oracle_target_id: "coordinator".into(),
             oracle_move_cond: MoveCondition::OnSuccess,
             oracle_move_prompt: String::new(),
@@ -810,6 +823,20 @@ impl FocusDeckApp {
             }
             "/gateway" => {
                 self.tab = MainTab::Gateway;
+                true
+            }
+            "/review" | "/impact" => {
+                let snap = self.orch.run_hybrid_workspace_review();
+                self.tab = MainTab::Chat;
+                self.split_diff_open = true;
+                self.show_hybrid_review_pane = true;
+                self.set_toast(format!(
+                    "混合审阅完成：{} 亲和分组 · {} 条发现 · 预估 ~{} tok",
+                    snap.groups.len(),
+                    snap.findings.len(),
+                    focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.total_tokens)
+                ));
+                self.latest_review_snap = Some(snap);
                 true
             }
             "/brain" => {

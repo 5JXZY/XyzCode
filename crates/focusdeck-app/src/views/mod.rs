@@ -9,6 +9,7 @@ mod cockpit;
 mod diff;
 mod epistemic_brain;
 mod goldmines;
+mod hybrid_review_ui;
 mod inspector;
 mod mind_read_ui;
 mod notify;

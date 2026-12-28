@@ -9,6 +9,7 @@ pub mod context_bank;
 pub mod epistemic_memory;
 pub mod git;
 pub mod goldmines;
+pub mod hybrid_review;
 pub mod living_pages;
 pub mod local_gateway;
 pub mod mcp_client;

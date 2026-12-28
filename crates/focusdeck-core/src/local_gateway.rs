@@ -487,7 +487,7 @@ async fn read_http_request(stream: &mut TcpStream) -> ReadHttpResult {
 async fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, payload: &Value) {
     let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".into());
     let resp = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\n\r\n{}",
         status,
         reason,
         body.len(),
@@ -1093,6 +1093,16 @@ pub fn handle_mcp_jsonrpc(
                         "required": ["query"]
                     }
                 }),
+                json!({
+                    "name": "xyzcode_review_workspace",
+                    "description": "运行 XyzCode v3.2 纯 Rust 确定性混合审阅：4 档亲和图智能分包、机密路径拦截、L0 静态预筛、全职业保护性一票否决过滤、Token 地板预算与 Before→After 行为影响简报。",
+                    "inputSchema": { "type": "object", "properties": {} }
+                }),
+                json!({
+                    "name": "xyzcode_review_compare",
+                    "description": "跨轮审阅四象限对比（New / Persisting / Resolved / NotReviewed），支持返工自动验收。",
+                    "inputSchema": { "type": "object", "properties": {} }
+                }),
             ];
             // Read-Only Knowledge Bank write-gate: hide mutating tools from MCP clients automatically!
             if !is_read_only {
@@ -1256,6 +1266,16 @@ pub fn handle_mcp_jsonrpc(
                         .map(|p| json!({ "slug": p.slug, "title": p.title, "excerpt": p.content.chars().take(240).collect::<String>() }))
                         .collect();
                     json!({ "ok": true, "hits": hits }).to_string()
+                }
+                "xyzcode_review_workspace" => {
+                    let snap = orch.run_hybrid_workspace_review();
+                    serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into())
+                }
+                "xyzcode_review_compare" => {
+                    match orch.compare_latest_two_reviews() {
+                        Some(cmp) => serde_json::to_string(&cmp).unwrap_or_else(|_| "{}".into()),
+                        None => json!({ "ok": false, "message": "至少需要两次审阅记录才能进行四象限对比" }).to_string(),
+                    }
                 }
                 _ => return json!({
                     "jsonrpc": "2.0",

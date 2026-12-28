@@ -315,6 +315,16 @@ impl FocusStore {
                 change_note TEXT NOT NULL,
                 changed_at TEXT NOT NULL
             );
+
+            -- XyzCode v3.2 Immutable Hybrid Review Sessions (Anti-Regrouping & 4-Quadrant Rework Compare)
+            CREATE TABLE IF NOT EXISTS review_sessions (
+                id TEXT PRIMARY KEY,
+                workspace TEXT NOT NULL,
+                rule_sha TEXT NOT NULL,
+                json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_review_sessions_ws ON review_sessions(workspace, created_at DESC);
             ",
         )?;
         Ok(Self {
@@ -2672,5 +2682,63 @@ impl FocusStore {
             self.upsert_observation(&o)?;
         }
         Ok(meta)
+    }
+
+    // ---- v3.2 Hybrid Review Sessions (Immutable Snapshots for Resume & 4-Quadrant Compare) ----
+
+    pub fn save_review_session(
+        &self,
+        snap: &crate::hybrid_review::ReviewSessionSnapshot,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO review_sessions(id, workspace, rule_sha, json, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET json=excluded.json",
+            params![
+                snap.id,
+                snap.workspace,
+                snap.rule_config_sha256,
+                serde_json::to_string(snap)?,
+                snap.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_review_sessions(
+        &self,
+        workspace: Option<&str>,
+        limit: usize,
+    ) -> Vec<crate::hybrid_review::ReviewSessionSnapshot> {
+        let conn = self.conn.lock().unwrap();
+        let rows: Vec<String> = if let Some(ws) = workspace {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT json FROM review_sessions WHERE workspace = ?1 ORDER BY created_at DESC LIMIT ?2",
+            ) else {
+                return vec![];
+            };
+            stmt.query_map(params![ws, limit as i64], |r| r.get(0))
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect()
+        } else {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT json FROM review_sessions ORDER BY created_at DESC LIMIT ?1",
+            ) else {
+                return vec![];
+            };
+            stmt.query_map(params![limit as i64], |r| r.get(0))
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect()
+        };
+        rows.into_iter()
+            .filter_map(|s| serde_json::from_str(&s).ok())
+            .collect()
     }
 }

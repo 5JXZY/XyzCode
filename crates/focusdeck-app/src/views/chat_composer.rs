@@ -59,6 +59,8 @@ impl FocusDeckApp {
             let slash_cmds = [
                 ("/side", "零污染旁问"),
                 ("/brain", "活体认识论大脑"),
+                ("/review", "混合审阅台"),
+                ("/impact", "行为影响简报"),
                 ("/archeology", "Git 隐性决策考古"),
                 ("/reflect", "认识论综合反思"),
                 ("/new-part", "开启新分节"),
