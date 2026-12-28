@@ -11,6 +11,7 @@ mod epistemic;
 mod github_radar;
 mod hybrid_review;
 mod mind_read;
+mod plugins;
 mod review;
 mod workers;
 
@@ -1052,7 +1053,12 @@ impl FocusOrchestrator {
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
-        build_external_mcp_prompt_section(&self.store, &mounted)
+        let mut out = build_external_mcp_prompt_section(&self.store, &mounted);
+        let plg_sec = crate::plugin_marketplace::build_active_plugins_prompt_section(&self.store);
+        if !plg_sec.is_empty() {
+            out.push_str(&plg_sec);
+        }
+        out
     }
 
     // ========================================================================

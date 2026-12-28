@@ -392,6 +392,7 @@ impl FocusDeckApp {
                     ("open_goldmines", "打开质量与安全体检", "Ctrl 4"),
                     ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 6"),
                     ("open_providers", "打开模型与驱动配置", "Ctrl 7"),
+                    ("open_plugins", "打开全生态插件市场（兼容 MCP / plugin.json / SKILL.md / VSIX）", "PLUGINS"),
                     ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
                     ("open_lenses", "打开 9 大思维法与个人复利手册", "/lens"),
                     ("lens_first_principles", "启用思维透镜：第一性原理（复现找根因）", "/第一性"),
@@ -562,6 +563,7 @@ impl FocusDeckApp {
                             crate::widgets::set_collapsible_sections_open(ctx, &["xyz_ntf_wellness"], true);
                         }
                         "open_gateway" => self.tab = MainTab::Gateway,
+                        "open_plugins" => self.tab = MainTab::Plugins,
                         "open_pet" => {
                             self.companion_hall_tab = CompanionHallTab::Partner;
                             if self.orch.companion_state().adopted {

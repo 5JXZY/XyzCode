@@ -25,6 +25,7 @@ pub mod pet_ecosystem;
 pub mod pet_metaverse;
 pub mod pet_reactions;
 pub mod pet_retention;
+pub mod plugin_marketplace;
 pub mod professions;
 pub mod project_rules;
 pub mod repo_map;

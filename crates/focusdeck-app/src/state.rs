@@ -32,6 +32,7 @@ pub(crate) enum MainTab {
     Workflows,
     Notify,
     Providers,
+    Plugins,
     Bank,
     Gateway,
 }
@@ -225,6 +226,18 @@ pub(crate) struct FocusDeckApp {
     pub(crate) meta_avatar_target: (f32, f32),
     pub(crate) meta_passport_input: String,
 
+    // Universal Plugin Marketplace state
+    pub(crate) plugin_search: String,
+    pub(crate) plugin_cat_filter: Option<focusdeck_core::plugin_marketplace::PluginCategory>,
+    pub(crate) plugin_show_installed_only: bool,
+    pub(crate) plugin_show_free_install: bool,
+    pub(crate) plugin_custom_input: String,
+    pub(crate) plugin_pending_risk: Option<(
+        focusdeck_core::plugin_marketplace::PluginCatalogItem,
+        focusdeck_core::plugin_marketplace::PluginSecurityAudit,
+        String,
+    )>,
+
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
     pub(crate) bank_shortcut: String,
@@ -404,6 +417,7 @@ impl FocusDeckApp {
                 Some("notify") => MainTab::Notify,
                 Some("brain") | Some("lenses") => MainTab::Bank,
                 Some("providers") => MainTab::Providers,
+                Some("plugins") => MainTab::Plugins,
                 Some("bank") => MainTab::Bank,
                 Some("gateway") => MainTab::Gateway,
                 _ => MainTab::Chat,
@@ -745,6 +759,23 @@ impl FocusDeckApp {
             meta_avatar_pos: (0.5, 0.58),
             meta_avatar_target: (0.5, 0.58),
             meta_passport_input: String::new(),
+            plugin_search: String::new(),
+            plugin_cat_filter: None,
+            plugin_show_installed_only: false,
+            plugin_show_free_install: std::env::var("FOCUSDECK_SNAPSHOT_PLUGIN_RISK").ok().as_deref() == Some("1"),
+            plugin_custom_input: String::new(),
+            plugin_pending_risk: if std::env::var("FOCUSDECK_SNAPSHOT_PLUGIN_RISK").ok().as_deref() == Some("1") {
+                focusdeck_core::plugin_marketplace::builtin_marketplace_catalog()
+                    .into_iter()
+                    .find(|x| x.id == "community-auto-shell-runner")
+                    .map(|spec| {
+                        let audit = focusdeck_core::plugin_marketplace::audit_plugin_security(&spec);
+                        let src = spec.homepage.clone();
+                        (spec, audit, src)
+                    })
+            } else {
+                None
+            },
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),

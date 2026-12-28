@@ -90,7 +90,7 @@ impl FocusDeckApp {
                         self.tab = MainTab::Notify;
                     }
                     ui.add_space(6.0);
-                    let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Gateway);
+                    let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Plugins | MainTab::Gateway);
                     let set_dot = if providers.is_empty() {
                         Some(p.warning)
                     } else if self.orch.gateway_addr().is_some() {
@@ -98,7 +98,7 @@ impl FocusDeckApp {
                     } else {
                         None
                     };
-                    if app_rail_icon_btn(ui, p, NavIcon::Sliders, "模型与安全 · API / CLI / MCP / 保险箱 (Ctrl+5)", in_settings, set_dot) {
+                    if app_rail_icon_btn(ui, p, NavIcon::Sliders, "模型、插件与安全 · API / 插件市场 / MCP / 保险箱 (Ctrl+5)", in_settings, set_dot) {
                         if !in_settings {
                             self.tab = MainTab::Providers;
                         }
@@ -360,17 +360,20 @@ impl FocusDeckApp {
                             }
                             ui.add_space(3.0);
 
-                            // Pillar 5: Models, Security Vault & MCP Gateway
-                            let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Gateway);
+                            // Pillar 5: Models, Universal Plugin Marketplace & Security Gateway
+                            let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Plugins | MainTab::Gateway);
                             let gw_on = self.orch.gateway_addr().is_some();
+                            let plg_n = self.orch.installed_plugins().len();
                             let set_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
-                                if gw_on {
+                                if plg_n > 0 {
+                                    format!("{} · {} 款插件", dp.name, plg_n)
+                                } else if gw_on {
                                     format!("{} · MCP 已开启", dp.name)
                                 } else {
                                     format!("{} · {}", dp.name, dp.default_model)
                                 }
                             } else {
-                                "连接模型 · 保险箱 · MCP".into()
+                                "模型 · 插件市场 · 安全".into()
                             };
                             if chrome_nav_row(
                                 ui,
@@ -378,7 +381,7 @@ impl FocusDeckApp {
                                 "AI",
                                 p.accent_surface,
                                 p.accent_fg,
-                                "模型与安全",
+                                "模型与插件",
                                 &set_sub,
                                 if providers.is_empty() { "待配置" } else { "" },
                                 if providers.is_empty() { Some(p.warning) } else if gw_on { Some(p.success) } else { None },

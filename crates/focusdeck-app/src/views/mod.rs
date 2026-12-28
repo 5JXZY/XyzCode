@@ -15,6 +15,7 @@ mod hybrid_review_ui;
 mod inspector;
 mod mind_read_ui;
 mod notify;
+mod plugins;
 mod providers;
 mod security_gateway;
 mod sidebar;
@@ -104,7 +105,8 @@ impl eframe::App for FocusDeckApp {
             || self.digest_modal.is_some()
             || self.pr_draft_modal.is_some()
             || self.repo_map_modal.is_some()
-            || self.artifact_reader_modal.is_some();
+            || self.artifact_reader_modal.is_some()
+            || self.plugin_pending_risk.is_some();
         if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_cmd_palette = false;
         } else if !any_modal_open && is_busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -467,6 +469,7 @@ impl eframe::App for FocusDeckApp {
         self.render_repo_map_modal(ctx, &p);
         self.render_artifact_reader_modal(ctx, &p);
         self.render_intent_launchpad_modal(ctx, &p);
+        self.render_plugin_risk_modal(ctx, &p);
 
         // Toggleable Bottom-Right Floating Desktop Electronic Egg Pet (with Micro-Command Popover!)
         self.render_floating_desktop_egg(ctx, &p, active_workers, &unread_l2);
@@ -563,9 +566,18 @@ impl FocusDeckApp {
                                     self.notify_show_github = true;
                                 }
                             }
-                            MainTab::Providers | MainTab::Gateway => {
+                            MainTab::Providers | MainTab::Plugins | MainTab::Gateway => {
                                 if chrome_pane_tab(ui, p, "模型与本机 CLI", None, self.tab == MainTab::Providers) {
                                     self.tab = MainTab::Providers;
+                                }
+                                let plg_cnt = self.orch.installed_plugins().len();
+                                let plg_lbl = if plg_cnt > 0 {
+                                    format!("插件市场 ({})", plg_cnt)
+                                } else {
+                                    "插件市场".into()
+                                };
+                                if chrome_pane_tab(ui, p, &plg_lbl, Some(p.accent), self.tab == MainTab::Plugins) {
+                                    self.tab = MainTab::Plugins;
                                 }
                                 if chrome_pane_tab(ui, p, "安全、MCP 与规则", None, self.tab == MainTab::Gateway) {
                                     self.tab = MainTab::Gateway;
@@ -613,6 +625,7 @@ impl FocusDeckApp {
                 MainTab::Workflows => self.render_workflows_view(ui, p),
                 MainTab::Notify => self.render_notify_view(ui, ctx, p),
                 MainTab::Providers => self.render_providers_view(ui, ctx, p),
+                MainTab::Plugins => self.render_plugins_view(ui, p),
                 MainTab::Bank => self.render_bank_view(ui, p),
                 MainTab::Gateway => self.render_security_gateway_view(ui, ctx, p),
                 MainTab::Chat => {}
