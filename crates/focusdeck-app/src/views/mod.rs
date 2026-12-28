@@ -616,8 +616,20 @@ impl FocusDeckApp {
             });
         hairline_divider(ui, p);
 
+        let avail_w = ui.available_width();
+        let max_editorial_w = 1080.0_f32;
+        let side_pad = if avail_w > max_editorial_w + 48.0 {
+            ((avail_w - max_editorial_w) * 0.5).floor() as i8
+        } else {
+            24
+        };
         Frame::NONE
-            .inner_margin(Margin::symmetric(20, 14))
+            .inner_margin(Margin {
+                left: side_pad,
+                right: side_pad,
+                top: 16,
+                bottom: 14,
+            })
             .show(ui, |ui| match self.tab {
                 MainTab::Cockpit => self.render_cockpit_view(ui, ctx, p, tasks, unread_l2, roi),
                 MainTab::Workers => self.render_workers_view(ui, p, tasks),

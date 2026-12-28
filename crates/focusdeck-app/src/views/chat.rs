@@ -508,13 +508,14 @@ impl FocusDeckApp {
 
                         // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero visual bloat!)
                         if is_fresh_welcome {
-                            ui.add_space(if self.show_composer_lenses {
-                                6.0
+                            let top_pad = if self.show_composer_lenses {
+                                8.0
                             } else if no_providers && self.onboarding_dismissed {
                                 18.0
                             } else {
-                                72.0
-                            });
+                                ((feed_h - 270.0) * 0.42).clamp(28.0, 136.0)
+                            };
+                            ui.add_space(top_pad);
                             ui.vertical_centered(|ui| {
                                 let active_logo = if self.dark_mode {
                                     self.logo_dark_tex.as_ref().or(self.logo_light_tex.as_ref())
@@ -524,27 +525,27 @@ impl FocusDeckApp {
                                 if let Some(tex) = active_logo {
                                     ui.add(
                                         egui::Image::new(tex)
-                                            .fit_to_exact_size(Vec2::splat(42.0))
-                                            .corner_radius(CornerRadius::same(11)),
+                                            .fit_to_exact_size(Vec2::splat(44.0))
+                                            .corner_radius(CornerRadius::same(12)),
                                     );
-                                    ui.add_space(10.0);
+                                    ui.add_space(12.0);
                                 }
                                 ui.label(
                                     RichText::new("你好，今天想推进什么？")
                                         .color(p.fg)
                                         .strong()
-                                        .size(21.0),
+                                        .size(22.5),
                                 );
-                                ui.add_space(5.0);
+                                ui.add_space(6.0);
                                 ui.label(
                                     RichText::new("直接输入你的想法，或点选下方入口快速起步 · 按 Ctrl+P 随时呼出全部能力")
                                         .color(p.fg_muted)
                                         .size(12.2),
                                 );
                             });
-                            ui.add_space(20.0);
+                            ui.add_space(24.0);
 
-                            // 3 Calm, Clickable Starter Cards (high-clarity progressive onboarding!)
+                            // 3 Equal-Height Calm Starter Cards
                             let starters = [
                                 (
                                     "◈ 梳理当前项目",
@@ -568,14 +569,15 @@ impl FocusDeckApp {
                                         .fill(p.card)
                                         .corner_radius(CornerRadius::same(12))
                                         .stroke(Stroke::new(1.0_f32, p.border))
-                                        .inner_margin(Margin::symmetric(13, 11))
+                                        .inner_margin(Margin::symmetric(14, 12))
                                         .show(&mut cols[idx], |ui| {
                                             ui.set_width(ui.available_width());
-                                            ui.label(RichText::new(*title).color(p.fg).strong().size(12.6));
-                                            ui.add_space(4.0);
+                                            ui.set_min_height(56.0);
+                                            ui.label(RichText::new(*title).color(p.fg).strong().size(12.8));
+                                            ui.add_space(5.0);
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(*desc).color(p.fg_muted).size(11.0),
+                                                    RichText::new(*desc).color(p.fg_muted).size(11.1),
                                                 )
                                                 .wrap(),
                                             );
@@ -613,27 +615,33 @@ impl FocusDeckApp {
                             ui.add_space(18.0);
                         }
 
-                        // Restrained 1-line BYOK whisper bar (expands inline form ONLY when user clicks!)
+                        // Framed whisper BYOK bar (aligned cleanly with starter cards; expands on click)
                         if no_providers {
                             if !self.onboarding_dismissed {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(2.0);
-                                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                    ui.painter().circle_filled(dr.center(), 3.0, p.warning);
-                                    ui.label(
-                                        RichText::new("尚未连接模型 API Key · 可点击下方模型栏切换或在此快速填入")
-                                            .color(p.fg_subtle)
-                                            .size(11.4),
-                                    );
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        if btn_ghost(ui, p, "更多模型 →").clicked() {
-                                            self.tab = MainTab::Providers;
-                                        }
-                                        if btn_secondary(ui, p, "快捷填入 Key").clicked() {
-                                            self.onboarding_dismissed = true;
-                                        }
+                                Frame::NONE
+                                    .fill(p.tab_strip)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                            ui.painter().circle_filled(dr.center(), 3.0, p.warning);
+                                            ui.label(
+                                                RichText::new("尚未连接模型 API Key · 可在下方切换模型或快捷填入")
+                                                    .color(p.fg_muted)
+                                                    .size(11.4),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                if btn_ghost(ui, p, "更多模型 →").clicked() {
+                                                    self.tab = MainTab::Providers;
+                                                }
+                                                if btn_secondary(ui, p, "快捷填入 Key").clicked() {
+                                                    self.onboarding_dismissed = true;
+                                                }
+                                            });
+                                        });
                                     });
-                                });
                                 ui.add_space(8.0);
                             } else {
                                 Frame::NONE

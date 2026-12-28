@@ -689,24 +689,22 @@ pub fn kpi_tile(
         .corner_radius(CornerRadius::same(11))
         .shadow(tile_shadow)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(Margin::symmetric(15, 13))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
+                    if tone != Tone::Neutral {
+                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 2.8, accent);
+                    }
                     ui.label(RichText::new(label).color(p.fg_muted).size(11.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(tag).color(p.fg_subtle).size(10.4));
                     });
                 });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(value).color(p.fg).strong().size(22.0));
-                    if tone != Tone::Neutral {
-                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 2.8, accent);
-                    }
-                });
+                ui.add_space(7.0);
+                ui.label(RichText::new(value).color(p.fg).strong().size(23.5));
                 ui.add_space(4.0);
                 ui.label(RichText::new(subtitle).color(p.fg_subtle).size(10.8));
             });
@@ -722,12 +720,13 @@ pub fn page_header(
 ) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).color(p.fg).strong().size(17.5));
-            ui.label(RichText::new(subtitle).color(p.fg_muted).size(12.2));
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(RichText::new(title).color(p.fg).strong().size(19.5));
+            ui.label(RichText::new(subtitle).color(p.fg_muted).size(12.0));
         });
         ui.with_layout(egui::Layout::right_to_left(Align::Center), right_slot);
     });
-    ui.add_space(10.0);
+    ui.add_space(14.0);
 }
 
 pub fn empty_state(

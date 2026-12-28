@@ -873,10 +873,11 @@ pub fn paint_habitat_decors(painter: &egui::Painter, rect: Rect, decors: &[Habit
     for &d in decors {
         match d {
             HabitatDecor::WarmLamp => {
-                let lx = rect.right() - 16.0;
-                let ly = rect.top() + 14.0;
-                painter.circle_filled(Pos2::new(lx, ly), 12.0, Color32::from_rgba_unmultiplied(244, 206, 132, 26));
-                painter.circle_filled(Pos2::new(lx, ly), 3.0, Color32::from_rgba_unmultiplied(246, 212, 138, 165));
+                // Tucked softly inside top-left meadow corner so it NEVER overlaps the top-right `−` button!
+                let lx = rect.left() + 18.0;
+                let ly = rect.top() + 16.0;
+                painter.circle_filled(Pos2::new(lx, ly), 10.0, Color32::from_rgba_unmultiplied(244, 206, 132, 24));
+                painter.circle_filled(Pos2::new(lx, ly), 2.5, Color32::from_rgba_unmultiplied(246, 212, 138, 145));
             }
             HabitatDecor::RainWindow => {
                 for i in 0..5 {

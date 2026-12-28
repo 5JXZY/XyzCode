@@ -317,6 +317,7 @@ impl FocusDeckApp {
                     });
                     ui.add_space(8.0);
                 }
+                ui.add_space(20.0);
             });
     }
 
@@ -340,10 +341,11 @@ impl FocusDeckApp {
             .fill(p.card)
             .corner_radius(CornerRadius::same(12))
             .stroke(Stroke::new(1.0_f32, border_col))
-            .inner_margin(Margin::symmetric(13, 11))
+            .inner_margin(Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
+                    ui.set_min_height(106.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&item.name).color(p.fg).strong().size(13.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -464,10 +466,11 @@ impl FocusDeckApp {
                     p.accent
                 },
             ))
-            .inner_margin(Margin::symmetric(13, 11))
+            .inner_margin(Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
+                    ui.set_min_height(106.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&rec.spec.name).color(p.fg).strong().size(13.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

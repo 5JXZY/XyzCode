@@ -792,6 +792,7 @@ impl FocusDeckApp {
                 });
                 ui.add_space(10.0);
             }
+            ui.add_space(24.0);
         });
     }
 
