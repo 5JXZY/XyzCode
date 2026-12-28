@@ -30,6 +30,7 @@ pub mod secrets_vault;
 pub mod store;
 pub mod tools;
 pub mod types;
+pub mod wellness;
 pub mod worktree_env;
 
 #[cfg(test)]

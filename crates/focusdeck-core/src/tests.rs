@@ -4792,3 +4792,112 @@ fn test_v34_cognitive_lens_l0_guidance_and_compound_handbook() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v34_wellness_human_rhythm_breaks_snooze_and_late_night() {
+    use crate::wellness::{format_duration_zh, WellnessCareKind, WellnessPolicy, WellnessTracker};
+    use chrono::{Duration, Local, NaiveDate, TimeZone};
+
+    let make_local = |y: i32, mo: u32, d: u32, h: u32, mi: u32| {
+        let naive = NaiveDate::from_ymd_opt(y, mo, d)
+            .unwrap()
+            .and_hms_opt(h, mi, 0)
+            .unwrap();
+        Local.from_local_datetime(&naive).earliest().unwrap()
+    };
+
+    assert_eq!(format_duration_zh(45), "45 分钟");
+    assert_eq!(format_duration_zh(80), "1 小时 20 分钟");
+
+    let pol = WellnessPolicy::default();
+
+    // 1. Morning 45-min continuous work -> LongContinuousSession
+    let t0 = make_local(2026, 12, 28, 9, 0);
+    let mut tr = WellnessTracker::new(t0);
+    // Advance in 5-min active steps (below 10-min idle threshold)
+    let mut cur = t0;
+    let mut got = None;
+    for _ in 0..9 {
+        cur = cur + Duration::minutes(5);
+        got = tr.tick(cur, &pol);
+    }
+    let p_stretch = got.expect("should trigger 45m stretch reminder");
+    assert_eq!(p_stretch.kind, WellnessCareKind::LongContinuousSession);
+    assert!(p_stretch.message.contains("45 分钟"));
+    assert!(!p_stretch.is_late_night);
+
+    // 2. Snooze 30m silences cleanly
+    tr.snooze(cur, 30);
+    assert!(tr.tick(cur + Duration::minutes(5), &pol).is_none());
+
+    // 3. Natural idle break (>= 10 min gap) auto-resets continuous counter
+    let after_idle = cur + Duration::minutes(20);
+    tr.snooze_until = None;
+    let _ = tr.tick(after_idle, &pol);
+    assert_eq!(tr.continuous_secs, 0);
+
+    // 4. Lunchtime (12:00 -> 12:25) -> MealTimeCare
+    let l0 = make_local(2026, 12, 28, 12, 0);
+    let mut tr_lunch = WellnessTracker::new(l0);
+    let mut lc = l0;
+    let mut lunch_p = None;
+    for _ in 0..5 {
+        lc = lc + Duration::minutes(5);
+        lunch_p = tr_lunch.tick(lc, &pol);
+    }
+    let p_meal = lunch_p.expect("should trigger lunch care");
+    assert_eq!(p_meal.kind, WellnessCareKind::MealTimeCare);
+    assert!(p_meal.message.contains("午饭"));
+
+    // 5. Late-night wind-down (23:00 -> 23:20) -> LateNightWindDown
+    let n0 = make_local(2026, 12, 28, 23, 0);
+    let mut tr_night = WellnessTracker::new(n0);
+    let mut nc = n0;
+    let mut night_p = None;
+    for _ in 0..4 {
+        nc = nc + Duration::minutes(5);
+        night_p = tr_night.tick(nc, &pol);
+    }
+    let p_night = night_p.expect("should trigger 23:00 wind-down");
+    assert_eq!(p_night.kind, WellnessCareKind::LateNightWindDown);
+    assert!(p_night.is_late_night);
+
+    // 6. Deep late night (01:00 -> 01:15) -> DeepLateNight
+    let d0 = make_local(2026, 12, 29, 1, 0);
+    let mut tr_deep = WellnessTracker::new(d0);
+    let mut dc = d0;
+    let mut deep_p = None;
+    for _ in 0..3 {
+        dc = dc + Duration::minutes(5);
+        deep_p = tr_deep.tick(dc, &pol);
+    }
+    let p_deep = deep_p.expect("should trigger deep late-night rest care");
+    assert_eq!(p_deep.kind, WellnessCareKind::DeepLateNight);
+    assert!(p_deep.message.contains("熬夜"));
+
+    // 7. Mute today silences for the rest of that date
+    tr_deep.mute_today(dc);
+    assert!(tr_deep.tick(dc + Duration::minutes(5), &pol).is_none());
+
+    // 8. Orchestrator policy persistence + take_wellness_break Pet XP integration
+    let state = std::env::temp_dir().join(format!("xyzcode-well-st-{}", Uuid::new_v4()));
+    let ws = std::env::temp_dir().join(format!("xyzcode-well-ws-{}", Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let _ = orch.adopt_egg_family(crate::pet_dex::PetFamily::Verdant, "小绿".into());
+    let xp_before = orch.companion_state().xp;
+
+    let mut custom_pol = orch.wellness_policy();
+    custom_pol.continuous_focus_mins = 60;
+    custom_pol.late_night_hour = 22;
+    orch.save_wellness_policy(&custom_pol).unwrap();
+    assert_eq!(orch.wellness_policy().continuous_focus_mins, 60);
+    assert_eq!(orch.wellness_policy().late_night_hour, 22);
+
+    let break_msg = orch.take_wellness_break();
+    assert!(break_msg.contains("第 1 次"));
+    assert!(orch.companion_state().xp >= xp_before + 5);
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

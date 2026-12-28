@@ -30,6 +30,7 @@ impl FocusDeckApp {
             "xyz_ntf_policy",
             "xyz_ntf_active_chs",
             "xyz_ntf_add_ch",
+            "xyz_ntf_wellness",
         ];
         page_header(
             ui,
@@ -383,6 +384,124 @@ impl FocusDeckApp {
                         }
                     });
                 });
+                ui.add_space(10.0);
+
+                // ================================================================
+                // SECTION 5: Human-Rhythm Wellness & Rest Care Guardian (Collapsible)
+                // ================================================================
+                let mut w_pol = self.orch.wellness_policy();
+                let w_sum = self.orch.tick_wellness();
+                let w_badge = if !w_pol.enabled {
+                    "已关闭".into()
+                } else if w_sum.muted_today {
+                    "今日静默".into()
+                } else {
+                    format!(
+                        "连续 {} · 休息 {} 次",
+                        focusdeck_core::wellness::format_duration_compact(w_sum.continuous_mins),
+                        w_sum.breaks_taken_today
+                    )
+                };
+                collapsible_section(
+                    ui,
+                    p,
+                    notify_sections[4],
+                    "五、贴心作息与健康守护（久坐 · 喝水 · 饭点 · 熬夜提醒）",
+                    &w_badge,
+                    if w_pol.enabled { Tone::Success } else { Tone::Neutral },
+                    false,
+                    |ui| {
+                        let mut w_dirty = false;
+                        if studio_toggle_row(
+                            ui,
+                            p,
+                            "开启贴心作息守护",
+                            "长时间连续工作、饭点或深夜熬夜时，在顶部轻轻提醒起身活动与早点休息（离开 10 分钟自动重置计时）",
+                            &mut w_pol.enabled,
+                        ) {
+                            w_dirty = true;
+                        }
+                        if studio_toggle_row(
+                            ui,
+                            p,
+                            "午/晚餐饭点关心",
+                            "在 12:00–13:15 与 18:15–19:45 连续专注超过 25 分钟时温柔提醒按时吃饭",
+                            &mut w_pol.meal_reminders,
+                        ) {
+                            w_dirty = true;
+                        }
+                        if studio_toggle_row(
+                            ui,
+                            p,
+                            "休息联动电子宠物陪伴",
+                            "点击「我去活动一下」时重置计时，并奖励电子宠物 +5 暖心 XP",
+                            &mut w_pol.link_pet_mood,
+                        ) {
+                            w_dirty = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("久坐活动间隔:").color(p.fg_muted).size(11.4));
+                            for mins in [30u32, 45, 60, 90] {
+                                let lbl = format!("{} 分钟", mins);
+                                let r = if w_pol.continuous_focus_mins == mins {
+                                    btn_accent(ui, p, &lbl)
+                                } else {
+                                    btn_ghost(ui, p, &lbl)
+                                };
+                                if r.clicked() {
+                                    w_pol.continuous_focus_mins = mins;
+                                    w_dirty = true;
+                                }
+                            }
+                            ui.add_space(12.0);
+                            ui.label(RichText::new("熬夜提醒起始:").color(p.fg_muted).size(11.4));
+                            for (hr, lbl) in [(22u8, "22:00"), (23, "23:00"), (0, "仅凌晨 00:00 后")] {
+                                let r = if w_pol.late_night_hour == hr {
+                                    btn_accent(ui, p, lbl)
+                                } else {
+                                    btn_ghost(ui, p, lbl)
+                                };
+                                if r.clicked() {
+                                    w_pol.late_night_hour = hr;
+                                    w_dirty = true;
+                                }
+                            }
+                        });
+                        if w_dirty {
+                            let _ = self.orch.save_wellness_policy(&w_pol);
+                        }
+                        ui.add_space(8.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "今日已专注 {} · 连续 {} · 已起身休息 {} 次",
+                                    focusdeck_core::wellness::format_duration_zh(w_sum.today_mins),
+                                    focusdeck_core::wellness::format_duration_zh(w_sum.continuous_mins),
+                                    w_sum.breaks_taken_today
+                                ))
+                                .color(p.fg_muted)
+                                .size(11.4),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_secondary(ui, p, "预览熬夜关怀").clicked() {
+                                    let _ = self.orch.preview_wellness_care(true);
+                                    self.set_toast("已展示深夜休息温馨提示（顶部可见）");
+                                }
+                                if btn_secondary(ui, p, "预览久坐提醒").clicked() {
+                                    let _ = self.orch.preview_wellness_care(false);
+                                    self.set_toast("已展示久坐起身活动温馨提示（顶部可见）");
+                                }
+                                if btn_ghost(ui, p, "记录一次起身休息").clicked() {
+                                    let msg = self.orch.take_wellness_break();
+                                    self.set_toast(msg);
+                                }
+                            });
+                        });
+                    },
+                );
                 ui.add_space(14.0);
             });
     }

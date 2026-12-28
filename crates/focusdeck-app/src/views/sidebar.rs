@@ -616,23 +616,31 @@ impl FocusDeckApp {
                         .unwrap_or((CompanionAction::Idle, None, None, false, false, None));
 
                     ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
+                        let w_sum = self.orch.tick_wellness();
                         ui.horizontal(|ui| {
                             let status_col = if is_busy { p.warning } else { p.success };
                             let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                             ui.painter().circle_filled(dr.center(), 3.2, status_col);
-                            ui.label(
-                                RichText::new(if is_busy {
-                                    "执行中".to_string()
-                                } else {
-                                    format!("就绪 · v{}", env!("CARGO_PKG_VERSION"))
-                                })
-                                .color(p.fg_subtle)
-                                .size(10.6),
-                            )
-                            .on_hover_text(format!(
-                                "一次通过率 {}% · FS-Direct {}% · Attach {}ms（点击「任务与拍板 → 质量与体检」查看详情）",
-                                roi.first_pass_rate_pct, tel.fs_direct_ratio_pct, tel.avg_attach_ms
-                            ));
+                            let base_lbl = if is_busy {
+                                "执行中".to_string()
+                            } else if w_sum.continuous_mins > 0 {
+                                format!(
+                                    "就绪 · 专注 {}",
+                                    focusdeck_core::wellness::format_duration_compact(w_sum.continuous_mins)
+                                )
+                            } else {
+                                format!("就绪 · v{}", env!("CARGO_PKG_VERSION"))
+                            };
+                            ui.label(RichText::new(base_lbl).color(p.fg_subtle).size(10.6))
+                                .on_hover_text(format!(
+                                    "连续专注 {} · 今日累计 {} · 今日休息 {} 次\n一次通过率 {}% · FS-Direct {}% · Attach {}ms",
+                                    focusdeck_core::wellness::format_duration_zh(w_sum.continuous_mins),
+                                    focusdeck_core::wellness::format_duration_zh(w_sum.today_mins),
+                                    w_sum.breaks_taken_today,
+                                    roi.first_pass_rate_pct,
+                                    tel.fs_direct_ratio_pct,
+                                    tel.avg_attach_ms
+                                ));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区状态").clicked() {
                                     self.refresh_workspace_views();

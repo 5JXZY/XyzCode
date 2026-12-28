@@ -398,6 +398,15 @@ impl FocusDeckApp {
         if std::env::var("FOCUSDECK_SNAPSHOT_BANNER").ok().as_deref() == Some("1") {
             orch.desktop_control_active.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        match std::env::var("FOCUSDECK_SNAPSHOT_WELLNESS").ok().as_deref() {
+            Some("stretch") => {
+                let _ = orch.preview_wellness_care(false);
+            }
+            Some("night") => {
+                let _ = orch.preview_wellness_care(true);
+            }
+            _ => {}
+        }
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
         let snapshot_force_floating_overlay =
             std::env::var("FOCUSDECK_SNAPSHOT_FLOAT").ok().as_deref() == Some("1");

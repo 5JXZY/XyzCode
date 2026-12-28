@@ -120,6 +120,7 @@ pub struct FocusOrchestrator {
     pub terminal_blocks: Mutex<Vec<TerminalBlock>>,
     pub cli_drivers: Mutex<Vec<CliDriverInfo>>,
     pub companion_rt: Mutex<CompanionRuntime>,
+    pub wellness_tracker: Mutex<crate::wellness::WellnessTracker>,
     /// Encrypted local secrets vault (locked by default until passphrase unlock).
     pub secrets_vault: Arc<Mutex<SecretsVault>>,
     /// Mid-flight Enter-Steer queue drained cleanly between agent tool steps.
@@ -220,6 +221,7 @@ impl FocusOrchestrator {
             terminal_blocks: Mutex::new(Vec::new()),
             cli_drivers: Mutex::new(drivers),
             companion_rt: Mutex::new(CompanionRuntime::default()),
+            wellness_tracker: Mutex::new(crate::wellness::WellnessTracker::new(chrono::Local::now())),
             secrets_vault: vault,
             steer_queue: Arc::new(Mutex::new(Vec::new())),
             mounted_packs: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1326,5 +1328,93 @@ impl FocusOrchestrator {
             .map(|m| m.content)
             .collect();
         crate::cognitive_lens::analyze_lens_guidance(draft, changed_files, changed_lines, &recent_user)
+    }
+
+    // =========================================================================
+    // XyzCode Human-Rhythm Wellness & Rest Care Guardian
+    // =========================================================================
+
+    pub fn wellness_policy(&self) -> crate::wellness::WellnessPolicy {
+        self.store
+            .get_meta("xyz_wellness_policy_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_wellness_policy(&self, policy: &crate::wellness::WellnessPolicy) -> Result<()> {
+        let json = serde_json::to_string(policy)?;
+        self.store.set_meta("xyz_wellness_policy_json", &json)
+    }
+
+    pub fn tick_wellness(&self) -> crate::wellness::WellnessSummary {
+        let pol = self.wellness_policy();
+        let now = chrono::Local::now();
+        let mut newly_triggered = None;
+        let summary = if let Ok(mut tr) = self.wellness_tracker.lock() {
+            let had_before = tr.active_prompt.is_some();
+            let p = tr.tick(now, &pol);
+            if !had_before && p.is_some() {
+                newly_triggered = p;
+            }
+            tr.summary(now)
+        } else {
+            crate::wellness::WellnessTracker::new(now).summary(now)
+        };
+        if let Some(prompt) = newly_triggered {
+            if pol.link_pet_mood {
+                if let Ok(mut rt) = self.companion_rt.lock() {
+                    let cozy = if prompt.is_late_night {
+                        "夜深啦，记得早点休息，明天我继续陪你！".to_string()
+                    } else {
+                        "坐久啦，起来伸个懒腰、喝口水吧~".to_string()
+                    };
+                    rt.trigger_action(CompanionAction::Celebrating, Some(cozy), 0, false, 14);
+                }
+            }
+        }
+        summary
+    }
+
+    pub fn take_wellness_break(&self) -> String {
+        let pol = self.wellness_policy();
+        let now = chrono::Local::now();
+        let breaks_n = if let Ok(mut tr) = self.wellness_tracker.lock() {
+            tr.record_break(now);
+            tr.breaks_taken_today
+        } else {
+            1
+        };
+        if pol.link_pet_mood {
+            self.record_companion_merit(
+                CompanionAction::Celebrating,
+                5,
+                crate::companion::GeneAxis::Guard,
+                Some("和你一起伸了个大懒腰，精力满格！"),
+            );
+        }
+        format!("太棒了！已重置连续专注计时（今日第 {} 次起身放松），去活动几分钟再回来吧。", breaks_n)
+    }
+
+    pub fn snooze_wellness(&self, mins: i64) {
+        let now = chrono::Local::now();
+        if let Ok(mut tr) = self.wellness_tracker.lock() {
+            tr.snooze(now, mins);
+        }
+    }
+
+    pub fn mute_wellness_today(&self) {
+        let now = chrono::Local::now();
+        if let Ok(mut tr) = self.wellness_tracker.lock() {
+            tr.mute_today(now);
+        }
+    }
+
+    pub fn preview_wellness_care(&self, late_night: bool) -> crate::wellness::WellnessCarePrompt {
+        let now = chrono::Local::now();
+        if let Ok(mut tr) = self.wellness_tracker.lock() {
+            tr.trigger_preview(now, late_night)
+        } else {
+            crate::wellness::WellnessTracker::new(now).trigger_preview(now, late_night)
+        }
     }
 }

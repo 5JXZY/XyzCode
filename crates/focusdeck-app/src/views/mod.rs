@@ -23,8 +23,8 @@ mod workflows;
 use crate::state::{FocusDeckApp, InspectorTab, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    app_rail_icon_btn, btn_ghost, btn_primary_kbd, floating_toast, hairline_divider, chrome_pane_tab,
-    NavIcon,
+    app_rail_icon_btn, btn_ghost, btn_primary_kbd, btn_secondary, floating_toast, hairline_divider,
+    chrome_pane_tab, pill_badge, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Stroke, Vec2};
 use focusdeck_core::tools::{desktop::paste_clipboard_image_attachment, load_image_attachment};
@@ -215,7 +215,10 @@ impl eframe::App for FocusDeckApp {
         }
         if is_busy || active_workers > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(30));
         }
+        let wellness = self.orch.tick_wellness();
 
         // Optional deterministic GPU snapshot hook
         if let Some(out_path) = self.snapshot_out.clone() {
@@ -324,6 +327,44 @@ impl eframe::App for FocusDeckApp {
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .show(ui, |ui| {
                         ui.set_min_size(card_rect.size());
+                        // Calm, restrained single-line human-rhythm wellness care strip (0px when idle!)
+                        if let Some(ref wp) = wellness.active_prompt {
+                            let tone = if wp.is_late_night { Tone::Warning } else { Tone::Success };
+                            let (bg, fg) = tone.colors(&p);
+                            Frame::NONE
+                                .fill(bg)
+                                .corner_radius(CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 })
+                                .inner_margin(Margin::symmetric(14, 7))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                                        pill_badge(ui, &p, &wp.badge, tone);
+                                        ui.label(
+                                            egui::RichText::new(&wp.message)
+                                                .color(fg)
+                                                .size(11.8),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, &p, "今日静默")
+                                                .on_hover_text("今天不再弹出作息提醒")
+                                                .clicked()
+                                            {
+                                                self.orch.mute_wellness_today();
+                                                self.set_toast("今天已静音作息提醒，注意劳逸结合");
+                                            }
+                                            if btn_ghost(ui, &p, "30m 后提醒").clicked() {
+                                                self.orch.snooze_wellness(30);
+                                                self.set_toast("好的，30 分钟后再轻轻提醒你");
+                                            }
+                                            if btn_secondary(ui, &p, "我去活动一下").clicked() {
+                                                let msg = self.orch.take_wellness_break();
+                                                self.set_toast(msg);
+                                            }
+                                        });
+                                    });
+                                });
+                            hairline_divider(ui, &p);
+                        }
                         match self.tab {
                             MainTab::Chat => {
                                 self.render_split_workspace(
