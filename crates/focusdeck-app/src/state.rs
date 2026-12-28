@@ -281,7 +281,6 @@ pub(crate) struct FocusDeckApp {
     // Progressive-disclosure toggles for calm minimalist main chat experience
     pub(crate) show_expert_strip: bool,
     pub(crate) show_composer_attach: bool,
-    pub(crate) show_composer_params: bool,
     pub(crate) show_composer_lenses: bool,
     pub(crate) lens_popover_scenario: Option<String>,
     pub(crate) lens_popover_hover_id: Option<String>,
@@ -816,7 +815,6 @@ impl FocusDeckApp {
             latest_review_snap: snap_review_data,
             show_expert_strip: false,
             show_composer_attach: false,
-            show_composer_params: false,
             show_composer_lenses: std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1"),
             lens_popover_scenario: if std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1") {
                 Some("debug".into())
@@ -1025,7 +1023,6 @@ impl FocusDeckApp {
                     self.tab = MainTab::Chat;
                     self.show_composer_lenses = !self.show_composer_lenses;
                     if self.show_composer_lenses {
-                        self.show_composer_params = false;
                         self.show_composer_attach = false;
                     }
                 } else if matches!(trimmed, "off" | "clear" | "关" | "清除") {

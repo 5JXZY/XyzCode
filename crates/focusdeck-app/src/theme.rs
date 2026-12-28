@@ -41,7 +41,6 @@ pub struct Palette {
     // Restrained Semantic Accents (dots, diff, badges)
     pub accent: Color32,         // Subtle focus / unread / AI note (#60A5FA / #2563EB)
     pub accent_surface: Color32,
-    #[allow(dead_code)]
     pub accent_border: Color32,
     pub accent_fg: Color32,
 

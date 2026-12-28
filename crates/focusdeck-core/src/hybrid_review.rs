@@ -130,7 +130,9 @@ pub fn extract_top_level_json(s: &str) -> Option<&str> {
             b'}' | b']' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(&s[start.unwrap()..=i]);
+                    if let Some(s_idx) = start {
+                        return Some(&s[s_idx..=i]);
+                    }
                 }
             }
             _ => {}

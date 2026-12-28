@@ -63,8 +63,6 @@ pub enum NavIcon {
     Terminal,  // Inspector: Terminal
     Brain,     // Inspector: Memory / FTS5
     Copy,      // Action: Copy message
-    #[allow(dead_code)]
-    Lock,      // 安全与网关 (Vault / 3-State Packs / Local API & MCP / Remote Pairing)
 }
 
 pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: Color32) {
@@ -158,18 +156,6 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
             let front = egui::Rect::from_center_size(egui::pos2(c.x + 1.6, c.y + 1.6), Vec2::splat(7.2));
             painter.rect_stroke(back, CornerRadius::same(1), s, egui::StrokeKind::Middle);
             painter.rect_stroke(front, CornerRadius::same(1), s, egui::StrokeKind::Middle);
-        }
-        NavIcon::Lock => {
-            let body = egui::Rect::from_center_size(egui::pos2(c.x, c.y + 2.2), Vec2::new(9.2, 6.8));
-            painter.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Middle);
-            let pts: Vec<egui::Pos2> = (0..=8)
-                .map(|i| {
-                    let a = std::f32::consts::PI + (i as f32 / 8.0) * std::f32::consts::PI;
-                    egui::pos2(c.x + a.cos() * 3.1, c.y - 1.2 + a.sin() * 3.2)
-                })
-                .collect();
-            painter.add(egui::Shape::line(pts, s));
-            painter.circle_filled(egui::pos2(c.x, c.y + 2.2), 1.1, color);
         }
     }
 }

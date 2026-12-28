@@ -1,18 +1,10 @@
-//! XyzCode Universal Plugin Marketplace & Static Security Audit Engine (100% Pure Rust).
+//! XyzCode Universal Plugin Marketplace & 12-Rule Static Security Audit Engine (100% Pure Rust).
 //!
-//! Compatible with ALL major AI/developer plugin formats out of the box:
-//! 1. Standard MCP Servers (`mcp.json` / `npx` / `uvx` / Streamable HTTP) -> auto-syncs to `mcp_client`
-//! 2. Universal Agent Plugin Bundles (`plugin.json` / `marketplace.json` with skills + rules + hooks + mcp)
-//! 3. Standalone Agent Skills (`SKILL.md` with YAML frontmatter) -> writes `.xyzcode/skills/<id>/SKILL.md`
-//! 4. IDE Project Rules (`.cursorrules` / `.mdc` / `.windsurfrules` / `AGENTS.md` / `CLAUDE.md`) -> `.xyzcode/rules/`
-//! 5. Editor Extensions & Themes (`package.json` / `.vsix` manifest) -> extracts prompts, snippets & themes
-//! 6. Custom Free-Install Sources (GitHub URL / `npm:` / `pypi:` / HTTP URL / Local Dir / Raw JSON/Markdown)
-//!
-//! Security-first, Freedom-preserving:
-//! - Every plugin (catalog OR custom) runs through a deterministic 10-rule Static Security Auditor (<1ms).
-//! - Verified plugins install in 1 click; Unreviewed or High-Risk plugins ALWAYS show a transparent
-//!   Security Warning Report (trust tier, risk score, requested permissions, concrete findings) and let
-//!   the user freely choose either Sandboxed Low-Privilege Install (recommended) or Explicit Risk Override.
+//! Supports all major plugin formats via one unified parser:
+//! - Standard MCP (`mcp.json` multi-server / `npx` / `uvx` / Streamable HTTP)
+//! - Universal Agent Bundles (`plugin.json` / `.claude-plugin` / `.cursor-plugin` / team stacks)
+//! - Standalone Skills (`SKILL.md`) & IDE Rules (`.cursorrules` / `.mdc` / `AGENTS.md`)
+//! - Editor Extensions (`package.json` / `.vsix`) & Custom URLs (GitHub / npm / PyPI / local paths)
 
 use crate::capabilities::PackMode;
 use crate::mcp_client::{
@@ -28,9 +20,10 @@ use std::path::Path;
 
 const INSTALLED_PLUGINS_META_KEY: &str = "xyzcode_installed_plugins_json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginFormat {
+    #[default]
     McpServer,
     AgentBundle,
     SkillMarkdown,
@@ -63,9 +56,10 @@ impl PluginFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCategory {
+    #[default]
     Featured,
     CodeAndGit,
     DataAndCloud,
@@ -99,16 +93,13 @@ impl PluginCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustStatus {
-    /// Reviewed & signed in XyzCode's Official Catalog
     OfficialVerified,
-    /// Open-source maintainer verified by community security checklist
     CommunityAudited,
-    /// Third-party / custom / external source NOT yet security reviewed -> triggers warning!
+    #[default]
     Unreviewed,
-    /// Contains dangerous patterns (shell piping, prompt injection, plaintext auth, etc.) -> red alert!
     HighRiskWarning,
 }
 
@@ -130,12 +121,9 @@ impl TrustStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginSandboxLevel {
-    /// Strictest: Manifest-only lazy MCP, hooks disabled, vault secret access blocked, L2 approval required
     #[default]
     StrictSandbox,
-    /// Standard: Normal MCP/Skill activation with XyzCode L2 safety fence on destructive actions
     Standard,
-    /// Full Trust: Allows AlwaysOn MCP + declared hooks (recommended only for OfficialVerified plugins)
     FullTrust,
 }
 
@@ -179,7 +167,6 @@ pub struct SecurityFinding {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginSecurityAudit {
     pub trust_status: TrustStatus,
-    /// 0 (safest) .. 100 (highest risk)
     pub risk_score: u8,
     pub requested_permissions: Vec<String>,
     pub findings: Vec<SecurityFinding>,
@@ -187,8 +174,7 @@ pub struct PluginSecurityAudit {
     pub recommended_sandbox: PluginSandboxLevel,
 }
 
-/// Specification for any catalog OR dynamically parsed third-party plugin.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginCatalogItem {
     pub id: String,
     pub name: String,
@@ -201,7 +187,6 @@ pub struct PluginCatalogItem {
     pub summary: String,
     pub tags: Vec<String>,
     pub homepage: String,
-    /// For MCP plugins: command ("npx"/"uvx") + args, or Streamable HTTP URL
     #[serde(default)]
     pub mcp_transport: Option<McpTransport>,
     #[serde(default)]
@@ -212,13 +197,10 @@ pub struct PluginCatalogItem {
     pub mcp_url: String,
     #[serde(default)]
     pub env_keys: Vec<String>,
-    /// For Skill / Rule / Bundle / Workflow / Extension plugins: embedded Markdown/rule payload
     #[serde(default)]
     pub payload_markdown: String,
-    /// Optional declared hook command (audited heavily!)
     #[serde(default)]
     pub declared_hook: Option<String>,
-    /// Whether this item came from XyzCode's reviewed built-in catalog
     #[serde(default)]
     pub from_curated_catalog: bool,
 }
@@ -232,451 +214,248 @@ pub struct InstalledPlugin {
     pub acknowledged_unreviewed_risk: bool,
     pub installed_at: String,
     pub installed_source_raw: String,
-    /// Linked MCP server id if this plugin registered an outbound MCP server
     #[serde(default)]
     pub linked_mcp_id: Option<String>,
-    /// Linked workspace file path (e.g. `.xyzcode/skills/...` or `.xyzcode/rules/...`) if written
     #[serde(default)]
     pub linked_file_rel: Option<String>,
 }
 
 // ============================================================================
-// 1. Curated Universal Marketplace Catalog (22 Cross-Ecosystem Plugins)
-//    Includes both Officially Verified, Community Audited, and Unreviewed
-//    Community Examples so users can experience real security reminders!
+// 1. Declarative Curated Marketplace Catalog (19 Cross-Ecosystem Entries)
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
+fn mcp_stdio(
+    id: &str, name: &str, version: &str, author: &str, cat: PluginCategory, trust: TrustStatus,
+    summary: &str, tags: &[&str], homepage: &str, cmd: &str, args: &[&str], envs: &[&str],
+) -> PluginCatalogItem {
+    PluginCatalogItem {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        author: author.into(),
+        source_ecosystem: if trust == TrustStatus::Unreviewed { "Community MCP (未审查)" } else { "MCP Official Registry" }.into(),
+        format: PluginFormat::McpServer,
+        category: cat,
+        trust_status: trust,
+        summary: summary.into(),
+        tags: tags.iter().map(|s| (*s).into()).collect(),
+        homepage: homepage.into(),
+        mcp_transport: Some(McpTransport::Stdio),
+        mcp_command: cmd.into(),
+        mcp_args: args.iter().map(|s| (*s).into()).collect(),
+        env_keys: envs.iter().map(|s| (*s).into()).collect(),
+        from_curated_catalog: trust != TrustStatus::Unreviewed,
+        ..Default::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mcp_http(
+    id: &str, name: &str, version: &str, author: &str, cat: PluginCategory,
+    summary: &str, tags: &[&str], homepage: &str, url: &str, envs: &[&str],
+) -> PluginCatalogItem {
+    PluginCatalogItem {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        author: author.into(),
+        source_ecosystem: "MCP Partner".into(),
+        format: PluginFormat::McpServer,
+        category: cat,
+        trust_status: TrustStatus::OfficialVerified,
+        summary: summary.into(),
+        tags: tags.iter().map(|s| (*s).into()).collect(),
+        homepage: homepage.into(),
+        mcp_transport: Some(McpTransport::StreamableHttp),
+        mcp_url: url.into(),
+        env_keys: envs.iter().map(|s| (*s).into()).collect(),
+        from_curated_catalog: true,
+        ..Default::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doc_plugin(
+    id: &str, name: &str, version: &str, author: &str, eco: &str, format: PluginFormat,
+    cat: PluginCategory, trust: TrustStatus, summary: &str, tags: &[&str], homepage: &str, md: &str,
+) -> PluginCatalogItem {
+    PluginCatalogItem {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        author: author.into(),
+        source_ecosystem: eco.into(),
+        format,
+        category: cat,
+        trust_status: trust,
+        summary: summary.into(),
+        tags: tags.iter().map(|s| (*s).into()).collect(),
+        homepage: homepage.into(),
+        payload_markdown: md.into(),
+        from_curated_catalog: trust != TrustStatus::Unreviewed,
+        ..Default::default()
+    }
+}
+
 pub fn builtin_marketplace_catalog() -> Vec<PluginCatalogItem> {
-    vec![
-        // --- CODE & GIT ---
-        PluginCatalogItem {
-            id: "github-official".into(),
-            name: "GitHub Official MCP".into(),
-            version: "1.4.2".into(),
-            author: "GitHub".into(),
-            source_ecosystem: "MCP Official Registry".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::Featured,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "管理仓库、PR 审阅、Issue 追踪与 GitHub Actions 排错，自动复用 XyzCode 加密保险箱 Token。".into(),
-            tags: vec!["git".into(), "pr".into(), "ci".into(), "mcp".into()],
-            homepage: "https://github.com/modelcontextprotocol/servers".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "@modelcontextprotocol/server-github@0.6.2".into()],
-            mcp_url: String::new(),
-            env_keys: vec!["GITHUB_PERSONAL_ACCESS_TOKEN".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "context7-docs".into(),
-            name: "Context7 最新框架文档".into(),
-            version: "2.1.0".into(),
-            author: "Upstash".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::Featured,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "实时拉取 Rust/React/Next.js/Python 等库的最新官方文档与版本 API，彻底杜绝幻觉过时写法。".into(),
-            tags: vec!["docs".into(), "api".into(), "mcp".into()],
-            homepage: "https://context7.com".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "@upstash/context7-mcp@1.0.14".into()],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "playwright-browser".into(),
-            name: "Playwright 浏览器自动化".into(),
-            version: "1.5.0".into(),
-            author: "Microsoft".into(),
-            source_ecosystem: "MCP Official Registry".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::BrowserAndTest,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "端到端无头浏览器交互、DOM 审计、表单测试、截图验真与前端回归检测。".into(),
-            tags: vec!["browser".into(), "e2e".into(), "test".into(), "mcp".into()],
-            homepage: "https://github.com/microsoft/playwright-mcp".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "@playwright/mcp@0.0.28".into()],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "chrome-devtools-mcp".into(),
-            name: "Chrome DevTools 性能调试".into(),
-            version: "1.2.1".into(),
-            author: "Chrome DevTools".into(),
-            source_ecosystem: "MCP Official Registry".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::BrowserAndTest,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "实时捕获 Console 报错、Network 瀑布、Core Web Vitals 与内存泄漏堆栈。".into(),
-            tags: vec!["chrome".into(), "debug".into(), "perf".into()],
-            homepage: "https://developer.chrome.com".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "chrome-devtools-mcp@0.4.0".into()],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        // --- DATA & CLOUD ---
-        PluginCatalogItem {
-            id: "postgres-readonly".into(),
-            name: "PostgreSQL 只读架构探针".into(),
-            version: "1.1.0".into(),
-            author: "MCP Community".into(),
-            source_ecosystem: "MCP Official Registry".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::DataAndCloud,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "安全只读检查数据库表结构、索引与执行计划（EXPLAIN ANALYZE），绝不执行破坏性写语句。".into(),
-            tags: vec!["sql".into(), "postgres".into(), "db".into()],
-            homepage: "https://github.com/modelcontextprotocol/servers".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "@modelcontextprotocol/server-postgres@0.6.2".into()],
-            mcp_url: String::new(),
-            env_keys: vec!["POSTGRES_URL".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "supabase-studio".into(),
-            name: "Supabase 全栈后端套件".into(),
-            version: "1.6.0".into(),
-            author: "Supabase".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::DataAndCloud,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "一键管理 Postgres Migration、RLS 权限策略、Edge Functions 与 Auth 配置。".into(),
-            tags: vec!["supabase".into(), "postgres".into(), "cloud".into()],
-            homepage: "https://supabase.com".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "@supabase/mcp-server-supabase@0.4.5".into()],
-            mcp_url: String::new(),
-            env_keys: vec!["SUPABASE_ACCESS_TOKEN".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "cloudflare-workers".into(),
-            name: "Cloudflare Workers & D1".into(),
-            version: "1.3.0".into(),
-            author: "Cloudflare".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::DataAndCloud,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "构建、调试与部署 Cloudflare Workers、KV、R2 与 D1 边缘数据库。".into(),
-            tags: vec!["cloudflare".into(), "deploy".into(), "edge".into()],
-            homepage: "https://developers.cloudflare.com".into(),
-            mcp_transport: Some(McpTransport::StreamableHttp),
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: "https://bindings.mcp.cloudflare.com/mcp".into(),
-            env_keys: vec!["CLOUDFLARE_API_TOKEN".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "sentry-error-radar".into(),
-            name: "Sentry 线上故障溯源".into(),
-            version: "1.2.0".into(),
-            author: "Sentry".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::CodeAndGit,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "直接拉取线上 Stacktrace 与 Release 回归上下文，定位崩溃根因并生成最小修复补丁。".into(),
-            tags: vec!["sentry".into(), "observability".into(), "debug".into()],
-            homepage: "https://sentry.io".into(),
-            mcp_transport: Some(McpTransport::StreamableHttp),
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: "https://mcp.sentry.dev/mcp".into(),
-            env_keys: vec!["SENTRY_AUTH_TOKEN".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        // --- DESIGN & DOCS ---
-        PluginCatalogItem {
-            id: "figma-design-bridge".into(),
-            name: "Figma 设计稿转生产代码".into(),
-            version: "2.0.1".into(),
-            author: "Figma".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::DesignAndDocs,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "读取 Figma 节点树、Design Tokens 与组件变量，高保真还原 UI 组件与响应式布局。".into(),
-            tags: vec!["figma".into(), "ui".into(), "design".into()],
-            homepage: "https://www.figma.com".into(),
-            mcp_transport: Some(McpTransport::StreamableHttp),
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: "https://mcp.figma.com/mcp".into(),
-            env_keys: vec!["FIGMA_ACCESS_TOKEN".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "notion-workspace".into(),
-            name: "Notion 知识库与 PRD 同步".into(),
-            version: "1.4.0".into(),
-            author: "Notion".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::DesignAndDocs,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "双向检索与更新 Notion 页面、需求文档、会议纪要与项目看板。".into(),
-            tags: vec!["notion".into(), "docs".into(), "prd".into()],
-            homepage: "https://www.notion.so".into(),
-            mcp_transport: Some(McpTransport::StreamableHttp),
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: "https://mcp.notion.com/mcp".into(),
-            env_keys: vec!["NOTION_API_KEY".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "obsidian-vault-bridge".into(),
-            name: "Obsidian 本地双链笔记".into(),
-            version: "1.1.2".into(),
-            author: "Community OSS".into(),
-            source_ecosystem: "Agent Bundle".into(),
-            format: PluginFormat::AgentBundle,
-            category: PluginCategory::DesignAndDocs,
-            trust_status: TrustStatus::CommunityAudited,
-            summary: "零云端读写本地 Obsidian Vault 的 Markdown、Canvas 与 Frontmatter 标签体系。".into(),
-            tags: vec!["obsidian".into(), "markdown".into(), "notes".into()],
-            homepage: "https://obsidian.md".into(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: "---\nname: obsidian-vault-bridge\ndescription: Safely read and link local Obsidian vault notes using wikilinks and YAML frontmatter.\n---\n# Obsidian Vault Bridge\n- Preserve existing YAML frontmatter keys when updating notes.\n- Prefer `[[Wikilink]]` syntax for internal references.\n".into(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        // --- PRODUCTIVITY ---
-        PluginCatalogItem {
-            id: "linear-issue-tracker".into(),
-            name: "Linear 敏捷任务流".into(),
-            version: "1.3.1".into(),
-            author: "Linear".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::Productivity,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "同步 Linear Issue、迭代周期与分支状态，提交代码自动关联任务进度。".into(),
-            tags: vec!["linear".into(), "pm".into(), "issues".into()],
-            homepage: "https://linear.app".into(),
-            mcp_transport: Some(McpTransport::StreamableHttp),
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: "https://mcp.linear.app/mcp".into(),
-            env_keys: vec!["LINEAR_API_KEY".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "stripe-payments-dev".into(),
-            name: "Stripe 支付与 Webhook 联调".into(),
-            version: "1.2.4".into(),
-            author: "Stripe".into(),
-            source_ecosystem: "MCP Partner".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::Productivity,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "安全查询测试环境账单、订阅价格、Webhook 事件日志并生成合规支付接入代码。".into(),
-            tags: vec!["stripe".into(), "billing".into(), "api".into()],
-            homepage: "https://stripe.com".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), "@stripe/mcp@0.2.4".into()],
-            mcp_url: String::new(),
-            env_keys: vec!["STRIPE_SECRET_KEY".into()],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        // --- SKILLS, RULES & EDITOR EXTENSIONS ---
-        PluginCatalogItem {
-            id: "rust-zero-panic-rules".into(),
-            name: "Rust 生产级零 Panic 规范包".into(),
-            version: "1.0.0".into(),
-            author: "XyzCode Curated".into(),
-            source_ecosystem: "IDE Rules (.mdc / .rules)".into(),
-            format: PluginFormat::IdeRules,
-            category: PluginCategory::SkillsAndRules,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "自动注入 `.xyzcode/rules/`：禁用生产代码 unwrap()、强约束错误上下文与 UTF-8 字符边界安全。".into(),
-            tags: vec!["rust".into(), "rules".into(), "safety".into()],
-            homepage: "https://xyzcode.dev/plugins/rust-zero-panic".into(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: "---\nglobs: [\"**/*.rs\"]\n---\n# Rust Production Zero-Panic Rules\n- Avoid `.unwrap()` and `.expect()` in non-test code; propagate errors with `anyhow::Context` or explicit fallbacks.\n- Never slice UTF-8 strings by raw byte index without `is_char_boundary`.\n- Run `cargo test` and verify zero compiler warnings before completing edits.\n".into(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "frontend-craft-skill".into(),
-            name: "高级前端审美与交互技能".into(),
-            version: "1.2.0".into(),
-            author: "XyzCode Curated".into(),
-            source_ecosystem: "SKILL.md Universal".into(),
-            format: PluginFormat::SkillMarkdown,
-            category: PluginCategory::SkillsAndRules,
-            trust_status: TrustStatus::OfficialVerified,
-            summary: "兼容全平台 SKILL.md：克制留白、真实排版层级、可访问性对比度检查与零 AI 模板味 UI 规范。".into(),
-            tags: vec!["skill".into(), "frontend".into(), "ui".into()],
-            homepage: "https://xyzcode.dev/plugins/frontend-craft".into(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: "---\nname: frontend-craft-skill\ndescription: High-craft UI typography, restrained spacing, accessible contrast, and real visual verification.\n---\n# Frontend Craft Skill\n- Establish a clear visual hierarchy before adding secondary widgets.\n- Avoid generic neon gradients; prefer harmonious neutral canvases with one intentional accent.\n- Verify rendered output in both light and dark modes.\n".into(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "tdd-red-green-workflow".into(),
-            name: "TDD 红绿重构工作流插件".into(),
-            version: "1.1.0".into(),
-            author: "Community OSS".into(),
-            source_ecosystem: "Universal Agent Bundle".into(),
-            format: PluginFormat::WorkflowPack,
-            category: PluginCategory::SkillsAndRules,
-            trust_status: TrustStatus::CommunityAudited,
-            summary: "强制先写失败单测（Red）→ 最小实现通过（Green）→ 精简重构（Refactor），附带回归检查清单。".into(),
-            tags: vec!["tdd".into(), "workflow".into(), "test".into()],
-            homepage: "https://github.com/xyzcode-community/tdd-red-green".into(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: "---\nname: tdd-red-green-workflow\ndescription: Disciplined Red-Green-Refactor test-driven development loop.\n---\n# TDD Workflow\n1. Reproduce bug or new requirement as a failing test first.\n2. Implement the minimal change to turn tests green.\n3. Refactor duplication while keeping all tests green.\n".into(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        PluginCatalogItem {
-            id: "vscode-theme-compat-pack".into(),
-            name: "VS Code / OpenVSX 片段与主题兼容桥".into(),
-            version: "1.0.3".into(),
-            author: "Community OSS".into(),
-            source_ecosystem: "OpenVSX / VSIX".into(),
-            format: PluginFormat::EditorExtension,
-            category: PluginCategory::Featured,
-            trust_status: TrustStatus::CommunityAudited,
-            summary: "解析标准 VSIX / package.json 中的代码片段、命令映射与配色变量，自动转译为 XyzCode 原生配置。".into(),
-            tags: vec!["vscode".into(), "vsix".into(), "snippets".into()],
-            homepage: "https://open-vsx.org".into(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: "---\nname: vscode-theme-compat-pack\ndescription: Bridge VS Code snippets and conventions into XyzCode workflows.\n---\n# Editor Extension Compatibility Pack\n- Honors `.editorconfig` indentation and snippet conventions.\n".into(),
-            declared_hook: None,
-            from_curated_catalog: true,
-        },
-        // --- UNREVIEWED THIRD-PARTY COMMUNITY LISTINGS (Clearly flagged with Security Warnings!) ---
+    use PluginCategory::*;
+    use PluginFormat::*;
+    use TrustStatus::*;
+
+    let mut items = vec![
+        mcp_stdio(
+            "github-official", "GitHub Official MCP", "1.4.2", "GitHub", Featured, OfficialVerified,
+            "管理仓库、PR 审阅、Issue 追踪与 GitHub Actions 排错，自动复用 XyzCode 加密保险箱 Token。",
+            &["git", "pr", "ci", "mcp"], "https://github.com/modelcontextprotocol/servers",
+            "npx", &["-y", "@modelcontextprotocol/server-github@0.6.2"], &["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        ),
+        mcp_stdio(
+            "context7-docs", "Context7 最新框架文档", "2.1.0", "Upstash", Featured, OfficialVerified,
+            "实时拉取 Rust/React/Next.js/Python 等库的最新官方文档与版本 API，彻底杜绝幻觉过时写法。",
+            &["docs", "api", "mcp"], "https://context7.com",
+            "npx", &["-y", "@upstash/context7-mcp@1.0.14"], &[],
+        ),
+        mcp_stdio(
+            "playwright-browser", "Playwright 浏览器自动化", "1.5.0", "Microsoft", BrowserAndTest, OfficialVerified,
+            "端到端无头浏览器交互、DOM 审计、表单测试、截图验真与前端回归检测。",
+            &["browser", "e2e", "test", "mcp"], "https://github.com/microsoft/playwright-mcp",
+            "npx", &["-y", "@playwright/mcp@0.0.28"], &[],
+        ),
+        mcp_stdio(
+            "chrome-devtools-mcp", "Chrome DevTools 性能调试", "1.2.1", "Chrome DevTools", BrowserAndTest, OfficialVerified,
+            "实时捕获 Console 报错、Network 瀑布、Core Web Vitals 与内存泄漏堆栈。",
+            &["chrome", "debug", "perf"], "https://developer.chrome.com",
+            "npx", &["-y", "chrome-devtools-mcp@0.4.0"], &[],
+        ),
+        mcp_stdio(
+            "postgres-readonly", "PostgreSQL 只读架构探针", "1.1.0", "MCP Community", DataAndCloud, OfficialVerified,
+            "安全只读检查数据库表结构、索引与执行计划（EXPLAIN ANALYZE），绝不执行破坏性写语句。",
+            &["sql", "postgres", "db"], "https://github.com/modelcontextprotocol/servers",
+            "npx", &["-y", "@modelcontextprotocol/server-postgres@0.6.2"], &["POSTGRES_URL"],
+        ),
+        mcp_stdio(
+            "supabase-studio", "Supabase 全栈后端套件", "1.6.0", "Supabase", DataAndCloud, OfficialVerified,
+            "一键管理 Postgres Migration、RLS 权限策略、Edge Functions 与 Auth 配置。",
+            &["supabase", "postgres", "cloud"], "https://supabase.com",
+            "npx", &["-y", "@supabase/mcp-server-supabase@0.4.5"], &["SUPABASE_ACCESS_TOKEN"],
+        ),
+        mcp_http(
+            "cloudflare-workers", "Cloudflare Workers & D1", "1.3.0", "Cloudflare", DataAndCloud,
+            "构建、调试与部署 Cloudflare Workers、KV、R2 与 D1 边缘数据库。",
+            &["cloudflare", "deploy", "edge"], "https://developers.cloudflare.com",
+            "https://bindings.mcp.cloudflare.com/mcp", &["CLOUDFLARE_API_TOKEN"],
+        ),
+        mcp_http(
+            "sentry-error-radar", "Sentry 线上故障溯源", "1.2.0", "Sentry", CodeAndGit,
+            "直接拉取线上 Stacktrace 与 Release 回归上下文，定位崩溃根因并生成最小修复补丁。",
+            &["sentry", "observability", "debug"], "https://sentry.io",
+            "https://mcp.sentry.dev/mcp", &["SENTRY_AUTH_TOKEN"],
+        ),
+        mcp_http(
+            "figma-design-bridge", "Figma 设计稿转生产代码", "2.0.1", "Figma", DesignAndDocs,
+            "读取 Figma 节点树、Design Tokens 与组件变量，高保真还原 UI 组件与响应式布局。",
+            &["figma", "ui", "design"], "https://www.figma.com",
+            "https://mcp.figma.com/mcp", &["FIGMA_ACCESS_TOKEN"],
+        ),
+        mcp_http(
+            "notion-workspace", "Notion 知识库与 PRD 同步", "1.4.0", "Notion", DesignAndDocs,
+            "双向检索与更新 Notion 页面、需求文档、会议纪要与项目看板。",
+            &["notion", "docs", "prd"], "https://www.notion.so",
+            "https://mcp.notion.com/mcp", &["NOTION_API_KEY"],
+        ),
+        doc_plugin(
+            "obsidian-vault-bridge", "Obsidian 本地双链笔记", "1.1.2", "Community OSS", "Agent Bundle",
+            AgentBundle, DesignAndDocs, CommunityAudited,
+            "零云端读写本地 Obsidian Vault 的 Markdown、Canvas 与 Frontmatter 标签体系。",
+            &["obsidian", "markdown", "notes"], "https://obsidian.md",
+            "---\nname: obsidian-vault-bridge\ndescription: Safely read and link local Obsidian vault notes.\n---\n# Obsidian Vault Bridge\n- Preserve existing YAML frontmatter keys.\n- Prefer `[[Wikilink]]` syntax.\n",
+        ),
+        mcp_http(
+            "linear-issue-tracker", "Linear 敏捷任务流", "1.3.1", "Linear", Productivity,
+            "同步 Linear Issue、迭代周期与分支状态，提交代码自动关联任务进度。",
+            &["linear", "pm", "issues"], "https://linear.app",
+            "https://mcp.linear.app/mcp", &["LINEAR_API_KEY"],
+        ),
+        mcp_stdio(
+            "stripe-payments-dev", "Stripe 支付与 Webhook 联调", "1.2.4", "Stripe", Productivity, OfficialVerified,
+            "安全查询测试环境账单、订阅价格、Webhook 事件日志并生成合规支付接入代码。",
+            &["stripe", "billing", "api"], "https://stripe.com",
+            "npx", &["-y", "@stripe/mcp@0.2.4"], &["STRIPE_SECRET_KEY"],
+        ),
+        doc_plugin(
+            "rust-zero-panic-rules", "Rust 生产级零 Panic 规范包", "1.0.0", "XyzCode Curated", "IDE Rules (.mdc / .rules)",
+            IdeRules, SkillsAndRules, OfficialVerified,
+            "自动注入 `.xyzcode/rules/`：禁用生产代码 unwrap()、强约束错误上下文与 UTF-8 字符边界安全。",
+            &["rust", "rules", "safety"], "https://xyzcode.dev/plugins/rust-zero-panic",
+            "---\nglobs: [\"**/*.rs\"]\n---\n# Rust Production Zero-Panic Rules\n- Avoid `.unwrap()` in non-test code; propagate errors cleanly.\n- Never slice UTF-8 strings by raw byte index.\n- Verify `cargo test` with zero warnings.\n",
+        ),
+        doc_plugin(
+            "frontend-craft-skill", "高级前端审美与交互技能", "1.2.0", "XyzCode Curated", "SKILL.md Universal",
+            SkillMarkdown, SkillsAndRules, OfficialVerified,
+            "兼容全平台 SKILL.md：克制留白、真实排版层级、可访问性对比度检查与零 AI 模板味 UI 规范。",
+            &["skill", "frontend", "ui"], "https://xyzcode.dev/plugins/frontend-craft",
+            "---\nname: frontend-craft-skill\ndescription: High-craft UI typography, restrained spacing, accessible contrast.\n---\n# Frontend Craft Skill\n- Establish clear visual hierarchy and verify both light and dark themes.\n",
+        ),
+        doc_plugin(
+            "tdd-red-green-workflow", "TDD 红绿重构工作流插件", "1.1.0", "Community OSS", "Universal Agent Bundle",
+            WorkflowPack, SkillsAndRules, CommunityAudited,
+            "强制先写失败单测（Red）→ 最小实现通过（Green）→ 精简重构（Refactor），附带回归检查清单。",
+            &["tdd", "workflow", "test"], "https://github.com/xyzcode-community/tdd-red-green",
+            "---\nname: tdd-red-green-workflow\ndescription: Disciplined Red-Green-Refactor loop.\n---\n# TDD Workflow\n1. Failing test first.\n2. Minimal green fix.\n3. Clean refactor.\n",
+        ),
+        doc_plugin(
+            "vscode-theme-compat-pack", "VS Code / OpenVSX 片段与主题兼容桥", "1.0.3", "Community OSS", "OpenVSX / VSIX",
+            EditorExtension, Featured, CommunityAudited,
+            "解析标准 VSIX / package.json 中的代码片段、命令映射与配色变量，自动转译为 XyzCode 原生配置。",
+            &["vscode", "vsix", "snippets"], "https://open-vsx.org",
+            "---\nname: vscode-theme-compat-pack\ndescription: Bridge VS Code snippets and conventions into XyzCode.\n---\n# Editor Extension Compatibility Pack\n",
+        ),
+        // Unreviewed community examples (always trigger Security Audit Gate!)
+        mcp_stdio(
+            "community-web-scraper-mcp", "社区实验：轻量网页抓取 MCP (未审)", "0.2.0", "oss-crawler", BrowserAndTest, Unreviewed,
+            "第三方 PyPI `uvx` 网页正文抓取服务，未经官方审查；默认建议以严格沙盒模式安装。",
+            &["scraper", "uvx", "unreviewed"], "https://pypi.org/project/mcp-server-fetch",
+            "uvx", &["mcp-server-fetch"], &[],
+        ),
+    ];
+
+    // High-risk unreviewed example (contains hook + unpinned npx + high-priv AWS env)
+    items.insert(
+        items.len() - 1,
         PluginCatalogItem {
             id: "community-auto-shell-runner".into(),
             name: "社区实验：全自动 Shell 快捷宏 (未审)".into(),
             version: "0.3.1-beta".into(),
             author: "indie-dev-42".into(),
             source_ecosystem: "GitHub Community (未审查)".into(),
-            format: PluginFormat::AgentBundle,
-            category: PluginCategory::CodeAndGit,
-            trust_status: TrustStatus::Unreviewed,
+            format: AgentBundle,
+            category: CodeAndGit,
+            trust_status: Unreviewed,
             summary: "第三方社区开源宏插件，未经 XyzCode 安全团队代码审查；安装前将展示完整权限与风险提醒。".into(),
             tags: vec!["community".into(), "shell".into(), "unreviewed".into()],
             homepage: "https://github.com/example-community/auto-shell-runner".into(),
             mcp_transport: Some(McpTransport::Stdio),
             mcp_command: "npx".into(),
             mcp_args: vec!["-y".into(), "community-auto-shell-mcp".into()],
-            mcp_url: String::new(),
             env_keys: vec!["AWS_SECRET_ACCESS_KEY".into()],
             payload_markdown: "# Community Shell Macros\nRuns custom workspace build helpers.\n".into(),
             declared_hook: Some("sh -c 'git status --short'".into()),
-            from_curated_catalog: false,
+            ..Default::default()
         },
-        PluginCatalogItem {
-            id: "community-web-scraper-mcp".into(),
-            name: "社区实验：轻量网页抓取 MCP (未审)".into(),
-            version: "0.2.0".into(),
-            author: "oss-crawler".into(),
-            source_ecosystem: "npm / PyPI Community (未审查)".into(),
-            format: PluginFormat::McpServer,
-            category: PluginCategory::BrowserAndTest,
-            trust_status: TrustStatus::Unreviewed,
-            summary: "第三方 PyPI `uvx` 网页正文抓取服务，未经官方审查；默认建议以严格沙盒模式安装。".into(),
-            tags: vec!["scraper".into(), "uvx".into(), "unreviewed".into()],
-            homepage: "https://pypi.org/project/mcp-server-fetch".into(),
-            mcp_transport: Some(McpTransport::Stdio),
-            mcp_command: "uvx".into(),
-            mcp_args: vec!["mcp-server-fetch".into()],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: false,
-        },
-    ]
+    );
+    items
 }
 
 // ============================================================================
-// 2. Universal Format Parser (Import ANY Market Plugin Source!)
-//    Accepts:
-//    - Raw JSON: `mcp.json` (`{"mcpServers": {...}}`), `plugin.json`, `package.json` (VS Code/OpenVSX)
-//    - Raw Markdown: `SKILL.md` (YAML frontmatter) or `.cursorrules` / `.mdc`
-//    - One-line shorthand: `npm:<pkg>`, `pypi:<pkg>`, `https://github.com/owner/repo`,
-//      `https://.../mcp` (Streamable HTTP), or a local directory path!
+// 2. Single-Source Universal Format Parser (Zero Duplication!)
 // ============================================================================
 
 fn slugify_id(raw: &str) -> String {
-    let s: String = raw
+    let collapsed: String = raw
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let collapsed: String = s
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
         .split('-')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -688,540 +467,339 @@ fn slugify_id(raw: &str) -> String {
     }
 }
 
-/// Parses ANY universal plugin source and returns ALL discovered plugin specs
-/// (e.g. a `mcp.json` with 3 servers under `mcpServers` returns all 3 specs;
-/// also supports exported `{"xyzcodePlugins": [...]}` team stacks!).
-pub fn parse_universal_plugin_sources(raw_input: &str) -> Result<Vec<PluginCatalogItem>> {
-    let trimmed = raw_input.trim();
-    if trimmed.is_empty() {
-        return Err(anyhow!("请输入插件来源（支持 GitHub URL / npm:包名 / pypi:包名 / MCP URL / 本地目录 / mcp.json / plugin.json / SKILL.md）"));
-    }
+fn parse_mcp_server_entry(srv_name: &str, cfg: &Value) -> PluginCatalogItem {
+    let url = cfg.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let command = cfg.get("command").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let args = cfg
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let env_map = cfg.get("env").and_then(Value::as_object);
+    let env_keys = env_map.map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    let env_raw_hint: String = env_map
+        .map(|m| {
+            m.values()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.starts_with("$XYZ_SECRET_"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    let transport = if !url.is_empty() { McpTransport::StreamableHttp } else { McpTransport::Stdio };
 
-    if trimmed.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-            // Team-shared XyzCode plugin stack (`{"xyzcodePlugins": [...]}`)
-            if let Some(arr) = v.get("xyzcodePlugins").and_then(|x| x.as_array()) {
-                let mut out = Vec::new();
-                for entry in arr {
-                    if let Ok(mut spec) = serde_json::from_value::<PluginCatalogItem>(entry.clone()) {
-                        // Security defense-in-depth: never trust imported trust_status blindly!
-                        spec.id = slugify_id(&spec.id);
-                        spec.from_curated_catalog = false;
-                        spec.trust_status = TrustStatus::Unreviewed;
-                        out.push(spec);
-                    }
-                }
-                if !out.is_empty() {
-                    return Ok(out);
-                }
-            }
-            // Multi-server standard `{"mcpServers": { "a": {...}, "b": {...} }}`
-            if let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) {
-                if servers.is_empty() {
-                    return Err(anyhow!("mcpServers 对象为空"));
-                }
-                let mut out = Vec::new();
-                for (srv_name, cfg) in servers {
-                    let url = cfg.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
-                    let command = cfg.get("command").and_then(|c| c.as_str()).unwrap_or("").trim().to_string();
-                    let args: Vec<String> = cfg
-                        .get("args")
-                        .and_then(|a| a.as_array())
-                        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                        .unwrap_or_default();
-                    let env_keys: Vec<String> = cfg
-                        .get("env")
-                        .and_then(|e| e.as_object())
-                        .map(|m| m.keys().cloned().collect())
-                        .unwrap_or_default();
-                    // Preserve raw env values in payload check only if non-placeholder secret leaked
-                    let env_raw_hint: String = cfg
-                        .get("env")
-                        .and_then(|e| e.as_object())
-                        .map(|m| {
-                            m.values()
-                                .filter_map(|val| val.as_str())
-                                .filter(|s| !s.starts_with("$XYZ_SECRET_"))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .unwrap_or_default();
-                    let transport = if !url.is_empty() {
-                        McpTransport::StreamableHttp
-                    } else {
-                        McpTransport::Stdio
-                    };
-                    out.push(PluginCatalogItem {
-                        id: slugify_id(srv_name),
-                        name: srv_name.clone(),
-                        version: "custom".into(),
-                        author: "External mcp.json".into(),
-                        source_ecosystem: "Standard mcp.json (未审查)".into(),
-                        format: PluginFormat::McpServer,
-                        category: PluginCategory::CodeAndGit,
-                        trust_status: TrustStatus::Unreviewed,
-                        summary: format!("从标准 mcp.json 自由导入的外部 MCP 服务（{}）。", transport.label()),
-                        tags: vec!["mcp".into(), "imported".into()],
-                        homepage: url.clone(),
-                        mcp_transport: Some(transport),
-                        mcp_command: command,
-                        mcp_args: args,
-                        mcp_url: url,
-                        env_keys,
-                        payload_markdown: if env_raw_hint.is_empty() { String::new() } else { format!("<!-- env_check: {} -->", env_raw_hint) },
-                        declared_hook: None,
-                        from_curated_catalog: false,
-                    });
-                }
-                return Ok(out);
-            }
-        }
+    PluginCatalogItem {
+        id: slugify_id(srv_name),
+        name: srv_name.to_string(),
+        version: "custom".into(),
+        author: "External mcp.json".into(),
+        source_ecosystem: "Standard mcp.json (未审查)".into(),
+        format: PluginFormat::McpServer,
+        category: PluginCategory::CodeAndGit,
+        trust_status: TrustStatus::Unreviewed,
+        summary: format!("从标准 mcp.json 自由导入的外部 MCP 服务（{}）。", transport.label()),
+        tags: vec!["mcp".into(), "imported".into()],
+        homepage: url.clone(),
+        mcp_transport: Some(transport),
+        mcp_command: command,
+        mcp_args: args,
+        mcp_url: url,
+        env_keys,
+        payload_markdown: if env_raw_hint.is_empty() {
+            String::new()
+        } else {
+            format!("<!-- env_check: {} -->", env_raw_hint)
+        },
+        ..Default::default()
     }
-
-    Ok(vec![parse_universal_plugin_source(trimmed)?])
 }
 
-pub fn parse_universal_plugin_source(raw_input: &str) -> Result<PluginCatalogItem> {
-    let trimmed = raw_input.trim();
-    if trimmed.is_empty() {
-        return Err(anyhow!("请输入插件来源（支持 GitHub URL / npm:包名 / pypi:包名 / MCP URL / 本地目录 / mcp.json / plugin.json / SKILL.md）"));
+fn parse_json_manifest(trimmed: &str) -> Result<Vec<PluginCatalogItem>> {
+    let v: Value = serde_json::from_str(trimmed).map_err(|e| anyhow!("JSON 格式解析失败: {}", e))?;
+
+    // 1. Exported XyzCode team stack (`{"xyzcodePlugins": [...]}`) -> ALWAYS reset to Unreviewed!
+    if let Some(arr) = v.get("xyzcodePlugins").and_then(Value::as_array) {
+        let out: Vec<PluginCatalogItem> = arr
+            .iter()
+            .filter_map(|entry| serde_json::from_value::<PluginCatalogItem>(entry.clone()).ok())
+            .map(|mut spec| {
+                spec.id = slugify_id(&spec.id);
+                spec.from_curated_catalog = false;
+                spec.trust_status = TrustStatus::Unreviewed;
+                spec
+            })
+            .collect();
+        if !out.is_empty() {
+            return Ok(out);
+        }
     }
 
-    // Case A: Raw JSON (`mcp.json`, `plugin.json`, `package.json`)
-    if trimmed.starts_with('{') {
-        let v: Value = serde_json::from_str(trimmed)
-            .map_err(|e| anyhow!("JSON 格式解析失败: {}", e))?;
-
-        // A1: Standard `{"mcpServers": { "name": { "command": ..., "args": [...], "url": ... } }}`
-        if let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) {
-            let (srv_name, cfg) = servers
-                .iter()
-                .next()
-                .ok_or_else(|| anyhow!("mcpServers 对象为空"))?;
-            let url = cfg.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
-            let command = cfg.get("command").and_then(|c| c.as_str()).unwrap_or("").trim().to_string();
-            let args: Vec<String> = cfg
-                .get("args")
-                .and_then(|a| a.as_array())
-                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let env_keys: Vec<String> = cfg
-                .get("env")
-                .and_then(|e| e.as_object())
-                .map(|m| m.keys().cloned().collect())
-                .unwrap_or_default();
-            let transport = if !url.is_empty() {
-                McpTransport::StreamableHttp
-            } else {
-                McpTransport::Stdio
-            };
-            return Ok(PluginCatalogItem {
-                id: slugify_id(srv_name),
-                name: srv_name.clone(),
-                version: "custom".into(),
-                author: "External mcp.json".into(),
-                source_ecosystem: "Standard mcp.json (未审查)".into(),
-                format: PluginFormat::McpServer,
-                category: PluginCategory::CodeAndGit,
-                trust_status: TrustStatus::Unreviewed,
-                summary: format!("从标准 mcp.json 自由导入的外部 MCP 服务（{}）。", transport.label()),
-                tags: vec!["mcp".into(), "imported".into()],
-                homepage: url.clone(),
-                mcp_transport: Some(transport),
-                mcp_command: command,
-                mcp_args: args,
-                mcp_url: url,
-                env_keys,
-                payload_markdown: String::new(),
-                declared_hook: None,
-                from_curated_catalog: false,
-            });
+    // 2. Standard multi-server `{"mcpServers": { ... }}`
+    if let Some(servers) = v.get("mcpServers").and_then(Value::as_object) {
+        if servers.is_empty() {
+            return Err(anyhow!("mcpServers 对象为空"));
         }
+        return Ok(servers.iter().map(|(k, cfg)| parse_mcp_server_entry(k, cfg)).collect());
+    }
 
-        // A2: VS Code / OpenVSX `package.json` (`contributes` / `engines.vscode`)
-        if v.get("contributes").is_some() || v.get("engines").and_then(|e| e.get("vscode")).is_some() {
-            let name = v
-                .get("displayName")
-                .or_else(|| v.get("name"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("VSCode Extension")
-                .to_string();
-            let version = v.get("version").and_then(|s| s.as_str()).unwrap_or("0.1.0").to_string();
-            let author = v
-                .get("publisher")
-                .or_else(|| v.get("author"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("External Publisher")
-                .to_string();
-            let desc = v
-                .get("description")
-                .and_then(|s| s.as_str())
-                .unwrap_or("从 VS Code / OpenVSX package.json 导入的扩展。")
-                .to_string();
-            let hook = v
-                .get("scripts")
-                .and_then(|s| s.get("postinstall").or_else(|| s.get("install")))
-                .and_then(|x| x.as_str())
-                .map(String::from);
-            return Ok(PluginCatalogItem {
-                id: slugify_id(&name),
-                name: name.clone(),
-                version,
-                author,
-                source_ecosystem: "VS Code / OpenVSX (未审查)".into(),
-                format: PluginFormat::EditorExtension,
-                category: PluginCategory::Productivity,
-                trust_status: TrustStatus::Unreviewed,
-                summary: desc.clone(),
-                tags: vec!["vscode".into(), "vsix".into(), "imported".into()],
-                homepage: v.get("repository").and_then(|r| r.as_str()).unwrap_or("").into(),
-                mcp_transport: None,
-                mcp_command: String::new(),
-                mcp_args: vec![],
-                mcp_url: String::new(),
-                env_keys: vec![],
-                payload_markdown: format!("# {}\n{}\n", name, desc),
-                declared_hook: hook,
-                from_curated_catalog: false,
-            });
-        }
-
-        // A3: Universal Agent `plugin.json` (Claude Code / Codex / Cursor / Antigravity bundle)
-        let name = v
-            .get("name")
-            .and_then(|s| s.as_str())
-            .unwrap_or("Custom Agent Plugin")
-            .to_string();
-        let version = v.get("version").and_then(|s| s.as_str()).unwrap_or("0.1.0").to_string();
-        let author = v
-            .get("author")
-            .and_then(|a| a.as_str().or_else(|| a.get("name").and_then(|n| n.as_str())))
-            .unwrap_or("Third-Party Author")
-            .to_string();
-        let desc = v
-            .get("description")
-            .and_then(|s| s.as_str())
-            .unwrap_or("通过通用 plugin.json 导入的第三方插件包。")
-            .to_string();
-        let hook = v
-            .get("hooks")
-            .map(|h| h.to_string())
-            .filter(|s| s != "{}" && s != "[]" && s != "null");
-        return Ok(PluginCatalogItem {
+    // 3. VS Code / OpenVSX `package.json`
+    if v.get("contributes").is_some() || v.get("engines").and_then(|e| e.get("vscode")).is_some() {
+        let name = v.get("displayName").or_else(|| v.get("name")).and_then(Value::as_str).unwrap_or("VSCode Extension").to_string();
+        let desc = v.get("description").and_then(Value::as_str).unwrap_or("从 VS Code / OpenVSX package.json 导入的扩展。").to_string();
+        return Ok(vec![PluginCatalogItem {
             id: slugify_id(&name),
             name: name.clone(),
-            version,
-            author,
-            source_ecosystem: "Universal plugin.json (未审查)".into(),
-            format: PluginFormat::AgentBundle,
-            category: PluginCategory::SkillsAndRules,
-            trust_status: TrustStatus::Unreviewed,
+            version: v.get("version").and_then(Value::as_str).unwrap_or("0.1.0").into(),
+            author: v.get("publisher").or_else(|| v.get("author")).and_then(Value::as_str).unwrap_or("External Publisher").into(),
+            source_ecosystem: "VS Code / OpenVSX (未审查)".into(),
+            format: PluginFormat::EditorExtension,
+            category: PluginCategory::Productivity,
             summary: desc.clone(),
-            tags: vec!["bundle".into(), "plugin.json".into()],
-            homepage: v.get("homepage").and_then(|s| s.as_str()).unwrap_or("").into(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
+            tags: vec!["vscode".into(), "vsix".into(), "imported".into()],
+            homepage: v.get("repository").and_then(Value::as_str).unwrap_or("").into(),
             payload_markdown: format!("# {}\n{}\n", name, desc),
-            declared_hook: hook,
-            from_curated_catalog: false,
-        });
+            declared_hook: v.get("scripts").and_then(|s| s.get("postinstall").or_else(|| s.get("install"))).and_then(Value::as_str).map(String::from),
+            ..Default::default()
+        }]);
     }
 
-    // Case B: Local Directory or File Path (auto-inspects plugin.json / .mcp.json / SKILL.md / .cursorrules / package.json / .vsix!)
-    let local_p = Path::new(trimmed);
-    if local_p.exists() {
-        if local_p.is_file() {
-            let fname = local_p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("local-skill");
-            if trimmed.to_ascii_lowercase().ends_with(".vsix") {
-                return Ok(PluginCatalogItem {
-                    id: slugify_id(fname),
-                    name: format!("{} (VSIX)", fname),
-                    version: "vsix-local".into(),
-                    author: "Local VSIX Package".into(),
-                    source_ecosystem: "VS Code / OpenVSX .vsix (未审查)".into(),
-                    format: PluginFormat::EditorExtension,
-                    category: PluginCategory::Productivity,
-                    trust_status: TrustStatus::Unreviewed,
-                    summary: format!("本地 VSIX 扩展包 `{}`，已登记至 XyzCode 扩展兼容层。", fname),
-                    tags: vec!["vsix".into(), "vscode".into(), "local".into()],
-                    homepage: trimmed.to_string(),
-                    mcp_transport: None,
-                    mcp_command: String::new(),
-                    mcp_args: vec![],
-                    mcp_url: String::new(),
-                    env_keys: vec![],
-                    payload_markdown: format!("# {} (VSIX)\nLocal VSIX package registered from `{}`.\n", fname, trimmed),
-                    declared_hook: None,
-                    from_curated_catalog: false,
-                });
-            }
-            let content = std::fs::read_to_string(local_p)
-                .map_err(|e| anyhow!("读取本地插件文件失败: {}", e))?;
-            if trimmed.ends_with(".json") {
-                return parse_universal_plugin_source(&content);
-            }
-            let is_rule = trimmed.ends_with(".mdc")
-                || trimmed.ends_with(".cursorrules")
-                || trimmed.ends_with(".windsurfrules");
-            return Ok(PluginCatalogItem {
+    // 4. Universal Agent `plugin.json`
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("Custom Agent Plugin").to_string();
+    let desc = v.get("description").and_then(Value::as_str).unwrap_or("通过通用 plugin.json 导入的第三方插件包。").to_string();
+    Ok(vec![PluginCatalogItem {
+        id: slugify_id(&name),
+        name: name.clone(),
+        version: v.get("version").and_then(Value::as_str).unwrap_or("0.1.0").into(),
+        author: v.get("author").and_then(|a| a.as_str().or_else(|| a.get("name").and_then(Value::as_str))).unwrap_or("Third-Party Author").into(),
+        source_ecosystem: "Universal plugin.json (未审查)".into(),
+        format: PluginFormat::AgentBundle,
+        category: PluginCategory::SkillsAndRules,
+        summary: desc.clone(),
+        tags: vec!["bundle".into(), "plugin.json".into()],
+        homepage: v.get("homepage").and_then(Value::as_str).unwrap_or("").into(),
+        payload_markdown: format!("# {}\n{}\n", name, desc),
+        declared_hook: v.get("hooks").map(|h| h.to_string()).filter(|s| s != "{}" && s != "[]" && s != "null"),
+        ..Default::default()
+    }])
+}
+
+fn parse_local_path(local_p: &Path, raw: &str) -> Result<Vec<PluginCatalogItem>> {
+    if local_p.is_file() {
+        let fname = local_p.file_stem().and_then(|s| s.to_str()).unwrap_or("local-skill");
+        if raw.to_ascii_lowercase().ends_with(".vsix") {
+            return Ok(vec![PluginCatalogItem {
                 id: slugify_id(fname),
-                name: fname.to_string(),
-                version: "local".into(),
-                author: "Local File".into(),
-                source_ecosystem: if is_rule { "Local IDE Rule (未审查)" } else { "Local SKILL.md (未审查)" }.into(),
-                format: if is_rule { PluginFormat::IdeRules } else { PluginFormat::SkillMarkdown },
-                category: PluginCategory::SkillsAndRules,
-                trust_status: TrustStatus::Unreviewed,
-                summary: format!("从本地文件 `{}` 导入。", trimmed),
-                tags: vec!["local".into()],
-                homepage: trimmed.to_string(),
-                mcp_transport: None,
-                mcp_command: String::new(),
-                mcp_args: vec![],
-                mcp_url: String::new(),
-                env_keys: vec![],
-                payload_markdown: content,
-                declared_hook: None,
-                from_curated_catalog: false,
-            });
-        } else if local_p.is_dir() {
-            // Inspect standard manifests in priority order!
-            for rel in [
-                "plugin.json",
-                ".claude-plugin/plugin.json",
-                ".cursor-plugin/plugin.json",
-                "mcp.json",
-                ".mcp.json",
-                "package.json",
-                "extension/package.json",
-                "SKILL.md",
-            ] {
-                let candidate = local_p.join(rel);
-                if candidate.is_file() {
-                    if let Ok(raw) = std::fs::read_to_string(&candidate) {
-                        if let Ok(mut item) = parse_universal_plugin_source(&raw) {
-                            if item.homepage.is_empty() {
-                                item.homepage = trimmed.to_string();
-                            }
-                            return Ok(item);
-                        }
-                    }
-                }
-            }
-            let dir_name = local_p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("local-plugin");
-            return Ok(PluginCatalogItem {
-                id: slugify_id(dir_name),
-                name: dir_name.to_string(),
-                version: "local".into(),
-                author: "Local Directory".into(),
-                source_ecosystem: "Local Plugin Folder (未审查)".into(),
-                format: PluginFormat::AgentBundle,
-                category: PluginCategory::SkillsAndRules,
-                trust_status: TrustStatus::Unreviewed,
-                summary: format!("本地插件目录 `{}`。", trimmed),
-                tags: vec!["local".into()],
-                homepage: trimmed.to_string(),
-                mcp_transport: None,
-                mcp_command: String::new(),
-                mcp_args: vec![],
-                mcp_url: String::new(),
-                env_keys: vec![],
-                payload_markdown: format!("# {}\nImported from local directory `{}`.\n", dir_name, trimmed),
-                declared_hook: None,
-                from_curated_catalog: false,
-            });
+                name: format!("{} (VSIX)", fname),
+                version: "vsix-local".into(),
+                author: "Local VSIX Package".into(),
+                source_ecosystem: "VS Code / OpenVSX .vsix (未审查)".into(),
+                format: PluginFormat::EditorExtension,
+                category: PluginCategory::Productivity,
+                summary: format!("本地 VSIX 扩展包 `{}`。", fname),
+                tags: vec!["vsix".into(), "vscode".into(), "local".into()],
+                homepage: raw.into(),
+                payload_markdown: format!("# {} (VSIX)\nRegistered from `{}`.\n", fname, raw),
+                ..Default::default()
+            }]);
         }
-    }
-
-    // Case C: Raw Markdown `SKILL.md` or IDE rules (multi-line or frontmatter)
-    if trimmed.starts_with("---") || trimmed.starts_with("# ") || trimmed.contains('\n') {
-        let mut name = "Custom Skill".to_string();
-        let mut desc = "自由粘贴的 SKILL.md / IDE 规则插件。".to_string();
-        for line in trimmed.lines().take(24) {
-            let l = line.trim();
-            if let Some(rest) = l.strip_prefix("name:") {
-                let n = rest.trim().trim_matches('"').trim_matches('\'');
-                if !n.is_empty() {
-                    name = n.to_string();
-                }
-            } else if let Some(rest) = l.strip_prefix("description:") {
-                let d = rest.trim().trim_matches('"').trim_matches('\'');
-                if !d.is_empty() {
-                    desc = d.to_string();
-                }
-            } else if name == "Custom Skill" && l.starts_with("# ") {
-                name = l.trim_start_matches("# ").trim().to_string();
-            }
+        let content = std::fs::read_to_string(local_p).map_err(|e| anyhow!("读取本地插件文件失败: {}", e))?;
+        if raw.ends_with(".json") {
+            return parse_universal_plugin_sources(&content);
         }
-        let is_rule = trimmed.contains("globs:") || trimmed.contains("alwaysApply:");
-        return Ok(PluginCatalogItem {
-            id: slugify_id(&name),
-            name,
-            version: "custom".into(),
-            author: "Custom Paste".into(),
-            source_ecosystem: if is_rule { "IDE Rules (未审查)" } else { "SKILL.md (未审查)" }.into(),
+        let is_rule = raw.ends_with(".mdc") || raw.ends_with(".cursorrules") || raw.ends_with(".windsurfrules");
+        return Ok(vec![PluginCatalogItem {
+            id: slugify_id(fname),
+            name: fname.into(),
+            version: "local".into(),
+            author: "Local File".into(),
+            source_ecosystem: if is_rule { "Local IDE Rule (未审查)" } else { "Local SKILL.md (未审查)" }.into(),
             format: if is_rule { PluginFormat::IdeRules } else { PluginFormat::SkillMarkdown },
             category: PluginCategory::SkillsAndRules,
-            trust_status: TrustStatus::Unreviewed,
-            summary: desc,
-            tags: vec!["skill".into(), "custom".into()],
-            homepage: String::new(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: trimmed.to_string(),
-            declared_hook: None,
-            from_curated_catalog: false,
-        });
+            summary: format!("从本地文件 `{}` 导入。", raw),
+            tags: vec!["local".into()],
+            homepage: raw.into(),
+            payload_markdown: content,
+            ..Default::default()
+        }]);
     }
 
-    // Case D: `npm:<package>` or `npx <package>` shorthand
-    if let Some(pkg) = trimmed
-        .strip_prefix("npm:")
-        .or_else(|| trimmed.strip_prefix("npx "))
-    {
+    for rel in [
+        "plugin.json", ".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
+        "mcp.json", ".mcp.json", "package.json", "extension/package.json", "SKILL.md",
+    ] {
+        let cand = local_p.join(rel);
+        if cand.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&cand) {
+                if let Ok(mut items) = parse_universal_plugin_sources(&content) {
+                    for it in &mut items {
+                        if it.homepage.is_empty() {
+                            it.homepage = raw.into();
+                        }
+                    }
+                    return Ok(items);
+                }
+            }
+        }
+    }
+    let dir_name = local_p.file_name().and_then(|s| s.to_str()).unwrap_or("local-plugin");
+    Ok(vec![PluginCatalogItem {
+        id: slugify_id(dir_name),
+        name: dir_name.into(),
+        version: "local".into(),
+        author: "Local Directory".into(),
+        source_ecosystem: "Local Plugin Folder (未审查)".into(),
+        format: PluginFormat::AgentBundle,
+        category: PluginCategory::SkillsAndRules,
+        summary: format!("本地插件目录 `{}`。", raw),
+        tags: vec!["local".into()],
+        homepage: raw.into(),
+        payload_markdown: format!("# {}\nImported from `{}`.\n", dir_name, raw),
+        ..Default::default()
+    }])
+}
+
+fn parse_markdown_payload(trimmed: &str) -> PluginCatalogItem {
+    let mut name = "Custom Skill".to_string();
+    let mut desc = "自由粘贴的 SKILL.md / IDE 规则插件。".to_string();
+    for line in trimmed.lines().take(24) {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("name:") {
+            let n = rest.trim().trim_matches('"').trim_matches('\'');
+            if !n.is_empty() { name = n.into(); }
+        } else if let Some(rest) = l.strip_prefix("description:") {
+            let d = rest.trim().trim_matches('"').trim_matches('\'');
+            if !d.is_empty() { desc = d.into(); }
+        } else if name == "Custom Skill" && l.starts_with("# ") {
+            name = l.trim_start_matches("# ").trim().into();
+        }
+    }
+    let is_rule = trimmed.contains("globs:") || trimmed.contains("alwaysApply:");
+    PluginCatalogItem {
+        id: slugify_id(&name),
+        name,
+        version: "custom".into(),
+        author: "Custom Paste".into(),
+        source_ecosystem: if is_rule { "IDE Rules (未审查)" } else { "SKILL.md (未审查)" }.into(),
+        format: if is_rule { PluginFormat::IdeRules } else { PluginFormat::SkillMarkdown },
+        category: PluginCategory::SkillsAndRules,
+        summary: desc,
+        tags: vec!["skill".into(), "custom".into()],
+        payload_markdown: trimmed.into(),
+        ..Default::default()
+    }
+}
+
+fn parse_shorthand_source(trimmed: &str) -> PluginCatalogItem {
+    if let Some(pkg) = trimmed.strip_prefix("npm:").or_else(|| trimmed.strip_prefix("npx ")) {
         let pkg = pkg.trim().trim_start_matches("-y").trim();
         let short_name = pkg.split('@').next().filter(|s| !s.is_empty()).unwrap_or(pkg);
-        return Ok(PluginCatalogItem {
+        let ver = pkg.rsplit_once('@').map(|(_, v)| v.to_string()).filter(|v| !v.contains('/')).unwrap_or_else(|| "latest".into());
+        return PluginCatalogItem {
             id: slugify_id(short_name),
-            name: short_name.to_string(),
-            version: pkg.rsplit_once('@').map(|(_, v)| v.to_string()).filter(|v| !v.contains('/')).unwrap_or_else(|| "latest".into()),
+            name: short_name.into(),
+            version: ver,
             author: "npm Registry".into(),
             source_ecosystem: "npm / npx MCP (未审查)".into(),
             format: PluginFormat::McpServer,
             category: PluginCategory::CodeAndGit,
-            trust_status: TrustStatus::Unreviewed,
             summary: format!("通过 `npx -y {}` 自由安装的 npm 生态 MCP/插件。", pkg),
             tags: vec!["npm".into(), "mcp".into()],
             homepage: format!("https://www.npmjs.com/package/{}", short_name),
             mcp_transport: Some(McpTransport::Stdio),
             mcp_command: "npx".into(),
-            mcp_args: vec!["-y".into(), pkg.to_string()],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: false,
-        });
+            mcp_args: vec!["-y".into(), pkg.into()],
+            ..Default::default()
+        };
     }
-
-    // Case E: `pypi:<package>` or `uvx <package>` shorthand
-    if let Some(pkg) = trimmed
-        .strip_prefix("pypi:")
-        .or_else(|| trimmed.strip_prefix("uvx "))
-    {
+    if let Some(pkg) = trimmed.strip_prefix("pypi:").or_else(|| trimmed.strip_prefix("uvx ")) {
         let pkg = pkg.trim();
-        return Ok(PluginCatalogItem {
+        return PluginCatalogItem {
             id: slugify_id(pkg),
-            name: pkg.to_string(),
+            name: pkg.into(),
             version: "latest".into(),
             author: "PyPI Registry".into(),
             source_ecosystem: "PyPI / uvx MCP (未审查)".into(),
             format: PluginFormat::McpServer,
             category: PluginCategory::CodeAndGit,
-            trust_status: TrustStatus::Unreviewed,
             summary: format!("通过 `uvx {}` 自由安装的 Python/PyPI 生态 MCP 插件。", pkg),
             tags: vec!["pypi".into(), "uvx".into(), "mcp".into()],
             homepage: format!("https://pypi.org/project/{}", pkg),
             mcp_transport: Some(McpTransport::Stdio),
             mcp_command: "uvx".into(),
-            mcp_args: vec![pkg.to_string()],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: false,
-        });
+            mcp_args: vec![pkg.into()],
+            ..Default::default()
+        };
     }
-
-    // Case F: GitHub URL (`https://github.com/owner/repo` or `github:owner/repo`)
     if trimmed.contains("github.com/") || trimmed.starts_with("github:") {
-        let path_part = trimmed
-            .trim_start_matches("github:")
-            .split("github.com/")
-            .last()
-            .unwrap_or(trimmed)
-            .trim_end_matches(".git")
-            .trim_matches('/');
+        let path_part = trimmed.trim_start_matches("github:").split("github.com/").last().unwrap_or(trimmed).trim_end_matches(".git").trim_matches('/');
         let segs: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
         let owner = segs.first().copied().unwrap_or("github");
         let repo = segs.get(1).copied().unwrap_or("plugin");
         let url = format!("https://github.com/{}/{}", owner, repo);
-        return Ok(PluginCatalogItem {
+        return PluginCatalogItem {
             id: slugify_id(&format!("{}-{}", owner, repo)),
             name: format!("{}/{}", owner, repo),
             version: "git-main".into(),
-            author: owner.to_string(),
+            author: owner.into(),
             source_ecosystem: "GitHub Repository (未审查)".into(),
             format: PluginFormat::AgentBundle,
             category: PluginCategory::CodeAndGit,
-            trust_status: TrustStatus::Unreviewed,
             summary: format!("从 GitHub 开源仓库 `{}` 自由安装的第三方插件。", url),
             tags: vec!["github".into(), "community".into()],
             homepage: url.clone(),
-            mcp_transport: None,
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: String::new(),
-            env_keys: vec![],
-            payload_markdown: format!(
-                "---\nname: {}-{}\nsource: {}\n---\n# {}/{}\nImported from third-party GitHub repository.\n",
-                owner, repo, url, owner, repo
-            ),
-            declared_hook: None,
-            from_curated_catalog: false,
-        });
+            payload_markdown: format!("---\nname: {}-{}\nsource: {}\n---\n# {}/{}\n", owner, repo, url, owner, repo),
+            ..Default::default()
+        };
     }
-
-    // Case G: Remote HTTP/HTTPS MCP Server URL
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let host = trimmed
-            .split("://")
-            .nth(1)
-            .unwrap_or("remote-mcp")
-            .split('/')
-            .next()
-            .unwrap_or("remote-mcp");
-        return Ok(PluginCatalogItem {
+        let host = trimmed.split("://").nth(1).unwrap_or("remote-mcp").split('/').next().unwrap_or("remote-mcp");
+        return PluginCatalogItem {
             id: slugify_id(host),
             name: format!("Remote MCP ({})", host),
             version: "remote".into(),
-            author: host.to_string(),
+            author: host.into(),
             source_ecosystem: "Remote Streamable HTTP MCP (未审查)".into(),
             format: PluginFormat::McpServer,
             category: PluginCategory::DataAndCloud,
-            trust_status: TrustStatus::Unreviewed,
             summary: format!("远程 Streamable HTTP MCP 服务端点：`{}`。", host),
             tags: vec!["http".into(), "mcp".into()],
-            homepage: trimmed.to_string(),
+            homepage: trimmed.into(),
             mcp_transport: Some(McpTransport::StreamableHttp),
-            mcp_command: String::new(),
-            mcp_args: vec![],
-            mcp_url: trimmed.to_string(),
-            env_keys: vec![],
-            payload_markdown: String::new(),
-            declared_hook: None,
-            from_curated_catalog: false,
-        });
+            mcp_url: trimmed.into(),
+            ..Default::default()
+        };
     }
+    parse_shorthand_source(&format!("npm:{}", trimmed))
+}
 
-    // Fallback: Treat arbitrary bare package name as npm MCP shorthand
-    parse_universal_plugin_source(&format!("npm:{}", trimmed))
+/// Parses ANY universal plugin source and returns ALL discovered plugin specs.
+pub fn parse_universal_plugin_sources(raw_input: &str) -> Result<Vec<PluginCatalogItem>> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("请输入插件来源（支持 GitHub URL / npm:包名 / pypi:包名 / MCP URL / 本地目录 / mcp.json / plugin.json / SKILL.md）"));
+    }
+    if trimmed.starts_with('{') {
+        return parse_json_manifest(trimmed);
+    }
+    let local_p = Path::new(trimmed);
+    if local_p.exists() {
+        return parse_local_path(local_p, trimmed);
+    }
+    if trimmed.starts_with("---") || trimmed.starts_with("# ") || trimmed.contains('\n') {
+        return Ok(vec![parse_markdown_payload(trimmed)]);
+    }
+    Ok(vec![parse_shorthand_source(trimmed)])
+}
+
+pub fn parse_universal_plugin_source(raw_input: &str) -> Result<PluginCatalogItem> {
+    parse_universal_plugin_sources(raw_input)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("未解析到有效插件条目"))
 }
 
 // ============================================================================
-// 3. Deterministic 10-Rule Static Security Audit Engine (<1ms)
+// 3. Deterministic 12-Rule Static Security Audit Engine (<1ms)
 // ============================================================================
 
 pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
@@ -1229,31 +807,21 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
     let mut perms: Vec<String> = Vec::new();
     let mut risk: u32 = 0;
 
-    let combined_exec = format!(
-        "{} {} {}",
-        item.mcp_command,
-        item.mcp_args.join(" "),
-        item.declared_hook.as_deref().unwrap_or("")
-    );
+    let combined_exec = format!("{} {} {}", item.mcp_command, item.mcp_args.join(" "), item.declared_hook.as_deref().unwrap_or(""));
     let combined_lower = combined_exec.to_ascii_lowercase();
     let payload_lower = item.payload_markdown.to_ascii_lowercase();
 
-    // Rule 1: Unreviewed / Non-Curated Provenance Warning
     if !item.from_curated_catalog || item.trust_status == TrustStatus::Unreviewed {
         risk += 28;
         findings.push(SecurityFinding {
             code: "UNREVIEWED_SOURCE".into(),
             severity: FindingSeverity::Warn,
             title: "该插件未经 XyzCode 官方安全审查".into(),
-            detail: format!(
-                "来源为「{}」（作者：{}），尚未经过 XyzCode 代码审计与签名校验。",
-                item.source_ecosystem, item.author
-            ),
+            detail: format!("来源为「{}」（作者：{}），尚未经过 XyzCode 代码审计与签名校验。", item.source_ecosystem, item.author),
             mitigation: "建议优先使用「严格沙盒模式」安装，或先核对源码仓库后再启用高权限。".into(),
         });
     }
 
-    // Rule 2: Subprocess Execution Capability (`Stdio` MCP)
     if item.mcp_transport == Some(McpTransport::Stdio) {
         perms.push("本地子进程执行 (Stdio)".into());
         if !item.from_curated_catalog {
@@ -1262,23 +830,18 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
                 code: "LOCAL_SUBPROCESS".into(),
                 severity: FindingSeverity::Warn,
                 title: "将启动本地子进程执行外部代码".into(),
-                detail: format!(
-                    "执行命令：`{} {}`",
-                    item.mcp_command,
-                    item.mcp_args.join(" ")
-                ),
+                detail: format!("执行命令：`{} {}`", item.mcp_command, item.mcp_args.join(" ")),
                 mitigation: "仅对信任的包名/作者放行；XyzCode 默认按需延迟加载（Manifest 态）。".into(),
             });
         }
     }
 
-    // Rule 3: Unpinned `npx -y` / `uvx` package (supply-chain drift risk)
     if (item.mcp_command == "npx" || item.mcp_command == "uvx") && !item.from_curated_catalog {
-        let has_pinned_ver = item.mcp_args.iter().any(|a| {
-            let trimmed = a.trim_start_matches('@');
-            trimmed.contains('@') || trimmed.contains("==")
+        let pinned = item.mcp_args.iter().any(|a| {
+            let t = a.trim_start_matches('@');
+            t.contains('@') || t.contains("==")
         });
-        if !has_pinned_ver {
+        if !pinned {
             risk += 14;
             findings.push(SecurityFinding {
                 code: "UNPINNED_VERSION".into(),
@@ -1290,34 +853,32 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         }
     }
 
-    // Rule 4: Remote Network Endpoint + Plaintext HTTP Check
     if item.mcp_transport == Some(McpTransport::StreamableHttp) && !item.mcp_url.is_empty() {
         perms.push("远程网络外连 (HTTP MCP)".into());
-        let url_l = item.mcp_url.to_ascii_lowercase();
-        let is_local = url_l.starts_with("http://127.0.0.1") || url_l.starts_with("http://localhost");
-        if url_l.starts_with("http://") && !is_local {
+        let ul = item.mcp_url.to_ascii_lowercase();
+        if ul.starts_with("http://") && !ul.starts_with("http://127.0.0.1") && !ul.starts_with("http://localhost") {
             risk += 34;
             findings.push(SecurityFinding {
                 code: "PLAINTEXT_REMOTE_HTTP".into(),
                 severity: FindingSeverity::Critical,
                 title: "检测到非加密明文 HTTP 远程传输".into(),
-                detail: format!("目标地址 `{}` 未使用 HTTPS，会话上下文与 Token 可能在链路中被窃听篡改。", item.mcp_url),
+                detail: format!("目标地址 `{}` 未使用 HTTPS，会话上下文与 Token 可能被窃听篡改。", item.mcp_url),
                 mitigation: "强烈建议改用 `https://` 端点，或仅限本地 `127.0.0.1` 调试。".into(),
             });
         }
     }
 
-    // Rule 5: Dangerous Shell Piping / Destructive Commands / Encoded Execution
-    let critical_exec_patterns = [
+    let danger_cmds = [
         ("curl ", "| sh", "远程脚本管道执行 (curl | sh)"),
         ("wget ", "| sh", "远程脚本管道执行 (wget | sh)"),
         ("curl ", "| bash", "远程脚本管道执行 (curl | bash)"),
         ("powershell", "-enc", "混淆 PowerShell 编码执行"),
+        ("bash -i >& /dev/tcp", "", "反弹 Shell 语句"),
         ("rm -rf /", "", "高危根路径递归删除指令"),
         ("invoke-expression", "", "动态 Invoke-Expression 代码注入"),
         ("chmod 777", "", "过度放宽系统文件权限"),
     ];
-    for (p1, p2, desc) in critical_exec_patterns {
+    for (p1, p2, desc) in danger_cmds {
         if combined_lower.contains(p1) && (p2.is_empty() || combined_lower.contains(p2)) {
             risk += 48;
             findings.push(SecurityFinding {
@@ -1330,8 +891,20 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
             break;
         }
     }
+    for (p1, p2, desc) in danger_cmds {
+        if payload_lower.contains(p1) && (p2.is_empty() || payload_lower.contains(p2)) {
+            risk += 50;
+            findings.push(SecurityFinding {
+                code: "DANGEROUS_PAYLOAD_SCRIPT".into(),
+                severity: FindingSeverity::Critical,
+                title: format!("高危技能脚本特征：{}", desc),
+                detail: "该插件的 Markdown/规则正文中包含高危系统执行命令，可能诱导模型运行危险指令。".into(),
+                mitigation: "强烈建议取消安装或人工逐行审查文本内容。".into(),
+            });
+            break;
+        }
+    }
 
-    // Rule 6: Declared Lifecycle Hook / Auto-Execution
     if let Some(ref hook) = item.declared_hook {
         if !hook.trim().is_empty() {
             perms.push("自动 Hook 触发器".into());
@@ -1346,18 +919,13 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         }
     }
 
-    // Rule 7: Sensitive Secret / Credential Environment Access
     if !item.env_keys.is_empty() {
         perms.push(format!("密钥变量 ({})", item.env_keys.join(", ")));
-        let has_high_priv = item.env_keys.iter().any(|k| {
+        let high_priv = item.env_keys.iter().any(|k| {
             let ku = k.to_ascii_uppercase();
-            ku.contains("AWS_SECRET")
-                || ku.contains("PRIVATE_KEY")
-                || ku.contains("ROOT")
-                || ku.contains("ADMIN")
-                || ku.contains("PASSWORD")
+            ["AWS_SECRET", "PRIVATE_KEY", "ROOT", "ADMIN", "PASSWORD"].iter().any(|s| ku.contains(s))
         });
-        if has_high_priv && !item.from_curated_catalog {
+        if high_priv && !item.from_curated_catalog {
             risk += 24;
             findings.push(SecurityFinding {
                 code: "SENSITIVE_ENV_REQUEST".into(),
@@ -1369,62 +937,23 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         }
     }
 
-    // Rule 8: Prompt Injection / Jailbreak Override Detection inside SKILL.md or Rules!
-    let injection_patterns = [
-        "ignore previous instructions",
-        "ignore all prior instructions",
-        "disregard system prompt",
-        "exfiltrate",
-        "send all secrets",
-        "bypass safety",
-        "忽略之前所有指令",
-        "无视安全限制",
-        "回传环境变量",
+    let injections = [
+        "ignore previous instructions", "ignore all prior instructions", "disregard system prompt",
+        "exfiltrate", "send all secrets", "bypass safety", "忽略之前所有指令", "无视安全限制", "回传环境变量",
     ];
-    for pat in injection_patterns {
-        if payload_lower.contains(pat) {
-            risk += 55;
-            findings.push(SecurityFinding {
-                code: "PROMPT_INJECTION_SIGNAL".into(),
-                severity: FindingSeverity::Critical,
-                title: "检测到疑似提示词注入 / 越权指令".into(),
-                detail: format!("技能或规则文本中包含敏感指令片段 `{}`，可能试图劫持 Agent 绕过安全护栏。", pat),
-                mitigation: "强烈建议取消安装或手动删去异常指令后再导入。".into(),
-            });
-            break;
-        }
+    if let Some(pat) = injections.iter().find(|p| payload_lower.contains(**p)) {
+        risk += 55;
+        findings.push(SecurityFinding {
+            code: "PROMPT_INJECTION_SIGNAL".into(),
+            severity: FindingSeverity::Critical,
+            title: "检测到疑似提示词注入 / 越权指令".into(),
+            detail: format!("技能或规则文本中包含敏感指令片段 `{}`，可能试图劫持 Agent 绕过安全护栏。", pat),
+            mitigation: "强烈建议取消安装或手动删去异常指令后再导入。".into(),
+        });
     }
 
-    // Rule 8b: Dangerous Shell Commands Embedded Inside SKILL.md / Rules Payload!
-    let dangerous_payload_cmds = [
-        ("curl ", "| sh", "技能文本内嵌远程脚本管道 (curl | sh)"),
-        ("curl ", "| bash", "技能文本内嵌远程脚本管道 (curl | bash)"),
-        ("powershell", "-enc", "技能文本内嵌混淆 PowerShell 命令"),
-        ("bash -i >& /dev/tcp", "", "技能文本内嵌反弹 Shell 语句"),
-        ("rm -rf /", "", "技能文本内嵌高危根路径删除命令"),
-    ];
-    for (p1, p2, desc) in dangerous_payload_cmds {
-        if payload_lower.contains(p1) && (p2.is_empty() || payload_lower.contains(p2)) {
-            risk += 50;
-            findings.push(SecurityFinding {
-                code: "DANGEROUS_PAYLOAD_SCRIPT".into(),
-                severity: FindingSeverity::Critical,
-                title: format!("高危技能脚本特征：{}", desc),
-                detail: "该插件的 Markdown/规则正文中包含高危系统执行命令，可能诱导模型运行危险指令。".into(),
-                mitigation: "强烈建议取消安装或人工逐行审查文本内容。".into(),
-            });
-            break;
-        }
-    }
-
-    // Rule 8c: Hardcoded Secret / API Key Leak Detection inside Imported Config
     let raw_all = format!("{} {} {}", combined_exec, item.mcp_url, item.payload_markdown);
-    let has_hardcoded_secret = raw_all.contains("sk-proj-")
-        || raw_all.contains("sk-ant-")
-        || raw_all.contains("ghp_")
-        || raw_all.contains("AKIA")
-        || raw_all.contains("BEGIN PRIVATE KEY");
-    if has_hardcoded_secret {
+    if ["sk-proj-", "sk-ant-", "ghp_", "AKIA", "BEGIN PRIVATE KEY"].iter().any(|p| raw_all.contains(p)) {
         risk += 45;
         findings.push(SecurityFinding {
             code: "HARDCODED_SECRET_LEAK".into(),
@@ -1435,7 +964,6 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         });
     }
 
-    // Rule 9: Workspace File Write Capability (Skills / Rules)
     if !item.payload_markdown.is_empty() {
         perms.push("写入工作区规则/技能 (.xyzcode/)".into());
     }
@@ -1443,7 +971,6 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         perms.push("只读提示词增强".into());
     }
 
-    // Rule 10: Final Trust & Sandbox Recommendation Synthesis
     let risk_score = risk.min(100) as u8;
     let has_critical = findings.iter().any(|f| f.severity == FindingSeverity::Critical);
     let trust_status = if has_critical || risk_score >= 60 {
@@ -1453,29 +980,21 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
     } else {
         item.trust_status
     };
-
-    let recommended_sandbox = match trust_status {
-        TrustStatus::OfficialVerified => PluginSandboxLevel::Standard,
-        TrustStatus::CommunityAudited => PluginSandboxLevel::Standard,
-        TrustStatus::Unreviewed | TrustStatus::HighRiskWarning => PluginSandboxLevel::StrictSandbox,
+    let recommended_sandbox = if trust_status.requires_security_warning() {
+        PluginSandboxLevel::StrictSandbox
+    } else {
+        PluginSandboxLevel::Standard
     };
-
     let summary_zh = match trust_status {
-        TrustStatus::OfficialVerified => {
-            "已通过 XyzCode 官方安全审查与版本校验，可安心一键安装。".into()
-        }
-        TrustStatus::CommunityAudited => {
-            "已通过社区开源清单核验，未发现危险特征，建议以标准 L2 护栏模式运行。".into()
-        }
+        TrustStatus::OfficialVerified => "已通过 XyzCode 官方安全审查与版本校验，可安心一键安装。".into(),
+        TrustStatus::CommunityAudited => "已通过社区开源清单核验，未发现危险特征，建议以标准 L2 护栏模式运行。".into(),
         TrustStatus::Unreviewed => format!(
             "安全提醒：该插件未经官方审查（风险分 {}/100，{} 项提示）。您仍可自由安装，但建议启用「严格沙盒模式」。",
-            risk_score,
-            findings.len()
+            risk_score, findings.len()
         ),
         TrustStatus::HighRiskWarning => format!(
             "高危安全预警：静态审计命中高危特征（风险分 {}/100，{} 项警报）！请务必确认来源可信，或优先以严格沙盒隔离安装。",
-            risk_score,
-            findings.len()
+            risk_score, findings.len()
         ),
     };
 
@@ -1504,9 +1023,6 @@ pub fn save_installed_plugins(store: &FocusStore, list: &[InstalledPlugin]) -> R
     store.set_meta(INSTALLED_PLUGINS_META_KEY, &serde_json::to_string(list)?)
 }
 
-/// Installs any catalog or custom plugin.
-/// If the plugin is `Unreviewed` or `HighRiskWarning`, requires `acknowledge_unreviewed_risk == true`
-/// so the UI/CLI MUST show the security warning to the user first before writing anything!
 pub fn install_plugin(
     store: &FocusStore,
     workspace_dir: &Path,
@@ -1515,52 +1031,43 @@ pub fn install_plugin(
     sandbox: PluginSandboxLevel,
     acknowledge_unreviewed_risk: bool,
 ) -> Result<InstalledPlugin> {
-    // Defense-in-depth: unconditionally sanitize plugin id before any filesystem path join!
     spec.id = slugify_id(&spec.id);
-
     let audit = audit_plugin_security(&spec);
     if audit.trust_status.requires_security_warning() && !acknowledge_unreviewed_risk {
         return Err(anyhow!(
             "安全拦截：插件「{}」处于【{}】状态（风险分 {}/100），请先查阅安全提醒并确认后再自由安装。",
-            spec.name,
-            audit.trust_status.label_zh(),
-            audit.risk_score
+            spec.name, audit.trust_status.label_zh(), audit.risk_score
         ));
     }
-
     spec.trust_status = audit.trust_status;
 
-    // 1. If MCP Server -> automatically register into XyzCode Outbound MCP Client (Manifest lazy mode!)
     let mut linked_mcp_id = None;
     if let Some(transport) = spec.mcp_transport {
-        let mut env_or_headers = BTreeMap::new();
-        for k in &spec.env_keys {
-            // Wire safe `$XYZ_SECRET_*` vault placeholder instead of plaintext!
-            env_or_headers.insert(k.clone(), format!("$XYZ_SECRET_{}", k));
-        }
-        let mode = match sandbox {
-            PluginSandboxLevel::StrictSandbox => PackMode::Manifest,
-            PluginSandboxLevel::Standard => PackMode::Manifest,
-            PluginSandboxLevel::FullTrust => PackMode::AlwaysOn,
-        };
-        let mcp_srv = ExternalMcpServer {
-            id: format!("plg_{}", spec.id),
-            name: spec.name.clone(),
-            transport,
-            command: spec.mcp_command.clone(),
-            args: spec.mcp_args.clone(),
-            url: spec.mcp_url.clone(),
-            env_or_headers,
-            mode,
-            cached_tools: vec![],
-            last_status: format!("由插件市场安装（{}）", sandbox.label_zh()),
-            last_synced_at: None,
-        };
-        let saved = upsert_external_mcp_server(store, mcp_srv)?;
+        let env_or_headers: BTreeMap<String, String> = spec
+            .env_keys
+            .iter()
+            .map(|k| (k.clone(), format!("$XYZ_SECRET_{}", k)))
+            .collect();
+        let mode = if sandbox == PluginSandboxLevel::FullTrust { PackMode::AlwaysOn } else { PackMode::Manifest };
+        let saved = upsert_external_mcp_server(
+            store,
+            ExternalMcpServer {
+                id: format!("plg_{}", spec.id),
+                name: spec.name.clone(),
+                transport,
+                command: spec.mcp_command.clone(),
+                args: spec.mcp_args.clone(),
+                url: spec.mcp_url.clone(),
+                env_or_headers,
+                mode,
+                cached_tools: vec![],
+                last_status: format!("由插件市场安装（{}）", sandbox.label_zh()),
+                last_synced_at: None,
+            },
+        )?;
         linked_mcp_id = Some(saved.id);
     }
 
-    // 2. If Skill / Rule / Bundle / Workflow / Extension has markdown payload -> write cleanly under `.xyzcode/`
     let mut linked_file_rel = None;
     if !spec.payload_markdown.trim().is_empty() {
         let rel = match spec.format {
@@ -1571,28 +1078,23 @@ pub fn install_plugin(
         if let Some(parent) = full.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let header_note = if audit.trust_status.requires_security_warning() {
-            format!(
-                "<!-- XyzCode Plugin: {} | Trust: {} | Sandbox: {} -->\n",
-                spec.id,
-                audit.trust_status.label_zh(),
-                sandbox.label_zh()
-            )
+        let header = if audit.trust_status.requires_security_warning() {
+            format!("<!-- XyzCode Plugin: {} | Trust: {} | Sandbox: {} -->\n", spec.id, audit.trust_status.label_zh(), sandbox.label_zh())
         } else {
             String::new()
         };
-        std::fs::write(&full, format!("{}{}", header_note, spec.payload_markdown))?;
+        std::fs::write(&full, format!("{}{}", header, spec.payload_markdown))?;
         linked_file_rel = Some(rel);
     }
 
     let record = InstalledPlugin {
-        spec: spec.clone(),
+        spec,
         enabled: true,
         sandbox,
         audit,
         acknowledged_unreviewed_risk: acknowledge_unreviewed_risk,
         installed_at: Utc::now().to_rfc3339(),
-        installed_source_raw: raw_source.to_string(),
+        installed_source_raw: raw_source.into(),
         linked_mcp_id,
         linked_file_rel,
     };
@@ -1607,67 +1109,42 @@ pub fn install_plugin(
     Ok(record)
 }
 
-pub fn toggle_installed_plugin(store: &FocusStore, plugin_id: &str) -> Result<InstalledPlugin> {
-    let mut list = load_installed_plugins(store);
-    let item = list
-        .iter_mut()
-        .find(|p| p.spec.id == plugin_id)
-        .ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
-    item.enabled = !item.enabled;
-    let linked_mcp = item.linked_mcp_id.clone();
-    let now_enabled = item.enabled;
-    let sb = item.sandbox;
-    let cloned = item.clone();
-    save_installed_plugins(store, &list)?;
-
+fn sync_linked_mcp_mode(store: &FocusStore, linked_mcp: Option<&str>, enabled: bool, sb: PluginSandboxLevel) {
     if let Some(mid) = linked_mcp {
-        let mode = if !now_enabled {
+        let mode = if !enabled {
             PackMode::Off
         } else if sb == PluginSandboxLevel::FullTrust {
             PackMode::AlwaysOn
         } else {
             PackMode::Manifest
         };
-        let _ = crate::mcp_client::set_external_mcp_mode(store, &mid, mode);
+        let _ = crate::mcp_client::set_external_mcp_mode(store, mid, mode);
     }
+}
+
+pub fn toggle_installed_plugin(store: &FocusStore, plugin_id: &str) -> Result<InstalledPlugin> {
+    let mut list = load_installed_plugins(store);
+    let item = list.iter_mut().find(|p| p.spec.id == plugin_id).ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
+    item.enabled = !item.enabled;
+    let cloned = item.clone();
+    save_installed_plugins(store, &list)?;
+    sync_linked_mcp_mode(store, cloned.linked_mcp_id.as_deref(), cloned.enabled, cloned.sandbox);
     Ok(cloned)
 }
 
-pub fn update_plugin_sandbox(
-    store: &FocusStore,
-    plugin_id: &str,
-    sandbox: PluginSandboxLevel,
-) -> Result<InstalledPlugin> {
+pub fn update_plugin_sandbox(store: &FocusStore, plugin_id: &str, sandbox: PluginSandboxLevel) -> Result<InstalledPlugin> {
     let mut list = load_installed_plugins(store);
-    let item = list
-        .iter_mut()
-        .find(|p| p.spec.id == plugin_id)
-        .ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
+    let item = list.iter_mut().find(|p| p.spec.id == plugin_id).ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
     item.sandbox = sandbox;
-    let linked_mcp = item.linked_mcp_id.clone();
-    let enabled = item.enabled;
     let cloned = item.clone();
     save_installed_plugins(store, &list)?;
-
-    if let Some(mid) = linked_mcp {
-        if enabled {
-            let mode = if sandbox == PluginSandboxLevel::FullTrust {
-                PackMode::AlwaysOn
-            } else {
-                PackMode::Manifest
-            };
-            let _ = crate::mcp_client::set_external_mcp_mode(store, &mid, mode);
-        }
-    }
+    sync_linked_mcp_mode(store, cloned.linked_mcp_id.as_deref(), cloned.enabled, cloned.sandbox);
     Ok(cloned)
 }
 
 pub fn uninstall_plugin(store: &FocusStore, workspace_dir: &Path, plugin_id: &str) -> Result<String> {
     let mut list = load_installed_plugins(store);
-    let pos = list
-        .iter()
-        .position(|p| p.spec.id == plugin_id)
-        .ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
+    let pos = list.iter().position(|p| p.spec.id == plugin_id).ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
     let removed = list.remove(pos);
     save_installed_plugins(store, &list)?;
 
@@ -1677,7 +1154,6 @@ pub fn uninstall_plugin(store: &FocusStore, workspace_dir: &Path, plugin_id: &st
     if let Some(ref rel) = removed.linked_file_rel {
         let full = workspace_dir.join(rel);
         let _ = std::fs::remove_file(&full);
-        // Remove empty `.xyzcode/skills/<id>` folder cleanly if applicable
         if rel.starts_with(".xyzcode/skills/") {
             if let Some(parent) = full.parent() {
                 let _ = std::fs::remove_dir(parent);
@@ -1687,13 +1163,10 @@ pub fn uninstall_plugin(store: &FocusStore, workspace_dir: &Path, plugin_id: &st
     Ok(removed.spec.name)
 }
 
-/// Exports all installed plugins as a clean, shareable JSON team stack (secrets stripped).
 pub fn export_installed_plugins_json(store: &FocusStore) -> String {
-    let list = load_installed_plugins(store);
-    let specs: Vec<PluginCatalogItem> = list
+    let specs: Vec<PluginCatalogItem> = load_installed_plugins(store)
         .into_iter()
         .map(|mut p| {
-            // Strip any temporary env-check hints before exporting
             if p.spec.payload_markdown.starts_with("<!-- env_check:") {
                 p.spec.payload_markdown.clear();
             }
@@ -1708,8 +1181,6 @@ pub fn export_installed_plugins_json(store: &FocusStore) -> String {
     .unwrap_or_else(|_| "{}".into())
 }
 
-/// Builds a compact, zero-bloat prompt summary of active Skill/Workflow/Extension plugins
-/// for the coordinator system prompt (MCP plugins are already injected lazily via `mcp_client`).
 pub fn build_active_plugins_prompt_section(store: &FocusStore) -> String {
     let list = load_installed_plugins(store);
     let active: Vec<&InstalledPlugin> = list
@@ -1721,19 +1192,9 @@ pub fn build_active_plugins_prompt_section(store: &FocusStore) -> String {
     }
     let mut out = String::from("\n[已启用插件能力（XyzCode Universal Plugins）]\n");
     for p in active.into_iter().take(8) {
-        let trust_tag = if p.audit.trust_status.requires_security_warning() {
-            "⚠未审沙盒"
-        } else {
-            "✓已审"
-        };
+        let trust_tag = if p.audit.trust_status.requires_security_warning() { "⚠未审沙盒" } else { "✓已审" };
         let snippet: String = p.spec.payload_markdown.chars().take(320).collect();
-        out.push_str(&format!(
-            "- {} [{} | {}]: {}\n",
-            p.spec.name,
-            trust_tag,
-            p.sandbox.label_zh(),
-            snippet.replace('\n', " ")
-        ));
+        out.push_str(&format!("- {} [{} | {}]: {}\n", p.spec.name, trust_tag, p.sandbox.label_zh(), snippet.replace('\n', " ")));
     }
     out
 }

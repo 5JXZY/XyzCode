@@ -389,68 +389,6 @@ impl FocusDeckApp {
             ui.add_space(4.0);
         }
 
-        // Collapsible Execution Tuning Popover Strip (toggled by `调参 ▾`)
-        if self.show_composer_params {
-            Frame::NONE
-                .fill(p.card)
-                .corner_radius(CornerRadius::same(10))
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .inner_margin(Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
-                        let cur_spec = self.orch.default_compute_spec();
-                        let compact_prof = match cur_spec.profile {
-                            ComputeProfile::FsDirect => "算力: L0 直连",
-                            ComputeProfile::LocalShell => "算力: L1 终端",
-                            ComputeProfile::IsolatedWorktree => "算力: L2 隔离",
-                            ComputeProfile::RemoteSshGpu => "算力: L3 远端",
-                        };
-                        if btn_ghost(ui, p, &format!("{} ▾", compact_prof)).clicked() {
-                            let next_prof = match cur_spec.profile {
-                                ComputeProfile::FsDirect => ComputeProfile::LocalShell,
-                                ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
-                                ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
-                                ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
-                            };
-                            let next_spec = ComputeSpec {
-                                profile: next_prof,
-                                remote_target: cur_spec.remote_target,
-                                ssh_jump_host: cur_spec.ssh_jump_host,
-                                gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
-                            };
-                            let _ = self.orch.set_default_compute_spec(&next_spec);
-                            self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
-                        }
-
-                        let cur_effort = self.orch.reasoning_effort();
-                        if btn_ghost(ui, p, &format!("推理: {} ▾", cur_effort.label())).clicked() {
-                            let next_eff = cur_effort.next();
-                            let _ = self.orch.set_reasoning_effort(next_eff);
-                            self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
-                        }
-
-                        let pii_on = self.orch.pii_shield_enabled();
-                        if btn_ghost(ui, p, if pii_on { "隐私脱敏: 开 ●" } else { "隐私脱敏: 关" }).clicked() {
-                            self.show_pii_popover = !self.show_pii_popover;
-                        }
-
-                        let cur_steps = self.orch.max_agent_steps();
-                        if btn_ghost(ui, p, &format!("最大步数: {} ▾", cur_steps)).clicked() {
-                            let next_steps = match cur_steps {
-                                0..=15 => 25,
-                                16..=25 => 40,
-                                26..=40 => 60,
-                                _ => 15,
-                            };
-                            let _ = self.orch.set_max_agent_steps(next_steps);
-                            self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
-                        }
-                    });
-                });
-            ui.add_space(4.0);
-        }
-
         // Dedicated In-Composer Plain-Language Cognitive Lens Popover (`✦ 思维 ▾`)
         if self.show_composer_lenses {
             let lens_st = self.orch.active_cognitive_lenses();
@@ -889,7 +827,6 @@ impl FocusDeckApp {
                         if att_btn.on_hover_text("附加图片、剪贴板截图、屏幕截屏或派发隔离任务").clicked() {
                             self.show_composer_attach = !self.show_composer_attach;
                             if self.show_composer_attach {
-                                self.show_composer_params = false;
                                 self.show_composer_lenses = false;
                             }
                         }
@@ -1159,7 +1096,6 @@ impl FocusDeckApp {
                             {
                                 self.show_composer_lenses = !self.show_composer_lenses;
                                 if self.show_composer_lenses {
-                                    self.show_composer_params = false;
                                     self.show_composer_attach = false;
                                 }
                             }

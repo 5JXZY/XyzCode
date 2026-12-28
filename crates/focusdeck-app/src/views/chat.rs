@@ -289,7 +289,7 @@ impl FocusDeckApp {
             let extra = (if self.lens_popover_quick_compound { 38.0 } else { 0.0 })
                 + (if self.lens_popover_ablation_line.is_some() { 26.0 } else { 0.0 });
             416.0 + extra
-        } else if self.show_composer_params || self.show_composer_attach {
+        } else if self.show_composer_attach {
             38.0
         } else {
             0.0
