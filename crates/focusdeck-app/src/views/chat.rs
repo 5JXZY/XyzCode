@@ -586,12 +586,23 @@ impl FocusDeckApp {
                                         .response
                                         .interact(Sense::click())
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if resp.hovered() {
+                                    let hov_t = cols[idx].ctx().animate_bool_with_time(resp.id.with("sh"), resp.hovered(), 0.14);
+                                    if hov_t > 0.01 {
                                         cols[idx].painter().rect_stroke(
                                             card.response.rect,
                                             CornerRadius::same(12),
-                                            Stroke::new(1.2_f32, p.accent),
+                                            Stroke::new(
+                                                1.2_f32,
+                                                Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), (hov_t * 210.0) as u8),
+                                            ),
                                             egui::StrokeKind::Inside,
+                                        );
+                                        cols[idx].painter().text(
+                                            egui::pos2(card.response.rect.right() - 12.0, card.response.rect.top() + 18.0),
+                                            egui::Align2::RIGHT_CENTER,
+                                            "→",
+                                            egui::FontId::proportional(12.0),
+                                            Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), (hov_t * 235.0) as u8),
                                         );
                                     }
                                     if resp.clicked() {

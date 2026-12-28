@@ -24,8 +24,8 @@ mod workflows;
 use crate::state::{FocusDeckApp, InspectorTab, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    app_rail_icon_btn, btn_ghost, btn_primary_kbd, btn_secondary, floating_toast, hairline_divider,
-    chrome_pane_tab, pill_badge, NavIcon, Tone,
+    app_rail_icon_btn, btn_ghost, btn_primary_kbd, btn_secondary, floating_toast_with_progress,
+    hairline_divider, chrome_pane_tab, pill_badge, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Stroke, Vec2};
 use focusdeck_core::tools::{desktop::paste_clipboard_image_attachment, load_image_attachment};
@@ -432,8 +432,9 @@ impl eframe::App for FocusDeckApp {
                 }
                 ctx.data_mut(|d| d.remove::<(String, f64)>(timer_id));
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64((4.25 - elapsed).max(0.1)));
-                if floating_toast(ctx, &p, &msg) {
+                let rem_ratio = ((4.2 - elapsed) / 4.2).clamp(0.0, 1.0) as f32;
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                if floating_toast_with_progress(ctx, &p, &msg, rem_ratio) {
                     if let Ok(mut t) = self.toast.lock() {
                         *t = None;
                     }

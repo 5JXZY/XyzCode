@@ -4,10 +4,10 @@ use crate::state::{FocusDeckApp, InspectorTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_accent, btn_ghost, extract_file_line_refs, hairline_divider, chrome_icon_action,
-    chrome_user_bubble, chrome_worker_update_card, paint_chrome_spinner, pill_badge,
-    rich_markdown_block, NavIcon, Tone,
+    chrome_user_bubble, chrome_worker_update_card, paint_chrome_spinner, paint_shimmer_bar,
+    pill_badge, rich_markdown_block, NavIcon, Tone,
 };
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
 use focusdeck_core::tools::desktop::reveal_in_file_manager;
 use focusdeck_core::types::{ChatMessage, PlanStep, Task, TaskStatus};
@@ -528,53 +528,104 @@ impl FocusDeckApp {
             let live_tools = self.orch.live_tool_calls.lock().map(|s| s.clone()).unwrap_or_default();
             let beat = self.orch.live_heartbeat.lock().map(|s| s.clone()).unwrap_or_default();
             let t_now = ui.input(|i| i.time);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                paint_chrome_spinner(ui.painter(), r.center(), 5.0, p.accent, t_now);
-                ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg).strong().size(12.0));
-            });
-            if !live_steps.is_empty() {
-                ui.add_space(5.0);
-                render_plan_steps_card(ui, p, &live_steps, true);
-            }
-            if !live_reason.is_empty() {
-                ui.add_space(4.0);
-                Frame::NONE
-                    .fill(p.card_elevated)
-                    .corner_radius(CornerRadius::same(8))
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(9, 5))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("深度思考中…").color(p.fg_subtle).strong().size(10.6));
-                        let tail: String = live_reason.chars().rev().take(360).collect::<String>().chars().rev().collect();
-                        ui.label(RichText::new(tail).color(p.fg_subtle).size(10.6));
-                    });
-            }
-            if !live_tools.is_empty() {
-                ui.add_space(4.0);
-                for lt in live_tools.iter().rev().take(5).rev() {
-                    ui.horizontal(|ui| {
-                        if lt.status == "running" {
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            paint_chrome_spinner(ui.painter(), r.center(), 3.6, p.warning, t_now);
-                            ui.label(RichText::new(format!("{} (执行中…)", lt.name)).monospace().color(p.fg).size(11.0));
-                        } else {
-                            let c = if lt.status == "done" { p.success } else { p.danger };
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 3.0, c);
+            Frame::NONE
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(12))
+                .stroke(Stroke::new(1.0_f32, p.accent_border))
+                .shadow(egui::Shadow {
+                    offset: [0, 3],
+                    blur: 14,
+                    spread: 0,
+                    color: if p.is_dark {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 72)
+                    } else {
+                        Color32::from_rgba_unmultiplied(13, 148, 136, 14)
+                    },
+                })
+                .inner_margin(Margin::symmetric(14, 11))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let card_w = ui.available_width();
+                        ui.set_width(card_w);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            paint_chrome_spinner(ui.painter(), r.center(), 6.2, p.accent, t_now);
                             ui.label(
-                                RichText::new(format!("{} · {}ms", lt.name, lt.duration_ms))
-                                    .monospace()
-                                    .color(p.fg_muted)
-                                    .size(10.8),
+                                RichText::new(if beat.is_empty() { "正在深度思考与规划…" } else { &beat })
+                                    .color(p.fg)
+                                    .strong()
+                                    .size(12.2),
                             );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                pill_badge(ui, p, "Esc 停止", Tone::Neutral);
+                            });
+                        });
+
+                        if !live_steps.is_empty() {
+                            ui.add_space(7.0);
+                            render_plan_steps_card(ui, p, &live_steps, true);
+                        }
+                        if !live_reason.is_empty() {
+                            ui.add_space(6.0);
+                            Frame::NONE
+                                .fill(p.card_elevated)
+                                .corner_radius(CornerRadius::same(8))
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new("深度思考链").color(p.accent_fg).strong().size(10.6));
+                                    let tail: String = live_reason.chars().rev().take(360).collect::<String>().chars().rev().collect();
+                                    ui.label(RichText::new(tail).color(p.fg_subtle).size(10.8));
+                                });
+                        }
+                        if !live_tools.is_empty() {
+                            ui.add_space(7.0);
+                            for lt in live_tools.iter().rev().take(5).rev() {
+                                Frame::NONE
+                                    .fill(p.tab_strip)
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if lt.status == "running" {
+                                                let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                                                paint_chrome_spinner(ui.painter(), r.center(), 4.2, p.warning, t_now);
+                                                ui.label(RichText::new(format!("{} · 执行中…", lt.name)).monospace().color(p.fg).size(11.0));
+                                            } else {
+                                                let c = if lt.status == "done" { p.success } else { p.danger };
+                                                let mark = if lt.status == "done" { "✓" } else { "×" };
+                                                ui.label(RichText::new(mark).color(c).strong().size(11.0));
+                                                ui.label(
+                                                    RichText::new(format!("{} · {}ms", lt.name, lt.duration_ms))
+                                                        .monospace()
+                                                        .color(p.fg_muted)
+                                                        .size(10.8),
+                                                );
+                                            }
+                                        });
+                                    });
+                                ui.add_space(3.0);
+                            }
+                        }
+
+                        if preview.is_empty() {
+                            ui.add_space(8.0);
+                            paint_shimmer_bar(ui, p, card_w * 0.92, 9.0, 0.0, t_now);
+                            ui.add_space(5.0);
+                            paint_shimmer_bar(ui, p, card_w * 0.76, 9.0, 0.18, t_now);
+                            ui.add_space(5.0);
+                            paint_shimmer_bar(ui, p, card_w * 0.54, 9.0, 0.36, t_now);
                         }
                     });
-                }
-            }
+                });
+
             if !preview.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 rich_markdown_block(ui, p, &preview);
             }
         }

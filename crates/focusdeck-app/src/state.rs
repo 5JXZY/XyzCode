@@ -440,6 +440,63 @@ impl FocusDeckApp {
             }
             _ => {}
         }
+        let snap_loading = std::env::var("FOCUSDECK_SNAPSHOT_LOADING").ok().as_deref() == Some("1");
+        if snap_loading {
+            use focusdeck_core::types::{ChatMessage, PlanStep, ToolCallRecord};
+            let _ = orch.store.soft_compact(COORDINATOR_SESSION_ID, 0);
+            let _ = orch.store.append_message(&ChatMessage {
+                id: "msg_loading_demo_user".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 100,
+                role: "user".into(),
+                content: "帮我检查全仓库性能瓶颈并优化核心按钮与加载交互体验".into(),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: None,
+                reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
+                compacted: false,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            });
+            orch.coordinator_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut b) = orch.live_heartbeat.lock() {
+                *b = "正在并行分析模块依赖与渲染帧率…".into();
+            }
+            if let Ok(mut st) = orch.live_plan_steps.lock() {
+                *st = vec![
+                    PlanStep { title: "扫描核心渲染与状态热路径".into(), status: "done".into() },
+                    PlanStep { title: "优化按钮微动效、骨架屏与 Toast 提示".into(), status: "in_progress".into() },
+                    PlanStep { title: "运行全量测试与 GPU 实景验收".into(), status: "pending".into() },
+                ];
+            }
+            if let Ok(mut t) = orch.live_tool_calls.lock() {
+                *t = vec![
+                    ToolCallRecord {
+                        id: "tc_1".into(),
+                        name: "read_file(widgets/mod.rs)".into(),
+                        args_summary: "".into(),
+                        result_summary: "ok".into(),
+                        status: "done".into(),
+                        duration_ms: 42,
+                        raw_output_chars: 1200,
+                        compressed_chars: 400,
+                    },
+                    ToolCallRecord {
+                        id: "tc_2".into(),
+                        name: "cargo test --workspace".into(),
+                        args_summary: "".into(),
+                        result_summary: "".into(),
+                        status: "running".into(),
+                        duration_ms: 0,
+                        raw_output_chars: 0,
+                        compressed_chars: 0,
+                    },
+                ];
+            }
+        }
         let snapshot_out = std::env::var("FOCUSDECK_SNAPSHOT_OUT").ok().filter(|s| !s.is_empty());
         let snapshot_force_floating_overlay =
             std::env::var("FOCUSDECK_SNAPSHOT_FLOAT").ok().as_deref() == Some("1");
@@ -637,7 +694,11 @@ impl FocusDeckApp {
             cmd_palette_query: String::new(),
             cmd_palette_idx: 0,
             cmd_palette_just_opened: show_cmd_palette,
-            toast: Arc::new(Mutex::new(None)),
+            toast: Arc::new(Mutex::new(if snap_loading {
+                Some("已启用 60fps 微动效按钮、实时骨架屏加载与语义倒计时提示！".into())
+            } else {
+                None
+            })),
             onboarding_dismissed: demo_agy,
             ob_preset_idx: 0,
             ob_api_key: String::new(),

@@ -761,7 +761,7 @@ impl FocusDeckApp {
                 Color32::from_rgba_unmultiplied(15, 23, 42, 16)
             },
         };
-        Frame::NONE
+        let comp_frame = Frame::NONE
             .fill(p.card)
             .corner_radius(CornerRadius::same(16))
             .shadow(composer_shadow)
@@ -978,8 +978,23 @@ impl FocusDeckApp {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let has_text = !self.chat_input.trim().is_empty();
                             if is_busy {
-                                if btn_secondary(ui, p, "■ 停止")
-                                    .on_hover_text("立即安全中止当前流式生成与工具循环，保留已输出内容")
+                                // Crisp 28x28 Circular Stop Button (matches Send button geometry — zero crowding!)
+                                let (stop_r, stop_resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+                                if stop_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let pnt = ui.painter();
+                                let stop_bg = if stop_resp.hovered() { p.danger } else { p.danger_surface };
+                                let stop_fg = if stop_resp.hovered() { Color32::WHITE } else { p.danger_fg };
+                                pnt.circle_filled(stop_r.center(), 14.0, stop_bg);
+                                pnt.circle_stroke(stop_r.center(), 13.5, Stroke::new(1.0_f32, p.danger.gamma_multiply(0.55)));
+                                pnt.rect_filled(
+                                    egui::Rect::from_center_size(stop_r.center(), Vec2::splat(8.5)),
+                                    CornerRadius::same(2),
+                                    stop_fg,
+                                );
+                                if stop_resp
+                                    .on_hover_text("立即安全中止当前生成（快捷键 Esc）")
                                     .clicked()
                                 {
                                     self.orch.cancel_coordinator_turn();
@@ -987,9 +1002,9 @@ impl FocusDeckApp {
                                 }
                                 let steer_cnt = self.orch.pending_steer_count();
                                 let steer_lbl = if steer_cnt > 0 {
-                                    format!("插话 ({})", steer_cnt)
+                                    format!("插话({})", steer_cnt)
                                 } else {
-                                    "插话 Steer".into()
+                                    "插话".into()
                                 };
                                 if btn_accent(ui, p, &steer_lbl)
                                     .on_hover_text("中途纠偏 (Enter-Steer)：不中断当前运行，在下一个工具边界立即注入你的修正指令！")
@@ -1002,10 +1017,10 @@ impl FocusDeckApp {
                                         self.set_toast(format!("已注入中途纠偏 (Steer #{})，将在下一工具步自动生效！", n));
                                     }
                                 }
-                                if btn_secondary(ui, p, "预排 +1")
-                                    .on_hover_text("不等本轮结束，挂入本轮绿灯后的自动连招队列")
-                                    .clicked()
-                                    && has_text
+                                if has_text
+                                    && btn_secondary(ui, p, "+1")
+                                        .on_hover_text("不等本轮结束，挂入本轮绿灯后的自动连招队列")
+                                        .clicked()
                                 {
                                     let text = std::mem::take(&mut self.chat_input);
                                     match self.orch.enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, &text) {
@@ -1103,6 +1118,14 @@ impl FocusDeckApp {
                     });
                 });
             });
+        if focused {
+            ui.painter().rect_stroke(
+                comp_frame.response.rect.expand(2.0),
+                CornerRadius::same(18),
+                Stroke::new(2.5_f32, p.accent.gamma_multiply(0.18)),
+                egui::StrokeKind::Outside,
+            );
+        }
 
         // Whisper-Clean Bottom Model Telemetry Strip: Live Output TPS · Exact Context Tokens · Cache · Output/Time
         ui.add_space(4.0);

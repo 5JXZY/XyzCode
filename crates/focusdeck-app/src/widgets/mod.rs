@@ -224,7 +224,19 @@ pub fn lime_banner_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnc
         });
 }
 
-/// Signature Fresh Seafoam-Teal Accent Button (`#0D9488`) for focal moments (Hatch, Open Chest, Toss Ball).
+/// Smooth linear RGB/RGBA interpolation for 60fps hover/press transitions.
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
+        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
+        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
+        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
+    )
+}
+
+/// Signature Fresh Seafoam-Teal Accent Button (`#0D9488`) with 60fps spring hover/press elevation.
 pub fn btn_accent(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     let painter = ui.painter();
     let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), Color32::WHITE);
@@ -236,35 +248,35 @@ pub fn btn_accent(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response
     }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.13);
         let pressed = resp.is_pointer_button_down_on();
-        let draw_rect = if pressed { rect.translate(Vec2::new(0.0, 0.8)) } else { rect };
-        let (bg, fg) = if p.is_dark {
-            let c = if pressed {
-                Color32::from_rgb(13, 148, 136)
-            } else if resp.hovered() {
-                Color32::from_rgb(45, 212, 191)
-            } else {
-                Color32::from_rgb(20, 184, 166)
-            };
-            (c, Color32::from_rgb(6, 20, 19))
+        let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), pressed, 0.07);
+        let draw_rect = rect.translate(Vec2::new(0.0, press_t * 0.9 - hover_t * 0.4 * (1.0 - press_t)));
+        let (idle_bg, hov_bg, prs_bg, fg) = if p.is_dark {
+            (
+                Color32::from_rgb(20, 184, 166),
+                Color32::from_rgb(45, 212, 191),
+                Color32::from_rgb(13, 148, 136),
+                Color32::from_rgb(6, 20, 19),
+            )
         } else {
-            let c = if pressed {
-                Color32::from_rgb(17, 94, 89)
-            } else if resp.hovered() {
-                Color32::from_rgb(15, 118, 110)
-            } else {
-                Color32::from_rgb(13, 148, 136)
-            };
-            (c, Color32::WHITE)
+            (
+                Color32::from_rgb(13, 148, 136),
+                Color32::from_rgb(15, 118, 110),
+                Color32::from_rgb(17, 94, 89),
+                Color32::WHITE,
+            )
         };
-        if !pressed {
-            let sh = draw_rect.translate(Vec2::new(0.0, 1.5));
-            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(13, 148, 136, if p.is_dark { 55 } else { 34 }));
+        let bg = lerp_color(lerp_color(idle_bg, hov_bg, hover_t), prs_bg, press_t);
+        let sh_alpha = ((if p.is_dark { 52.0 } else { 30.0 } + hover_t * 20.0) * (1.0 - press_t * 0.8)) as u8;
+        if sh_alpha > 2 {
+            let sh = draw_rect.translate(Vec2::new(0.0, 1.5 + hover_t * 0.7));
+            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(13, 148, 136, sh_alpha));
         }
         pnt.rect_filled(draw_rect, CornerRadius::same(9), bg);
         pnt.line_segment(
             [egui::pos2(draw_rect.left() + 8.0, draw_rect.top() + 1.0), egui::pos2(draw_rect.right() - 8.0, draw_rect.top() + 1.0)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if pressed { 18 } else { 44 })),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, ((44.0 + hover_t * 22.0) * (1.0 - press_t * 0.6)) as u8)),
         );
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), fg);
         pnt.galley(egui::pos2(draw_rect.center().x - lg.size().x / 2.0, draw_rect.center().y - lg.size().y / 2.0), lg, fg);
@@ -426,28 +438,29 @@ pub fn btn_primary_kbd(
 
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), enabled && resp.hovered(), 0.13);
         let pressed = enabled && resp.is_pointer_button_down_on();
-        let draw_rect = if pressed { rect.translate(Vec2::new(0.0, 0.8)) } else { rect };
+        let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), pressed, 0.07);
+        let draw_rect = rect.translate(Vec2::new(0.0, press_t * 0.9 - hover_t * 0.35 * (1.0 - press_t)));
         let (bg, fg, stroke) = if !enabled {
             (p.card_elevated, p.fg_subtle, Stroke::new(1.0_f32, p.border))
-        } else if pressed {
-            (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
-        } else if resp.hovered() {
-            (p.primary_hover, p.primary_fg, Stroke::new(1.0_f32, p.primary_hover))
         } else {
-            (p.primary_bg, p.primary_fg, Stroke::new(1.0_f32, p.primary_bg))
+            let c = lerp_color(p.primary_bg, p.primary_hover, hover_t * (1.0 - press_t));
+            (c, p.primary_fg, Stroke::new(1.0_f32, c))
         };
-        if enabled && !pressed {
-            let sh = draw_rect.translate(Vec2::new(0.0, 1.5));
-            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 60 } else { 26 }));
+        if enabled {
+            let sh_a = ((if p.is_dark { 56.0 } else { 24.0 } + hover_t * 16.0) * (1.0 - press_t * 0.85)) as u8;
+            if sh_a > 2 {
+                let sh = draw_rect.translate(Vec2::new(0.0, 1.5 + hover_t * 0.6));
+                pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(15, 23, 42, sh_a));
+            }
         }
         pnt.rect_filled(draw_rect, CornerRadius::same(9), bg);
         pnt.rect_stroke(draw_rect, CornerRadius::same(9), stroke, egui::StrokeKind::Inside);
         if enabled {
-            // Crisp 1px Apple-style top inner highlight sheen
             pnt.line_segment(
                 [egui::pos2(draw_rect.left() + 8.0, draw_rect.top() + 1.0), egui::pos2(draw_rect.right() - 8.0, draw_rect.top() + 1.0)],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if pressed { 14 } else { 36 })),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, ((36.0 + hover_t * 18.0) * (1.0 - press_t * 0.6)) as u8)),
             );
         }
 
@@ -482,14 +495,17 @@ pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respo
     }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.13);
         let pressed = resp.is_pointer_button_down_on();
-        let draw_rect = if pressed { rect.translate(Vec2::new(0.0, 0.7)) } else { rect };
-        if !pressed {
-            let sh = draw_rect.translate(Vec2::new(0.0, 1.0));
-            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 36 } else { 12 }));
+        let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), pressed, 0.07);
+        let draw_rect = rect.translate(Vec2::new(0.0, press_t * 0.7));
+        let sh_a = ((if p.is_dark { 34.0 } else { 12.0 } + hover_t * 10.0) * (1.0 - press_t * 0.85)) as u8;
+        if sh_a > 1 {
+            let sh = draw_rect.translate(Vec2::new(0.0, 1.0 + hover_t * 0.4));
+            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(15, 23, 42, sh_a));
         }
-        let fill = if pressed { p.card_elevated } else if resp.hovered() { p.hover_bg } else { p.card };
-        let bdr = if resp.hovered() || pressed { p.border_strong } else { p.border };
+        let fill = lerp_color(lerp_color(p.card, p.hover_bg, hover_t), p.card_elevated, press_t);
+        let bdr = lerp_color(p.border, p.border_strong, hover_t.max(press_t));
         pnt.rect_filled(draw_rect, CornerRadius::same(9), fill);
         pnt.rect_stroke(draw_rect, CornerRadius::same(9), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.fg);
@@ -500,13 +516,27 @@ pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respo
 
 pub fn btn_tone(ui: &mut egui::Ui, p: &Palette, label: &str, tone: Tone) -> egui::Response {
     let (bg, fg) = tone.colors(p);
-    ui.add(
-        egui::Button::new(RichText::new(label).color(fg).strong().size(12.0))
-            .fill(bg)
-            .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.24)))
-            .corner_radius(CornerRadius::same(9))
-            .min_size(Vec2::new(0.0, 29.0)),
-    )
+    let painter = ui.painter();
+    let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), fg);
+    let w = (24.0 + lg0.size().x).max(56.0);
+    let h = 29.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.13);
+        let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), resp.is_pointer_button_down_on(), 0.07);
+        let draw_rect = rect.translate(Vec2::new(0.0, press_t * 0.7));
+        let fill = lerp_color(bg, fg.gamma_multiply(0.22), hover_t * 0.35 + press_t * 0.25);
+        let bdr = lerp_color(fg.gamma_multiply(0.26), fg.gamma_multiply(0.55), hover_t.max(press_t));
+        pnt.rect_filled(draw_rect, CornerRadius::same(9), fill);
+        pnt.rect_stroke(draw_rect, CornerRadius::same(9), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
+        let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), fg);
+        pnt.galley(egui::pos2(draw_rect.center().x - lg.size().x / 2.0, draw_rect.center().y - lg.size().y / 2.0), lg, fg);
+    }
+    resp
 }
 
 pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
@@ -520,12 +550,17 @@ pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response 
     }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
-        if resp.is_pointer_button_down_on() {
-            pnt.rect_filled(rect, CornerRadius::same(7), p.card_elevated);
-        } else if resp.hovered() {
-            pnt.rect_filled(rect, CornerRadius::same(7), p.hover_bg);
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+        let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), resp.is_pointer_button_down_on(), 0.07);
+        if hover_t > 0.01 || press_t > 0.01 {
+            let bg = lerp_color(
+                Color32::from_rgba_unmultiplied(p.hover_bg.r(), p.hover_bg.g(), p.hover_bg.b(), (hover_t * 255.0) as u8),
+                p.card_elevated,
+                press_t,
+            );
+            pnt.rect_filled(rect, CornerRadius::same(7), bg);
         }
-        let col = if resp.hovered() { p.fg } else { p.fg_muted };
+        let col = lerp_color(p.fg_muted, p.fg, hover_t.max(press_t));
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), col);
         pnt.galley(egui::pos2(rect.center().x - lg.size().x / 2.0, rect.center().y - lg.size().y / 2.0), lg, col);
     }
@@ -765,56 +800,113 @@ pub fn empty_state(
 
 /// XyzCode borderless rich markdown renderer (neutral `#E8E8E8` text, crisp `#222222` inline code chips, hanging-indent bullets).
 
-pub fn floating_toast(ctx: &egui::Context, p: &Palette, msg: &str) -> bool {
+/// Smart semantic floating toast with auto-detected status dot & silky bottom countdown hairline!
+pub fn floating_toast_with_progress(ctx: &egui::Context, p: &Palette, msg: &str, remaining_ratio: f32) -> bool {
     let mut dismiss = false;
+    let (dot_col, icon_txt) = if msg.contains("失败") || msg.contains("错误") || msg.contains("拦截") || msg.contains("高危") {
+        (p.danger, "!")
+    } else if msg.contains("⚠") || msg.contains("提醒") || msg.contains("未审") || msg.contains("停止") {
+        (p.warning, "!")
+    } else {
+        (p.success, "✓")
+    };
     egui::Area::new(egui::Id::new("fd_floating_toast"))
-        .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
+        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 50.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let toast_shadow = egui::Shadow {
-                offset: [0, 6],
-                blur: 18,
+                offset: [0, 8],
+                blur: 24,
                 spread: 0,
                 color: if p.is_dark {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 145)
                 } else {
-                    Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 28)
                 },
             };
-            Frame::NONE
+            let out = Frame::NONE
                 .fill(p.card_elevated)
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(11))
                 .shadow(toast_shadow)
                 .stroke(Stroke::new(1.0_f32, p.border_strong))
-                .inner_margin(Margin::symmetric(12, 8))
+                .inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 10 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                        ui.painter().circle_filled(r.center(), 3.5, p.success);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 8.0, dot_col.gamma_multiply(0.18));
+                        ui.painter().text(
+                            r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            icon_txt,
+                            egui::FontId::proportional(10.0),
+                            dot_col,
+                        );
                         ui.label(RichText::new(msg).color(p.fg).size(12.2));
                         if btn_ghost(ui, p, "×").clicked() {
                             dismiss = true;
                         }
                     });
                 });
+            // Subtle bottom countdown progress bar
+            let rect = out.response.rect;
+            let bar_w = ((rect.width() - 16.0) * remaining_ratio.clamp(0.0, 1.0)).max(0.0);
+            if bar_w > 1.0 {
+                let bar = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 8.0, rect.bottom() - 2.5),
+                    Vec2::new(bar_w, 2.0),
+                );
+                ui.painter().rect_filled(bar, CornerRadius::same(1), dot_col.gamma_multiply(0.75));
+            }
         });
     dismiss
 }
 
-
+/// High-craft variable-sweep 60fps loading spinner (subtle track ring + breathing arc + luminous head dot).
 pub fn paint_chrome_spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, time_secs: f64) {
-    let start = (time_secs as f32) * 4.5;
-    let sweep = std::f32::consts::PI * 1.45;
-    let steps = 12;
+    let t = time_secs as f32;
+    let stroke_w = (radius * 0.28).clamp(1.3, 2.2);
+    painter.circle_stroke(center, radius, Stroke::new(stroke_w, color.gamma_multiply(0.20)));
+    let start = t * 4.4 + (t * 2.1).sin() * 0.55;
+    let sweep = std::f32::consts::PI * (1.05 + 0.45 * (t * 2.4).cos());
+    let steps = 20;
     let mut pts = Vec::with_capacity(steps + 1);
     for k in 0..=steps {
         let a = start + sweep * (k as f32 / steps as f32);
         pts.push(egui::pos2(center.x + a.cos() * radius, center.y + a.sin() * radius));
     }
-    painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
+    painter.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
+    let head_a = start + sweep;
+    painter.circle_filled(
+        egui::pos2(center.x + head_a.cos() * radius, center.y + head_a.sin() * radius),
+        stroke_w * 0.62,
+        color,
+    );
 }
 
-/// Layout-stable button whose width NEVER jumps when toggling between idle and busy labels!
+/// Silky horizontal shimmer skeleton bar for waiting / streaming states (zero heavy layout shift).
+pub fn paint_shimmer_bar(ui: &mut egui::Ui, p: &Palette, width: f32, height: f32, phase_offset: f32, time_secs: f64) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(36.0), height), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let pnt = ui.painter().with_clip_rect(rect);
+    let base = if p.is_dark { p.card_elevated } else { Color32::from_rgb(232, 238, 242) };
+    let r = (height * 0.5).clamp(3.0, 8.0) as u8;
+    pnt.rect_filled(rect, CornerRadius::same(r), base);
+    let sweep = (((time_secs as f32) * 0.85 + phase_offset) % 1.45) - 0.25;
+    let band_w = (rect.width() * 0.34).clamp(36.0, 140.0);
+    let cx = rect.left() + sweep * rect.width();
+    let glow = if p.is_dark {
+        Color32::from_rgba_unmultiplied(94, 234, 212, 34)
+    } else {
+        Color32::from_rgba_unmultiplied(13, 148, 136, 30)
+    };
+    let band = egui::Rect::from_center_size(egui::pos2(cx, rect.center().y), Vec2::new(band_w, height));
+    pnt.rect_filled(band, CornerRadius::same(r), glow);
+}
+
+/// Layout-stable button whose width NEVER jumps when toggling between idle and busy labels (with live inline spinner!).
 pub fn btn_stable_busy(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -824,15 +916,36 @@ pub fn btn_stable_busy(
     min_width: f32,
 ) -> egui::Response {
     let label = if is_busy { busy_label } else { idle_label };
-    let fill = if is_busy { p.card_elevated } else { p.primary_bg };
-    let fg = if is_busy { p.fg_muted } else { p.primary_fg };
-    ui.add_enabled(
-        !is_busy,
-        egui::Button::new(RichText::new(label).color(fg).strong().size(11.8))
-            .min_size(Vec2::new(min_width, 28.0))
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, if is_busy { p.border } else { p.primary_bg }))
-            .corner_radius(CornerRadius::same(8)),
-    )
+    let painter = ui.painter();
+    let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.8), p.primary_fg);
+    let spin_w = if is_busy { 18.0 } else { 0.0 };
+    let w = (24.0 + lg0.size().x + spin_w).max(min_width);
+    let h = 29.0;
+    let sense = if is_busy { Sense::hover() } else { Sense::click() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+    if !is_busy && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), !is_busy && resp.hovered(), 0.13);
+        let fill = if is_busy { p.card_elevated } else { lerp_color(p.primary_bg, p.primary_hover, hover_t) };
+        let fg = if is_busy { p.fg_muted } else { p.primary_fg };
+        let bdr = if is_busy { p.border } else { fill };
+        pnt.rect_filled(rect, CornerRadius::same(8), fill);
+        pnt.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
+        let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.8), fg);
+        let total = lg.size().x + spin_w;
+        let sx = rect.center().x - total / 2.0;
+        if is_busy {
+            let t = ui.input(|i| i.time);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            paint_chrome_spinner(pnt, egui::pos2(sx + 5.5, rect.center().y), 4.8, p.accent, t);
+            pnt.galley(egui::pos2(sx + 16.0, rect.center().y - lg.size().y / 2.0), lg, fg);
+        } else {
+            pnt.galley(egui::pos2(sx, rect.center().y - lg.size().y / 2.0), lg, fg);
+        }
+    }
+    resp
 }
 

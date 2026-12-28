@@ -1,6 +1,6 @@
 //! XyzCode chrome widgets: vector icon actions, app rail, agent rows, tabs, composer send button & bubbles.
 
-use super::{paint_icon, truncate_chars, NavIcon};
+use super::{lerp_color, paint_icon, truncate_chars, NavIcon};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 /// Subtle XyzCode action chip with 12x12 vector icon + label (used in message footer & composer toolbar).
@@ -15,17 +15,23 @@ pub fn chrome_icon_action(
     let g = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.4), p.fg_muted);
     let w = g.size().x + 24.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
-        if resp.hovered() {
-            pnt.rect_filled(rect, CornerRadius::same(5), p.hover_bg);
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+        if hover_t > 0.01 {
+            pnt.rect_filled(
+                rect,
+                CornerRadius::same(5),
+                Color32::from_rgba_unmultiplied(p.hover_bg.r(), p.hover_bg.g(), p.hover_bg.b(), (hover_t * 255.0) as u8),
+            );
         }
         let col = if let Some(c) = color_override {
             c
-        } else if resp.hovered() {
-            p.fg
         } else {
-            p.fg_muted
+            lerp_color(p.fg_muted, p.fg, hover_t)
         };
         paint_icon(pnt, egui::pos2(rect.left() + 10.0, rect.center().y), icon, col);
         pnt.text(
@@ -49,12 +55,16 @@ pub fn app_rail_icon_btn(
     dot_color: Option<Color32>,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
         let bg = if active {
             p.accent_surface
-        } else if resp.hovered() {
-            p.hover_bg
+        } else if hover_t > 0.01 {
+            Color32::from_rgba_unmultiplied(p.hover_bg.r(), p.hover_bg.g(), p.hover_bg.b(), (hover_t * 255.0) as u8)
         } else {
             Color32::TRANSPARENT
         };
@@ -66,7 +76,6 @@ pub fn app_rail_icon_btn(
                 Stroke::new(1.0_f32, p.accent_border),
                 egui::StrokeKind::Inside,
             );
-            // Arc/Linear-inspired sleek 3px vertical Seafoam Mint active indicator pill (ONLY on far-left vertical App Rail!)
             if rect.left() < 24.0 {
                 pnt.rect_filled(
                     egui::Rect::from_min_size(
@@ -78,13 +87,7 @@ pub fn app_rail_icon_btn(
                 );
             }
         }
-        let col = if active {
-            p.accent
-        } else if resp.hovered() {
-            p.fg
-        } else {
-            p.fg_muted
-        };
+        let col = if active { p.accent } else { lerp_color(p.fg_muted, p.fg, hover_t) };
         paint_icon(pnt, rect.center(), icon, col);
         if let Some(dc) = dot_color {
             pnt.circle_filled(egui::pos2(rect.right() - 6.0, rect.top() + 6.0), 3.0, dc);
@@ -258,29 +261,33 @@ pub fn chrome_pane_tab(
     let dot_w = if dot.is_some() { 14.0 } else { 0.0 };
     let w = g.size().x + 20.0 + dot_w;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
         let bg = if active {
             p.card
-        } else if resp.hovered() {
-            p.hover_bg
+        } else if hover_t > 0.01 {
+            Color32::from_rgba_unmultiplied(p.hover_bg.r(), p.hover_bg.g(), p.hover_bg.b(), (hover_t * 255.0) as u8)
         } else {
             Color32::TRANSPARENT
         };
         if active {
             let sh = rect.translate(Vec2::new(0.0, 1.0));
-            pnt.rect_filled(sh, CornerRadius::same(8), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 40 } else { 14 }));
+            pnt.rect_filled(sh, CornerRadius::same(8), Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 44 } else { 15 }));
         }
         pnt.rect_filled(rect, CornerRadius::same(8), bg);
         if active {
-            pnt.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+            pnt.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, p.border_strong), egui::StrokeKind::Inside);
         }
         let mut x = rect.left() + 10.0;
         if let Some(dc) = dot {
             pnt.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.3, dc);
             x += 12.0;
         }
-        let fg = if active || resp.hovered() { p.fg } else { p.fg_muted };
+        let fg = if active { p.fg } else { lerp_color(p.fg_muted, p.fg, hover_t) };
         pnt.text(
             egui::pos2(x, rect.center().y),
             egui::Align2::LEFT_CENTER,
@@ -301,24 +308,30 @@ pub fn chrome_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> 
     }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), enabled && resp.hovered(), 0.13);
         let pressed = enabled && resp.is_pointer_button_down_on();
-        let c = if pressed { rect.center() + Vec2::new(0.0, 0.7) } else { rect.center() };
+        let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), pressed, 0.07);
+        let c = rect.center() + Vec2::new(0.0, press_t * 0.8 - hover_t * 0.35 * (1.0 - press_t));
         let (bg, arrow_col) = if enabled {
             (
-                if pressed {
-                    p.accent
-                } else if resp.hovered() {
-                    p.primary_hover
-                } else {
-                    p.primary_bg
-                },
+                lerp_color(lerp_color(p.primary_bg, p.primary_hover, hover_t), p.accent, press_t),
                 p.primary_fg,
             )
         } else {
             (p.card_elevated, p.fg_subtle)
         };
-        if enabled && !pressed {
-            pnt.circle_filled(c + Vec2::new(0.0, 1.5), 14.0, Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 70 } else { 26 }));
+        if enabled {
+            let sh_a = ((if p.is_dark { 68.0 } else { 24.0 } + hover_t * 18.0) * (1.0 - press_t * 0.85)) as u8;
+            if sh_a > 2 {
+                pnt.circle_filled(c + Vec2::new(0.0, 1.6), 14.0, Color32::from_rgba_unmultiplied(15, 23, 42, sh_a));
+            }
+            if hover_t > 0.05 {
+                pnt.circle_stroke(
+                    c,
+                    15.6,
+                    Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), (hover_t * 130.0) as u8)),
+                );
+            }
         }
         pnt.circle_filled(c, 14.0, bg);
         if !enabled {
@@ -403,12 +416,20 @@ pub fn chrome_worker_update_card(
 
 pub fn theme_toggle_pill(ui: &mut egui::Ui, p: &Palette, dark_mode: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if ui.is_rect_visible(rect) {
         let pnt = ui.painter();
-        let bg = if resp.hovered() { p.hover_bg } else { Color32::TRANSPARENT };
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+        let bg = if hover_t > 0.01 {
+            Color32::from_rgba_unmultiplied(p.hover_bg.r(), p.hover_bg.g(), p.hover_bg.b(), (hover_t * 255.0) as u8)
+        } else {
+            Color32::TRANSPARENT
+        };
         pnt.rect_filled(rect, CornerRadius::same(7), bg);
         let c = rect.center();
-        let col = if resp.hovered() { p.fg } else { p.fg_muted };
+        let col = lerp_color(p.fg_muted, p.fg, hover_t);
         let s = Stroke::new(1.4_f32, col);
         if dark_mode {
             pnt.circle_stroke(c, 3.4, s);
