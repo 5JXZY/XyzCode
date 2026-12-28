@@ -799,7 +799,7 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            "受管会话池 (预言机 ETA · Worktree 隔离 · 提前出招)",
+            "后台任务池 · 并发隔离与预言机 ETA",
             "实时展示每个隔离 Worker 的预估耗时区间、一次通过率与预排后招队列",
             |_| {},
         );

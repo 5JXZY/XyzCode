@@ -66,7 +66,7 @@ impl FocusDeckApp {
                     }
                     ui.add_space(4.0);
                     let w_dot = if active_workers > 0 { Some(p.warning) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::List, "受管会话池 (Ctrl+3)", self.tab == MainTab::Workers, w_dot) {
+                    if app_rail_icon_btn(ui, p, NavIcon::List, "后台任务池 (Ctrl+3)", self.tab == MainTab::Workers, w_dot) {
                         self.tab = MainTab::Workers;
                     }
                     ui.add_space(4.0);

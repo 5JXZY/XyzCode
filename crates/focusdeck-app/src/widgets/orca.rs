@@ -155,7 +155,8 @@ pub fn orca_bot_row(
         let meta_reserve = if right_meta.is_empty() { 14.0 } else { (right_meta.chars().count() as f32 * 8.0 + 18.0).clamp(28.0, 62.0) };
         let max_text_w = (rect.right() - text_x - meta_reserve).max(54.0);
         let title_str = truncate_chars(title, (max_text_w / 7.5) as usize);
-        let sub_str = truncate_chars(subtitle, ((rect.right() - text_x - 24.0).max(54.0) / 7.2) as usize);
+        let sub_reserve = if status_dot.is_some() { 32.0 } else { 14.0 };
+        let sub_str = truncate_chars(subtitle, ((rect.right() - text_x - sub_reserve).max(48.0) / 7.2) as usize);
 
         pnt.text(
             egui::pos2(text_x, rect.top() + 14.0),

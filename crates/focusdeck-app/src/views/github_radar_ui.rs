@@ -192,6 +192,8 @@ impl FocusDeckApp {
                 );
                 ui.add_space(6.0);
 
+                let row_w = ui.available_width();
+                let btn_col_w = if has_tok && tok_src == "saved_pat" { 132.0 } else { 88.0 };
                 ui.horizontal(|ui| {
                     studio_text_input(
                         ui,
@@ -199,22 +201,24 @@ impl FocusDeckApp {
                         &mut self.gh_token_input,
                         "粘贴 GitHub PAT (ghp_ / github_pat_)...",
                         true,
-                        (ui.available_width() - 120.0).max(120.0),
+                        (row_w - btn_col_w).max(120.0),
                     );
-                    if btn_primary(ui, p, "安全保存").clicked() {
-                        let tok = self.gh_token_input.trim().to_string();
-                        match self.orch.save_github_token(&tok) {
-                            Ok(masked) => {
-                                self.gh_token_input.clear();
-                                self.set_toast(format!("GitHub PAT 已安全加密入库 ({})", masked));
-                            }
-                            Err(e) => self.set_toast(format!("{}", e)),
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if has_tok && tok_src == "saved_pat" && btn_ghost(ui, p, "清除").clicked() {
+                            let _ = self.orch.clear_github_token();
+                            self.set_toast("已清除本地保存的 GitHub PAT");
                         }
-                    }
-                    if has_tok && tok_src == "saved_pat" && btn_ghost(ui, p, "清除").clicked() {
-                        let _ = self.orch.clear_github_token();
-                        self.set_toast("已清除本地保存的 GitHub PAT");
-                    }
+                        if btn_primary(ui, p, "安全保存").clicked() {
+                            let tok = self.gh_token_input.trim().to_string();
+                            match self.orch.save_github_token(&tok) {
+                                Ok(masked) => {
+                                    self.gh_token_input.clear();
+                                    self.set_toast(format!("GitHub PAT 已安全加密入库 ({})", masked));
+                                }
+                                Err(e) => self.set_toast(format!("{}", e)),
+                            }
+                        }
+                    });
                 });
 
                 ui.add_space(6.0);
@@ -225,18 +229,20 @@ impl FocusDeckApp {
                         &mut self.gh_user_input,
                         "GitHub 用户名（留空自动通过 /user 识别）",
                         false,
-                        (ui.available_width() - 92.0).max(120.0),
+                        (row_w - 88.0).max(120.0),
                     );
-                    if btn_secondary(ui, p, "保存账号").clicked() {
-                        cfg.username = self.gh_user_input.trim().trim_start_matches('@').to_string();
-                        let _ = self.orch.save_github_radar_config(&cfg);
-                        let _ = self.orch.retriage_cached_github_snapshot();
-                        self.set_toast(if cfg.username.is_empty() {
-                            "已恢复为自动识别 GitHub 用户名".into()
-                        } else {
-                            format!("已保存 GitHub 用户名 @{}", cfg.username)
-                        });
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_secondary(ui, p, "保存账号").clicked() {
+                            cfg.username = self.gh_user_input.trim().trim_start_matches('@').to_string();
+                            let _ = self.orch.save_github_radar_config(&cfg);
+                            let _ = self.orch.retriage_cached_github_snapshot();
+                            self.set_toast(if cfg.username.is_empty() {
+                                "已恢复为自动识别 GitHub 用户名".into()
+                            } else {
+                                format!("已保存 GitHub 用户名 @{}", cfg.username)
+                            });
+                        }
+                    });
                 });
 
                 ui.add_space(8.0);
@@ -260,19 +266,21 @@ impl FocusDeckApp {
                         &mut self.gh_repo_input,
                         "追加重点监控仓库（如 owner/repo）",
                         false,
-                        (ui.available_width() - 92.0).max(120.0),
+                        (row_w - 88.0).max(120.0),
                     );
-                    if btn_secondary(ui, p, "+ 监控").clicked() {
-                        let r = self.gh_repo_input.trim().to_string();
-                        match self.orch.watch_github_repo(&r) {
-                            Ok(next) => {
-                                cfg = next;
-                                self.gh_repo_input.clear();
-                                self.set_toast(format!("已加入监控仓库: {}", r));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_secondary(ui, p, "+ 监控").clicked() {
+                            let r = self.gh_repo_input.trim().to_string();
+                            match self.orch.watch_github_repo(&r) {
+                                Ok(next) => {
+                                    cfg = next;
+                                    self.gh_repo_input.clear();
+                                    self.set_toast(format!("已加入监控仓库: {}", r));
+                                }
+                                Err(e) => self.set_toast(format!("{}", e)),
                             }
-                            Err(e) => self.set_toast(format!("{}", e)),
                         }
-                    }
+                    });
                 });
                 if !cfg.watched_repos.is_empty() {
                     ui.add_space(5.0);

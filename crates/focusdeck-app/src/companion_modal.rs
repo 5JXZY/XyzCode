@@ -44,14 +44,17 @@ impl FocusDeckApp {
             self.show_companion_adopt = false;
             return;
         }
+        let vp = ctx.screen_rect();
+        let adopt_w = (vp.width() - 72.0).clamp(640.0, 820.0);
         egui::Window::new("companion_adopt_sheet")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(720.0)
+            .fixed_size(Vec2::new(adopt_w, (vp.height() - 72.0).clamp(480.0, 660.0)))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(companion_sheet_frame(p))
             .show(ctx, |ui| {
+                ui.set_max_width(adopt_w - 32.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("典藏数码蛋孵化殿 · 10 大手工釉艺血统 · 240 种进化形态")
@@ -236,15 +239,39 @@ impl FocusDeckApp {
         }
 
         let mut open = self.show_companion_hall && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Window::new("companion_hall_sheet")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(768.0)
-            .default_height(660.0)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(companion_sheet_frame(p))
+        let vp = ctx.screen_rect();
+        let modal_w = (vp.width() - 96.0).clamp(720.0, 1020.0);
+        let modal_h = (vp.height() - 72.0).clamp(540.0, 740.0);
+        // Subtle Linear-style backdrop scrim behind centered modal sheet
+        egui::Area::new(egui::Id::new("companion_hall_scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(vp.min)
             .show(ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(vp.size(), Sense::click());
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::ZERO,
+                    egui::Color32::from_rgba_unmultiplied(15, 23, 42, if p.is_dark { 128 } else { 58 }),
+                );
+                if resp.clicked() {
+                    open = false;
+                }
+            });
+        let modal_rect = Rect::from_center_size(vp.center(), Vec2::new(modal_w, modal_h));
+        egui::Area::new(egui::Id::new("companion_hall_sheet_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(modal_rect.min)
+            .show(ctx, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
+                    ui.set_clip_rect(modal_rect);
+                    companion_sheet_frame(p).show(ui, |ui| {
+                        let inner_w = (modal_w - 32.0).max(400.0);
+                        let inner_h = (modal_h - 32.0).max(360.0);
+                        ui.set_min_size(Vec2::new(inner_w, inner_h));
+                        ui.set_max_width(inner_w);
+                        ui.vertical(|ui| {
+                            ui.set_width(inner_w);
+                            ui.set_max_width(inner_w);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
@@ -524,8 +551,10 @@ impl FocusDeckApp {
                 // ============================================================
                 egui::ScrollArea::vertical()
                     .id_salt("pet_partner_roadmap_scroll")
-                    .max_height(618.0)
+                    .max_width(modal_w - 32.0)
+                    .max_height((modal_h - 110.0).max(380.0))
                     .show(ui, |ui| {
+                ui.set_max_width(modal_w - 44.0);
                 ui.horizontal(|ui| {
                     Frame::NONE
                         .fill(p.card)
@@ -751,7 +780,14 @@ impl FocusDeckApp {
                     });
                     cols[1].add_space(6.0);
                     let riddle = self.orch.current_companion_riddle();
-                    cols[1].label(RichText::new(format!("极客暗号 #{}：{}", riddle.id + 1, riddle.question)).color(p.fg).size(10.8));
+                    cols[1].add(
+                        egui::Label::new(
+                            RichText::new(format!("极客暗号 #{}：{}", riddle.id + 1, riddle.question))
+                                .color(p.fg)
+                                .size(10.8),
+                        )
+                        .wrap(),
+                    );
                     cols[1].add_space(3.0);
                     cols[1].horizontal_wrapped(|ui| {
                         for (c_idx, choice) in riddle.choices.iter().enumerate() {
@@ -841,6 +877,9 @@ impl FocusDeckApp {
                     let _ = self.orch.save_companion_state(&st);
                 }
                     });
+                        });
+                    });
+                });
             });
 
         if !open {

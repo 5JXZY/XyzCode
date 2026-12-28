@@ -109,12 +109,13 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                             if !self.show_hybrid_review_pane
                                 && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
                             {
+                                ui.add_space(6.0);
                                 if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
                                     self.refresh_workspace_views();
                                 }
                                 if !self.diff_cache.2.is_empty()
                                     && btn_ghost(ui, p, "PR")
-                                        .on_hover_text("P0-3: 一键汇总 Diff + 单测验证证据生成 PR 摘要或调用 gh pr create")
+                                        .on_hover_text("一键汇总 Diff 与单测验证证据生成 PR 摘要")
                                         .clicked()
                                 {
                                     self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
@@ -170,6 +171,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(8.0);
                         Frame::NONE
                             .fill(p.input_bg)
                             .corner_radius(CornerRadius::same(6))
@@ -182,7 +184,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                         .font(egui::FontId::proportional(11.2))
                                         .text_color(p.fg)
                                         .frame(false)
-                                        .desired_width(78.0),
+                                        .desired_width(74.0),
                                 );
                             });
                     });

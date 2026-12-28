@@ -443,8 +443,8 @@ impl FocusDeckApp {
     ) {
         let title = match self.tab {
             MainTab::Cockpit => "专注拍板台 (L2)",
-            MainTab::Workers => "受管会话池",
-            MainTab::Goldmines => "7 大金矿 & 体检",
+            MainTab::Workers => "后台任务池",
+            MainTab::Goldmines => "质量与安全体检",
             MainTab::Workflows => "职业包 & 工作流",
             MainTab::Notify => "消息提醒与雷达",
             MainTab::Providers => "模型 & CLI & 护栏",
