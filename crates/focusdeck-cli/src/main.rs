@@ -48,7 +48,8 @@ async fn main() -> Result<()> {
         println!("        oracle [status|compare <prompt>|pack <target> [title]] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
         println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
         println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
-        println!("        notify [inbox|policy|test] | pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke]");
+        println!("        notify [inbox|policy|test] | wellness [status|break|snooze <min>|mute] | lens [list|set <id>|base <id>|clear|handbook|sync]");
+        println!("        pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke]");
         println!("        models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
     };
     if matches!(cmd, "--help" | "-h" | "help") {
@@ -65,7 +66,7 @@ async fn main() -> Result<()> {
             let roi = orch.compute_roi();
             let tel = orch.get_decoupled_telemetry();
             let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v{} · MITNC-1.0)", env!("CARGO_PKG_VERSION"));
+            println!("XyzCode (Pure Rust v{} · MIT)", env!("CARGO_PKG_VERSION"));
             println!("工作区: {}", orch.workspace_dir().display());
             println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
             println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
@@ -1527,7 +1528,85 @@ async fn main() -> Result<()> {
                     println!("{}", orch.generate_mcp_connect_snippet(agent, DEFAULT_GATEWAY_PORT));
                 }
                 _ => {
-                    println!("用法: xyzcode memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <claude-code|cursor|codex|all>]");
+                    println!("用法: xyzcode memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <all>]");
+                }
+            }
+        }
+        "lens" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let st = orch.active_cognitive_lenses();
+                    println!(
+                        "当前思维透镜: 常驻={} | 本轮={} | 自动建议={}",
+                        st.base_lens.as_deref().unwrap_or("无"),
+                        st.turn_lens.as_deref().unwrap_or("无"),
+                        st.auto_suggest
+                    );
+                    for stage in focusdeck_core::cognitive_lens::LensStage::all() {
+                        println!("\n{}", stage.title());
+                        for l in focusdeck_core::cognitive_lens::lenses_by_stage(*stage) {
+                            println!("  {:02} {} ({}) — {}", l.index, l.name, l.id, l.motto);
+                        }
+                    }
+                }
+                "set" => {
+                    let id = args.get(2).map(String::as_str);
+                    let st = orch.set_turn_cognitive_lens(id)?;
+                    println!("本轮思维透镜已更新为: {}", st.turn_lens.as_deref().unwrap_or("无"));
+                }
+                "base" => {
+                    let id = args.get(2).map(String::as_str);
+                    let st = orch.set_base_cognitive_lens(id)?;
+                    println!("常驻思维底色已更新为: {}", st.base_lens.as_deref().unwrap_or("无"));
+                }
+                "clear" => {
+                    let _ = orch.set_turn_cognitive_lens(None)?;
+                    println!("已清除本轮思维透镜");
+                }
+                "handbook" => {
+                    let rules = orch.list_compound_rules();
+                    println!("{}", focusdeck_core::cognitive_lens::render_compound_handbook_markdown(&rules));
+                }
+                "sync" => {
+                    let path = orch.sync_compound_handbook_to_workspace()?;
+                    println!("已同步个人复利手册至: {}", path.display());
+                }
+                _ => {
+                    println!("用法: xyzcode lens [list|set <id>|base <id>|clear|handbook|sync]");
+                }
+            }
+        }
+        "wellness" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "status" => {
+                    let pol = orch.wellness_policy();
+                    let s = orch.wellness_summary();
+                    println!(
+                        "XyzCode 贴心作息守护 ({}) | 连续专注: {} | 今日累计: {} | 今日休息: {} 次 | 久坐阈值: {}m | 熬夜起始: {:02}:00",
+                        if pol.enabled { "开启" } else { "关闭" },
+                        focusdeck_core::wellness::format_duration_zh(s.continuous_mins),
+                        focusdeck_core::wellness::format_duration_zh(s.today_mins),
+                        s.breaks_taken_today,
+                        pol.continuous_focus_mins,
+                        pol.late_night_hour
+                    );
+                }
+                "break" => {
+                    println!("{}", orch.take_wellness_break());
+                }
+                "snooze" => {
+                    let m: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(30);
+                    orch.snooze_wellness(m);
+                    println!("已延后 {} 分钟后再提醒", m);
+                }
+                "mute" => {
+                    orch.mute_wellness_today();
+                    println!("已开启今日作息提醒静默");
+                }
+                _ => {
+                    println!("用法: xyzcode wellness [status|break|snooze <min>|mute]");
                 }
             }
         }

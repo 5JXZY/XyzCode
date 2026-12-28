@@ -111,6 +111,19 @@ pub fn format_duration_compact(mins: u32) -> String {
     }
 }
 
+/// Persisted daily wellness runtime snapshot so app restarts never lose today's focus time,
+/// breaks taken, or "mute today" preference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WellnessRuntimeSnapshot {
+    pub active_date: NaiveDate,
+    pub continuous_secs: u64,
+    pub today_secs: u64,
+    pub breaks_taken_today: u32,
+    pub muted_date: Option<NaiveDate>,
+    pub snooze_until_rfc3339: Option<String>,
+    pub last_saved_rfc3339: String,
+}
+
 /// In-memory human-rhythm session tracker (safe against sleep/idle spikes & prompt spam).
 #[derive(Debug, Clone)]
 pub struct WellnessTracker {
@@ -119,6 +132,7 @@ pub struct WellnessTracker {
     pub today_secs: u64,
     pub breaks_taken_today: u32,
     pub last_tick_at: DateTime<Local>,
+    pub last_persisted_at: DateTime<Local>,
     pub snooze_until: Option<DateTime<Local>>,
     pub muted_date: Option<NaiveDate>,
     pub last_prompt_at: HashMap<WellnessCareKind, DateTime<Local>>,
@@ -133,11 +147,60 @@ impl WellnessTracker {
             today_secs: 0,
             breaks_taken_today: 0,
             last_tick_at: now,
+            last_persisted_at: now,
             snooze_until: None,
             muted_date: None,
             last_prompt_at: HashMap::new(),
             active_prompt: None,
         }
+    }
+
+    /// Restores from persisted snapshot cleanly: same local day preserves today_secs/breaks/mute;
+    /// continuous_secs is preserved only if the restart gap was < 10 minutes.
+    pub fn from_snapshot(now: DateTime<Local>, snap: WellnessRuntimeSnapshot) -> Self {
+        let today = now.date_naive();
+        if snap.active_date != today {
+            return Self::new(now);
+        }
+        let gap_secs = chrono::DateTime::parse_from_rfc3339(&snap.last_saved_rfc3339)
+            .ok()
+            .map(|dt| (now - dt.with_timezone(&Local)).num_seconds().max(0))
+            .unwrap_or(9999);
+        let cont = if gap_secs < 600 { snap.continuous_secs } else { 0 };
+        let snooze_until = snap
+            .snooze_until_rfc3339
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Local))
+            .filter(|dt| *dt > now);
+        Self {
+            active_date: today,
+            continuous_secs: cont,
+            today_secs: snap.today_secs,
+            breaks_taken_today: snap.breaks_taken_today,
+            last_tick_at: now,
+            last_persisted_at: now,
+            snooze_until,
+            muted_date: snap.muted_date.filter(|d| *d == today),
+            last_prompt_at: HashMap::new(),
+            active_prompt: None,
+        }
+    }
+
+    pub fn to_snapshot(&self, now: DateTime<Local>) -> WellnessRuntimeSnapshot {
+        WellnessRuntimeSnapshot {
+            active_date: self.active_date,
+            continuous_secs: self.continuous_secs,
+            today_secs: self.today_secs,
+            breaks_taken_today: self.breaks_taken_today,
+            muted_date: self.muted_date,
+            snooze_until_rfc3339: self.snooze_until.map(|dt| dt.to_rfc3339()),
+            last_saved_rfc3339: now.to_rfc3339(),
+        }
+    }
+
+    pub fn should_persist(&self, now: DateTime<Local>) -> bool {
+        (now - self.last_persisted_at).num_seconds() >= 60
     }
 
     /// Advances elapsed time cleanly. Gaps >= 10 minutes are treated as natural user breaks

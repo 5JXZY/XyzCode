@@ -616,7 +616,7 @@ impl FocusDeckApp {
                         .unwrap_or((CompanionAction::Idle, None, None, false, false, None));
 
                     ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
-                        let w_sum = self.orch.tick_wellness();
+                        let w_sum = self.orch.wellness_summary();
                         ui.horizontal(|ui| {
                             let status_col = if is_busy { p.warning } else { p.success };
                             let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
@@ -631,9 +631,14 @@ impl FocusDeckApp {
                             } else {
                                 format!("就绪 · v{}", env!("CARGO_PKG_VERSION"))
                             };
-                            ui.label(RichText::new(base_lbl).color(p.fg_subtle).size(10.6))
+                            let lbl_resp = ui
+                                .add(
+                                    egui::Label::new(RichText::new(base_lbl).color(p.fg_subtle).size(10.6))
+                                        .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(format!(
-                                    "连续专注 {} · 今日累计 {} · 今日休息 {} 次\n一次通过率 {}% · FS-Direct {}% · Attach {}ms",
+                                    "连续专注 {} · 今日累计 {} · 今日休息 {} 次（点击打开作息守护）\n一次通过率 {}% · FS-Direct {}% · Attach {}ms",
                                     focusdeck_core::wellness::format_duration_zh(w_sum.continuous_mins),
                                     focusdeck_core::wellness::format_duration_zh(w_sum.today_mins),
                                     w_sum.breaks_taken_today,
@@ -641,6 +646,15 @@ impl FocusDeckApp {
                                     tel.fs_direct_ratio_pct,
                                     tel.avg_attach_ms
                                 ));
+                            if lbl_resp.clicked() {
+                                self.tab = MainTab::Notify;
+                                self.notify_show_github = false;
+                                crate::widgets::set_collapsible_sections_open(
+                                    ui.ctx(),
+                                    &["xyz_ntf_wellness"],
+                                    true,
+                                );
+                            }
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区状态").clicked() {
                                     self.refresh_workspace_views();

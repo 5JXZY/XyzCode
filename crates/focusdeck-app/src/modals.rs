@@ -393,6 +393,12 @@ impl FocusDeckApp {
                     ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 6"),
                     ("open_providers", "打开模型与驱动配置", "Ctrl 7"),
                     ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
+                    ("open_lenses", "打开 9 大思维法与个人复利手册", "/lens"),
+                    ("lens_first_principles", "启用思维透镜：第一性原理（复现找根因）", "/第一性"),
+                    ("lens_feynman", "启用思维透镜：费曼学习法（大白话讲透）", "/费曼"),
+                    ("lens_occams_razor", "启用思维透镜：奥卡姆剃刀（精简去冗余）", "/奥卡姆"),
+                    ("wellness_break", "起身活动一下（重置专注计时 + 宠物暖心 XP）", "REST"),
+                    ("wellness_open", "打开贴心作息与健康守护设置", "CARE"),
                     ("open_gateway", "打开安全保险箱 · 能力包 · 本地网关与远端配对", "Ctrl 9"),
                     ("open_pet", "打开典藏数码蛋孵化殿与宠物伙伴", "PET"),
                     ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
@@ -523,7 +529,37 @@ impl FocusDeckApp {
                         },
                         "open_notify" => self.tab = MainTab::Notify,
                         "open_providers" => self.tab = MainTab::Providers,
-                        "open_bank" => self.tab = MainTab::Bank,
+                        "open_bank" => {
+                            self.tab = MainTab::Bank;
+                            self.bank_show_epistemic = false;
+                            self.bank_show_lenses = false;
+                        }
+                        "open_lenses" => {
+                            self.tab = MainTab::Bank;
+                            self.bank_show_lenses = true;
+                            self.bank_show_epistemic = false;
+                        }
+                        "lens_first_principles" => {
+                            let _ = self.orch.set_turn_cognitive_lens(Some("first_principles"));
+                            self.set_toast("已启用本轮思维透镜：第一性原理（复现找根因）");
+                        }
+                        "lens_feynman" => {
+                            let _ = self.orch.set_turn_cognitive_lens(Some("feynman"));
+                            self.set_toast("已启用本轮思维透镜：费曼学习法（大白话讲透）");
+                        }
+                        "lens_occams_razor" => {
+                            let _ = self.orch.set_turn_cognitive_lens(Some("occams_razor"));
+                            self.set_toast("已启用本轮思维透镜：奥卡姆剃刀（精简去冗余）");
+                        }
+                        "wellness_break" => {
+                            let msg = self.orch.take_wellness_break();
+                            self.set_toast(msg);
+                        }
+                        "wellness_open" => {
+                            self.tab = MainTab::Notify;
+                            self.notify_show_github = false;
+                            crate::widgets::set_collapsible_sections_open(ctx, &["xyz_ntf_wellness"], true);
+                        }
                         "open_gateway" => self.tab = MainTab::Gateway,
                         "open_pet" => {
                             self.companion_hall_tab = CompanionHallTab::Partner;

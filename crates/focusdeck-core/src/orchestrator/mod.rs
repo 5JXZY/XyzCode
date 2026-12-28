@@ -206,6 +206,12 @@ impl FocusOrchestrator {
 
         let drivers = discover_cli_drivers();
         let vault = Arc::new(Mutex::new(SecretsVault::open_locked(&dir)));
+        let now_local = chrono::Local::now();
+        let initial_wellness = store
+            .get_meta("xyz_wellness_runtime_json")
+            .and_then(|s| serde_json::from_str::<crate::wellness::WellnessRuntimeSnapshot>(&s).ok())
+            .map(|snap| crate::wellness::WellnessTracker::from_snapshot(now_local, snap))
+            .unwrap_or_else(|| crate::wellness::WellnessTracker::new(now_local));
         let orch = Arc::new(Self {
             state_dir: dir,
             store,
@@ -221,7 +227,7 @@ impl FocusOrchestrator {
             terminal_blocks: Mutex::new(Vec::new()),
             cli_drivers: Mutex::new(drivers),
             companion_rt: Mutex::new(CompanionRuntime::default()),
-            wellness_tracker: Mutex::new(crate::wellness::WellnessTracker::new(chrono::Local::now())),
+            wellness_tracker: Mutex::new(initial_wellness),
             secrets_vault: vault,
             steer_queue: Arc::new(Mutex::new(Vec::new())),
             mounted_packs: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1268,7 +1274,21 @@ impl FocusOrchestrator {
         content: impl Into<String>,
     ) -> Result<crate::cognitive_lens::CompoundRule> {
         let mut rules = self.list_compound_rules();
-        let rule = crate::cognitive_lens::new_compound_rule(title, lens_id, content);
+        let content_s = content.into();
+        let norm_new = content_s.trim().to_lowercase();
+        if !norm_new.is_empty() {
+            if let Some(existing) = rules
+                .iter_mut()
+                .find(|r| r.content.trim().to_lowercase() == norm_new)
+            {
+                existing.enabled = true;
+                existing.hit_count = existing.hit_count.saturating_add(1);
+                let out = existing.clone();
+                self.save_compound_rules(&rules)?;
+                return Ok(out);
+            }
+        }
+        let rule = crate::cognitive_lens::new_compound_rule(title, lens_id, content_s);
         rules.insert(0, rule.clone());
         self.save_compound_rules(&rules)?;
         Ok(rule)
@@ -1346,20 +1366,43 @@ impl FocusOrchestrator {
         self.store.set_meta("xyz_wellness_policy_json", &json)
     }
 
+    fn persist_wellness_snapshot(&self, snap: &crate::wellness::WellnessRuntimeSnapshot) {
+        if let Ok(json) = serde_json::to_string(snap) {
+            let _ = self.store.set_meta("xyz_wellness_runtime_json", &json);
+        }
+    }
+
+    pub fn wellness_summary(&self) -> crate::wellness::WellnessSummary {
+        let now = chrono::Local::now();
+        if let Ok(tr) = self.wellness_tracker.lock() {
+            tr.summary(now)
+        } else {
+            crate::wellness::WellnessTracker::new(now).summary(now)
+        }
+    }
+
     pub fn tick_wellness(&self) -> crate::wellness::WellnessSummary {
         let pol = self.wellness_policy();
         let now = chrono::Local::now();
         let mut newly_triggered = None;
+        let mut snap_to_save = None;
         let summary = if let Ok(mut tr) = self.wellness_tracker.lock() {
             let had_before = tr.active_prompt.is_some();
             let p = tr.tick(now, &pol);
             if !had_before && p.is_some() {
                 newly_triggered = p;
             }
+            if tr.should_persist(now) {
+                tr.last_persisted_at = now;
+                snap_to_save = Some(tr.to_snapshot(now));
+            }
             tr.summary(now)
         } else {
             crate::wellness::WellnessTracker::new(now).summary(now)
         };
+        if let Some(snap) = snap_to_save {
+            self.persist_wellness_snapshot(&snap);
+        }
         if let Some(prompt) = newly_triggered {
             if pol.link_pet_mood {
                 if let Ok(mut rt) = self.companion_rt.lock() {
@@ -1378,12 +1421,18 @@ impl FocusOrchestrator {
     pub fn take_wellness_break(&self) -> String {
         let pol = self.wellness_policy();
         let now = chrono::Local::now();
+        let mut snap_to_save = None;
         let breaks_n = if let Ok(mut tr) = self.wellness_tracker.lock() {
             tr.record_break(now);
+            tr.last_persisted_at = now;
+            snap_to_save = Some(tr.to_snapshot(now));
             tr.breaks_taken_today
         } else {
             1
         };
+        if let Some(snap) = snap_to_save {
+            self.persist_wellness_snapshot(&snap);
+        }
         if pol.link_pet_mood {
             self.record_companion_merit(
                 CompanionAction::Celebrating,
@@ -1397,15 +1446,27 @@ impl FocusOrchestrator {
 
     pub fn snooze_wellness(&self, mins: i64) {
         let now = chrono::Local::now();
+        let mut snap_to_save = None;
         if let Ok(mut tr) = self.wellness_tracker.lock() {
             tr.snooze(now, mins);
+            tr.last_persisted_at = now;
+            snap_to_save = Some(tr.to_snapshot(now));
+        }
+        if let Some(snap) = snap_to_save {
+            self.persist_wellness_snapshot(&snap);
         }
     }
 
     pub fn mute_wellness_today(&self) {
         let now = chrono::Local::now();
+        let mut snap_to_save = None;
         if let Ok(mut tr) = self.wellness_tracker.lock() {
             tr.mute_today(now);
+            tr.last_persisted_at = now;
+            snap_to_save = Some(tr.to_snapshot(now));
+        }
+        if let Some(snap) = snap_to_save {
+            self.persist_wellness_snapshot(&snap);
         }
     }
 

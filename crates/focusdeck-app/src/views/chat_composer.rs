@@ -482,9 +482,10 @@ impl FocusDeckApp {
             unapplied_sugs.first().map(|s| s.lens_id.as_str()).unwrap_or(""),
             lens_guidance.compound_candidate.is_some()
         );
+        let has_draft_text = !self.chat_input.trim().is_empty();
         if (!unapplied_sugs.is_empty() || lens_guidance.compound_candidate.is_some())
             && self.lens_hint_dismissed_key != hint_key
-            && !is_fresh_welcome
+            && (has_draft_text || !is_fresh_welcome)
         {
             Frame::NONE
                 .fill(p.card)

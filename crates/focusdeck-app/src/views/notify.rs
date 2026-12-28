@@ -390,7 +390,7 @@ impl FocusDeckApp {
                 // SECTION 5: Human-Rhythm Wellness & Rest Care Guardian (Collapsible)
                 // ================================================================
                 let mut w_pol = self.orch.wellness_policy();
-                let w_sum = self.orch.tick_wellness();
+                let w_sum = self.orch.wellness_summary();
                 let w_badge = if !w_pol.enabled {
                     "已关闭".into()
                 } else if w_sum.muted_today {

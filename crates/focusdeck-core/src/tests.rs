@@ -4774,6 +4774,13 @@ fn test_v34_cognitive_lens_l0_guidance_and_compound_handbook() {
     let rule = orch
         .add_compound_rule("先复现再修改", "first_principles", "修 Bug 必须先给最小复现命令再动手")
         .unwrap();
+    // Duplicate content MUST deduplicate and increment hit_count rather than inserting a second copy
+    let dup = orch
+        .add_compound_rule("重复提交", "first_principles", "  修 Bug 必须先给最小复现命令再动手 ")
+        .unwrap();
+    assert_eq!(dup.id, rule.id);
+    assert_eq!(dup.hit_count, 1);
+    assert_eq!(orch.list_compound_rules().len(), 1);
     let prompt_sec = orch.cognitive_lens_prompt_section();
     assert!(prompt_sec.contains("金字塔原理"));
     assert!(prompt_sec.contains("奥卡姆剃刀"));
@@ -4897,6 +4904,14 @@ fn test_v34_wellness_human_rhythm_breaks_snooze_and_late_night() {
     let break_msg = orch.take_wellness_break();
     assert!(break_msg.contains("第 1 次"));
     assert!(orch.companion_state().xp >= xp_before + 5);
+
+    // 9. Restart persistence: breaks_taken_today & muted_today MUST survive cold reopen!
+    orch.mute_wellness_today();
+    drop(orch);
+    let orch2 = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let s2 = orch2.wellness_summary();
+    assert_eq!(s2.breaks_taken_today, 1);
+    assert!(s2.muted_today);
 
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
