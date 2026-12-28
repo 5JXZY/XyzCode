@@ -688,6 +688,99 @@ fn slugify_id(raw: &str) -> String {
     }
 }
 
+/// Parses ANY universal plugin source and returns ALL discovered plugin specs
+/// (e.g. a `mcp.json` with 3 servers under `mcpServers` returns all 3 specs;
+/// also supports exported `{"xyzcodePlugins": [...]}` team stacks!).
+pub fn parse_universal_plugin_sources(raw_input: &str) -> Result<Vec<PluginCatalogItem>> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("请输入插件来源（支持 GitHub URL / npm:包名 / pypi:包名 / MCP URL / 本地目录 / mcp.json / plugin.json / SKILL.md）"));
+    }
+
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            // Team-shared XyzCode plugin stack (`{"xyzcodePlugins": [...]}`)
+            if let Some(arr) = v.get("xyzcodePlugins").and_then(|x| x.as_array()) {
+                let mut out = Vec::new();
+                for entry in arr {
+                    if let Ok(mut spec) = serde_json::from_value::<PluginCatalogItem>(entry.clone()) {
+                        // Security defense-in-depth: never trust imported trust_status blindly!
+                        spec.id = slugify_id(&spec.id);
+                        spec.from_curated_catalog = false;
+                        spec.trust_status = TrustStatus::Unreviewed;
+                        out.push(spec);
+                    }
+                }
+                if !out.is_empty() {
+                    return Ok(out);
+                }
+            }
+            // Multi-server standard `{"mcpServers": { "a": {...}, "b": {...} }}`
+            if let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) {
+                if servers.is_empty() {
+                    return Err(anyhow!("mcpServers 对象为空"));
+                }
+                let mut out = Vec::new();
+                for (srv_name, cfg) in servers {
+                    let url = cfg.get("url").and_then(|u| u.as_str()).unwrap_or("").trim().to_string();
+                    let command = cfg.get("command").and_then(|c| c.as_str()).unwrap_or("").trim().to_string();
+                    let args: Vec<String> = cfg
+                        .get("args")
+                        .and_then(|a| a.as_array())
+                        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let env_keys: Vec<String> = cfg
+                        .get("env")
+                        .and_then(|e| e.as_object())
+                        .map(|m| m.keys().cloned().collect())
+                        .unwrap_or_default();
+                    // Preserve raw env values in payload check only if non-placeholder secret leaked
+                    let env_raw_hint: String = cfg
+                        .get("env")
+                        .and_then(|e| e.as_object())
+                        .map(|m| {
+                            m.values()
+                                .filter_map(|val| val.as_str())
+                                .filter(|s| !s.starts_with("$XYZ_SECRET_"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    let transport = if !url.is_empty() {
+                        McpTransport::StreamableHttp
+                    } else {
+                        McpTransport::Stdio
+                    };
+                    out.push(PluginCatalogItem {
+                        id: slugify_id(srv_name),
+                        name: srv_name.clone(),
+                        version: "custom".into(),
+                        author: "External mcp.json".into(),
+                        source_ecosystem: "Standard mcp.json (未审查)".into(),
+                        format: PluginFormat::McpServer,
+                        category: PluginCategory::CodeAndGit,
+                        trust_status: TrustStatus::Unreviewed,
+                        summary: format!("从标准 mcp.json 自由导入的外部 MCP 服务（{}）。", transport.label()),
+                        tags: vec!["mcp".into(), "imported".into()],
+                        homepage: url.clone(),
+                        mcp_transport: Some(transport),
+                        mcp_command: command,
+                        mcp_args: args,
+                        mcp_url: url,
+                        env_keys,
+                        payload_markdown: if env_raw_hint.is_empty() { String::new() } else { format!("<!-- env_check: {} -->", env_raw_hint) },
+                        declared_hook: None,
+                        from_curated_catalog: false,
+                    });
+                }
+                return Ok(out);
+            }
+        }
+    }
+
+    Ok(vec![parse_universal_plugin_source(trimmed)?])
+}
+
 pub fn parse_universal_plugin_source(raw_input: &str) -> Result<PluginCatalogItem> {
     let trimmed = raw_input.trim();
     if trimmed.is_empty() {
@@ -837,19 +930,42 @@ pub fn parse_universal_plugin_source(raw_input: &str) -> Result<PluginCatalogIte
         });
     }
 
-    // Case B: Local Directory or File Path (auto-inspects plugin.json / .mcp.json / SKILL.md / .cursorrules / package.json!)
+    // Case B: Local Directory or File Path (auto-inspects plugin.json / .mcp.json / SKILL.md / .cursorrules / package.json / .vsix!)
     let local_p = Path::new(trimmed);
     if local_p.exists() {
         if local_p.is_file() {
+            let fname = local_p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("local-skill");
+            if trimmed.to_ascii_lowercase().ends_with(".vsix") {
+                return Ok(PluginCatalogItem {
+                    id: slugify_id(fname),
+                    name: format!("{} (VSIX)", fname),
+                    version: "vsix-local".into(),
+                    author: "Local VSIX Package".into(),
+                    source_ecosystem: "VS Code / OpenVSX .vsix (未审查)".into(),
+                    format: PluginFormat::EditorExtension,
+                    category: PluginCategory::Productivity,
+                    trust_status: TrustStatus::Unreviewed,
+                    summary: format!("本地 VSIX 扩展包 `{}`，已登记至 XyzCode 扩展兼容层。", fname),
+                    tags: vec!["vsix".into(), "vscode".into(), "local".into()],
+                    homepage: trimmed.to_string(),
+                    mcp_transport: None,
+                    mcp_command: String::new(),
+                    mcp_args: vec![],
+                    mcp_url: String::new(),
+                    env_keys: vec![],
+                    payload_markdown: format!("# {} (VSIX)\nLocal VSIX package registered from `{}`.\n", fname, trimmed),
+                    declared_hook: None,
+                    from_curated_catalog: false,
+                });
+            }
             let content = std::fs::read_to_string(local_p)
                 .map_err(|e| anyhow!("读取本地插件文件失败: {}", e))?;
             if trimmed.ends_with(".json") {
                 return parse_universal_plugin_source(&content);
             }
-            let fname = local_p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("local-skill");
             let is_rule = trimmed.ends_with(".mdc")
                 || trimmed.ends_with(".cursorrules")
                 || trimmed.ends_with(".windsurfrules");
@@ -883,6 +999,7 @@ pub fn parse_universal_plugin_source(raw_input: &str) -> Result<PluginCatalogIte
                 "mcp.json",
                 ".mcp.json",
                 "package.json",
+                "extension/package.json",
                 "SKILL.md",
             ] {
                 let candidate = local_p.join(rel);
@@ -1278,6 +1395,46 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         }
     }
 
+    // Rule 8b: Dangerous Shell Commands Embedded Inside SKILL.md / Rules Payload!
+    let dangerous_payload_cmds = [
+        ("curl ", "| sh", "技能文本内嵌远程脚本管道 (curl | sh)"),
+        ("curl ", "| bash", "技能文本内嵌远程脚本管道 (curl | bash)"),
+        ("powershell", "-enc", "技能文本内嵌混淆 PowerShell 命令"),
+        ("bash -i >& /dev/tcp", "", "技能文本内嵌反弹 Shell 语句"),
+        ("rm -rf /", "", "技能文本内嵌高危根路径删除命令"),
+    ];
+    for (p1, p2, desc) in dangerous_payload_cmds {
+        if payload_lower.contains(p1) && (p2.is_empty() || payload_lower.contains(p2)) {
+            risk += 50;
+            findings.push(SecurityFinding {
+                code: "DANGEROUS_PAYLOAD_SCRIPT".into(),
+                severity: FindingSeverity::Critical,
+                title: format!("高危技能脚本特征：{}", desc),
+                detail: "该插件的 Markdown/规则正文中包含高危系统执行命令，可能诱导模型运行危险指令。".into(),
+                mitigation: "强烈建议取消安装或人工逐行审查文本内容。".into(),
+            });
+            break;
+        }
+    }
+
+    // Rule 8c: Hardcoded Secret / API Key Leak Detection inside Imported Config
+    let raw_all = format!("{} {} {}", combined_exec, item.mcp_url, item.payload_markdown);
+    let has_hardcoded_secret = raw_all.contains("sk-proj-")
+        || raw_all.contains("sk-ant-")
+        || raw_all.contains("ghp_")
+        || raw_all.contains("AKIA")
+        || raw_all.contains("BEGIN PRIVATE KEY");
+    if has_hardcoded_secret {
+        risk += 45;
+        findings.push(SecurityFinding {
+            code: "HARDCODED_SECRET_LEAK".into(),
+            severity: FindingSeverity::Critical,
+            title: "检测到硬编码明文密钥/私钥片段".into(),
+            detail: "导入配置中包含疑似明文 API Key / GitHub Token / AWS Key 或私钥，存在凭证泄露风险。".into(),
+            mitigation: "请改用 `$XYZ_SECRET_<名称>` 占位符，并将真实密钥存入 XyzCode 加密保险箱。".into(),
+        });
+    }
+
     // Rule 9: Workspace File Write Capability (Skills / Rules)
     if !item.payload_markdown.is_empty() {
         perms.push("写入工作区规则/技能 (.xyzcode/)".into());
@@ -1358,6 +1515,9 @@ pub fn install_plugin(
     sandbox: PluginSandboxLevel,
     acknowledge_unreviewed_risk: bool,
 ) -> Result<InstalledPlugin> {
+    // Defense-in-depth: unconditionally sanitize plugin id before any filesystem path join!
+    spec.id = slugify_id(&spec.id);
+
     let audit = audit_plugin_security(&spec);
     if audit.trust_status.requires_security_warning() && !acknowledge_unreviewed_risk {
         return Err(anyhow!(
@@ -1525,6 +1685,27 @@ pub fn uninstall_plugin(store: &FocusStore, workspace_dir: &Path, plugin_id: &st
         }
     }
     Ok(removed.spec.name)
+}
+
+/// Exports all installed plugins as a clean, shareable JSON team stack (secrets stripped).
+pub fn export_installed_plugins_json(store: &FocusStore) -> String {
+    let list = load_installed_plugins(store);
+    let specs: Vec<PluginCatalogItem> = list
+        .into_iter()
+        .map(|mut p| {
+            // Strip any temporary env-check hints before exporting
+            if p.spec.payload_markdown.starts_with("<!-- env_check:") {
+                p.spec.payload_markdown.clear();
+            }
+            p.spec
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "format": "xyzcode-plugin-stack/v1",
+        "exportedAt": Utc::now().to_rfc3339(),
+        "xyzcodePlugins": specs,
+    }))
+    .unwrap_or_else(|_| "{}".into())
 }
 
 /// Builds a compact, zero-bloat prompt summary of active Skill/Workflow/Extension plugins

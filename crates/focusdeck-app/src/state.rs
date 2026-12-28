@@ -237,6 +237,11 @@ pub(crate) struct FocusDeckApp {
         focusdeck_core::plugin_marketplace::PluginSecurityAudit,
         String,
     )>,
+    pub(crate) plugin_pending_queue: Vec<(
+        focusdeck_core::plugin_marketplace::PluginCatalogItem,
+        focusdeck_core::plugin_marketplace::PluginSecurityAudit,
+        String,
+    )>,
 
     // Context Bank view state
     pub(crate) bank_editing_id: Option<String>,
@@ -776,6 +781,7 @@ impl FocusDeckApp {
             } else {
                 None
             },
+            plugin_pending_queue: Vec::new(),
             bank_editing_id: None,
             bank_shortcut: String::new(),
             bank_title: String::new(),
@@ -967,6 +973,29 @@ impl FocusDeckApp {
             }
             "/gateway" => {
                 self.tab = MainTab::Gateway;
+                true
+            }
+            "/plugins" | "/plugin" | "/插件" => {
+                self.tab = MainTab::Plugins;
+                true
+            }
+            "/metaverse" | "/meta" | "/元宇宙" => {
+                self.companion_hall_tab = CompanionHallTab::Metaverse;
+                self.show_companion_hall = true;
+                true
+            }
+            "/pet" | "/宠物" => {
+                if self.orch.companion_state().adopted {
+                    self.companion_hall_tab = CompanionHallTab::Partner;
+                    self.show_companion_hall = true;
+                } else {
+                    self.show_companion_adopt = true;
+                }
+                true
+            }
+            "/wellness" | "/rest" | "/休息" => {
+                let msg = self.orch.take_wellness_break();
+                self.set_toast(msg);
                 true
             }
             "/review" | "/impact" => {

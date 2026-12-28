@@ -33,6 +33,7 @@ impl FocusDeckApp {
     pub(super) fn render_plugins_view(
         &mut self,
         ui: &mut egui::Ui,
+        ctx: &egui::Context,
         p: &Palette,
     ) {
         let catalog = self.orch.marketplace_catalog();
@@ -62,6 +63,11 @@ impl FocusDeckApp {
                 .clicked()
                 {
                     self.plugin_show_free_install = !self.plugin_show_free_install;
+                }
+                if !installed.is_empty() && btn_ghost(ui, p, "导出清单 JSON").on_hover_text("复制无密插件清单 JSON，分享给团队一键导入（导入方自动重新审计）").clicked() {
+                    let json_str = self.orch.export_plugins_stack_json();
+                    ctx.copy_text(json_str);
+                    self.set_toast(format!("已复制 {} 款插件的无密团队清单 JSON", installed.len()));
                 }
                 if unreviewed_cnt > 0 {
                     pill_badge(
@@ -120,22 +126,58 @@ impl FocusDeckApp {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                             if btn_accent(ui, p, "安全预检并安装").clicked() {
                                 let raw = self.plugin_custom_input.clone();
-                                match self.orch.parse_and_audit_custom_plugin(&raw) {
-                                    Ok((spec, audit)) => {
-                                        if audit.trust_status.requires_security_warning() {
-                                            self.plugin_pending_risk = Some((spec, audit, raw));
-                                        } else {
-                                            let sb = audit.recommended_sandbox;
-                                            match self.orch.install_marketplace_plugin(spec, &raw, sb, true) {
-                                                Ok(rec) => {
-                                                    self.plugin_custom_input.clear();
-                                                    self.set_toast(format!("已安装插件「{}」", rec.spec.name));
+                                match self.orch.parse_and_audit_custom_plugins(&raw) {
+                                    Ok(mut batch) => {
+                                        let total = batch.len();
+                                        let mut auto_installed = 0usize;
+                                        let mut queued_risk = Vec::new();
+                                        for (spec, audit) in batch.drain(..) {
+                                            if audit.trust_status.requires_security_warning() {
+                                                queued_risk.push((spec, audit, raw.clone()));
+                                            } else {
+                                                let sb = audit.recommended_sandbox;
+                                                if self.orch.install_marketplace_plugin(spec, &raw, sb, true).is_ok() {
+                                                    auto_installed += 1;
                                                 }
-                                                Err(e) => self.set_toast(e.to_string()),
                                             }
+                                        }
+                                        if !queued_risk.is_empty() {
+                                            let first = queued_risk.remove(0);
+                                            self.plugin_pending_risk = Some(first);
+                                            self.plugin_pending_queue = queued_risk;
+                                            if total > 1 {
+                                                self.set_toast(format!(
+                                                    "解析到 {} 款插件（{} 款已装，{} 款需逐一确认安全提醒）",
+                                                    total,
+                                                    auto_installed,
+                                                    1 + self.plugin_pending_queue.len()
+                                                ));
+                                            }
+                                        } else if auto_installed > 0 {
+                                            self.plugin_custom_input.clear();
+                                            self.set_toast(format!("已安全安装 {} 款插件", auto_installed));
                                         }
                                     }
                                     Err(e) => self.set_toast(e.to_string()),
+                                }
+                            }
+                            if btn_secondary(ui, p, "选本地文件")
+                                .on_hover_text("从磁盘选择 plugin.json / mcp.json / package.json / SKILL.md / .mdc / .vsix")
+                                .clicked()
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Plugins", &["json", "md", "mdc", "vsix", "cursorrules", "windsurfrules"])
+                                    .pick_file()
+                                {
+                                    self.plugin_custom_input = path.to_string_lossy().to_string();
+                                }
+                            }
+                            if btn_secondary(ui, p, "选本地目录")
+                                .on_hover_text("选择本地插件目录（自动识别 plugin.json / mcp.json / package.json / SKILL.md）")
+                                .clicked()
+                            {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    self.plugin_custom_input = dir.to_string_lossy().to_string();
                                 }
                             }
                             ui.label(RichText::new("快捷示例:").color(p.fg_subtle).size(10.8));
@@ -486,6 +528,16 @@ impl FocusDeckApp {
                                 rec.installed_source_raw.clone(),
                             ));
                         }
+                        if rec.linked_mcp_id.is_some()
+                            && btn_ghost(ui, p, "测试连通")
+                                .on_hover_text("立即探测该 MCP 插件工具列表并验证连通性")
+                                .clicked()
+                        {
+                            match self.orch.probe_installed_mcp_plugin(&rec.spec.id) {
+                                Ok(msg) => self.set_toast(msg),
+                                Err(e) => self.set_toast(format!("探测失败：{}", e)),
+                            }
+                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if btn_ghost(ui, p, "卸载").clicked() {
                                 match self.orch.uninstall_marketplace_plugin(&rec.spec.id) {
@@ -750,7 +802,11 @@ impl FocusDeckApp {
             });
 
         if close {
-            self.plugin_pending_risk = None;
+            if !self.plugin_pending_queue.is_empty() {
+                self.plugin_pending_risk = Some(self.plugin_pending_queue.remove(0));
+            } else {
+                self.plugin_pending_risk = None;
+            }
         }
     }
 }

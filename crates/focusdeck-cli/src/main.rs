@@ -1832,6 +1832,9 @@ async fn main() -> Result<()> {
                     let rec = orch.toggle_marketplace_plugin(id)?;
                     println!("插件「{}」已切换为：{}", rec.spec.name, if rec.enabled { "启用" } else { "停用" });
                 }
+                "export" => {
+                    println!("{}", orch.export_plugins_stack_json());
+                }
                 "remove" => {
                     let id = args.get(2).map(String::as_str).unwrap_or("");
                     let name = orch.uninstall_marketplace_plugin(id)?;

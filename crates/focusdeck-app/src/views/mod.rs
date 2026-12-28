@@ -625,7 +625,7 @@ impl FocusDeckApp {
                 MainTab::Workflows => self.render_workflows_view(ui, p),
                 MainTab::Notify => self.render_notify_view(ui, ctx, p),
                 MainTab::Providers => self.render_providers_view(ui, ctx, p),
-                MainTab::Plugins => self.render_plugins_view(ui, p),
+                MainTab::Plugins => self.render_plugins_view(ui, ctx, p),
                 MainTab::Bank => self.render_bank_view(ui, p),
                 MainTab::Gateway => self.render_security_gateway_view(ui, ctx, p),
                 MainTab::Chat => {}

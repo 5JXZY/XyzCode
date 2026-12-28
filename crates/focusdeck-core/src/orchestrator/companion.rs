@@ -575,6 +575,7 @@ impl FocusOrchestrator {
         let msg = ms.craft_and_place_landmark(kind, &mut st)?;
         let _ = self.save_companion_state(&st);
         let _ = self.save_metaverse_state(&ms);
+        let _ = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::CraftOrVerify);
         Ok(msg)
     }
 
@@ -594,6 +595,7 @@ impl FocusOrchestrator {
         let msg = ms.harvest_daily_homestead(&mut st)?;
         let _ = self.save_companion_state(&st);
         let _ = self.save_metaverse_state(&ms);
+        let _ = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::BondOrSocial);
         Ok(msg)
     }
 
