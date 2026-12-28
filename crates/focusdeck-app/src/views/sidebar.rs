@@ -198,7 +198,7 @@ impl FocusDeckApp {
                         ui,
                         p,
                         &mut self.sidebar_search,
-                        "Search FTS5 跨月记忆...",
+                        "搜索历史与记忆...",
                         false,
                         f32::INFINITY,
                     );
@@ -225,11 +225,11 @@ impl FocusDeckApp {
                         .auto_shrink([false, false])
                         .max_height(list_h)
                         .show(ui, |ui| {
-                            // --- SECTION 1: Bots / Agents ---
+                            // --- SECTION 1: Workspace Pillars ---
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Agents").color(p.fg_subtle).strong().size(11.2));
+                                ui.label(RichText::new("工作台").color(p.fg_subtle).strong().size(11.0));
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离 Worker").clicked() {
+                                    if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离任务 (Ctrl+K)").clicked() {
                                         self.show_dispatch_modal = true;
                                     }
                                 });
@@ -403,9 +403,9 @@ impl FocusDeckApp {
                             hairline_divider(ui, p);
                             ui.add_space(10.0);
 
-                            // --- SECTION 2: Projects / Worktrees (Exact Orca Projects Pattern) ---
+                            // --- SECTION 2: Workspace Projects ---
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Projects").color(p.fg_subtle).strong().size(11.2));
+                                ui.label(RichText::new("工作区").color(p.fg_subtle).strong().size(11.0));
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     if btn_ghost(ui, p, "+").on_hover_text("打开/切换本地工作区目录").clicked() {
                                         if let Some(dir) = rfd::FileDialog::new()
@@ -616,16 +616,24 @@ impl FocusDeckApp {
 
                     ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("ROI").color(p.fg_subtle).size(10.6));
-                            ui.label(RichText::new(format!("{}%", roi.first_pass_rate_pct)).color(p.success_fg).strong().size(10.6));
-                            ui.label(RichText::new(format!("· FS {}%", tel.fs_direct_ratio_pct)).color(p.accent_fg).size(10.6))
-                                .on_hover_text(format!(
-                                    "FS-Direct 零进程占比 {}% | Attach {}ms | Handoff {}ms",
-                                    tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms
-                                ));
-                            ui.label(RichText::new(format!("· {}ms", tel.avg_attach_ms)).color(p.fg_muted).size(10.6));
+                            let status_col = if is_busy { p.warning } else { p.success };
+                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 3.2, status_col);
+                            ui.label(
+                                RichText::new(if is_busy {
+                                    "执行中".to_string()
+                                } else {
+                                    format!("就绪 · v{}", env!("CARGO_PKG_VERSION"))
+                                })
+                                .color(p.fg_subtle)
+                                .size(10.6),
+                            )
+                            .on_hover_text(format!(
+                                "一次通过率 {}% · FS-Direct {}% · Attach {}ms（点击「任务与拍板 → 质量与体检」查看详情）",
+                                roi.first_pass_rate_pct, tel.fs_direct_ratio_pct, tel.avg_attach_ms
+                            ));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区 Diff 与状态").clicked() {
+                                if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区状态").clicked() {
                                     self.refresh_workspace_views();
                                 }
                             });

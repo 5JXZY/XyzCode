@@ -4484,7 +4484,7 @@ fn test_v33_github_smart_radar_7dim_triage_dedup_snooze_notify_and_mcp() {
     let state = std::env::temp_dir().join(format!("xyz_gh_st_{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&ws).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let orch = FocusOrchestrator::open(Some(ws.clone()), Some(state.clone())).unwrap();
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
 
     // Disable OS toast popup during unit test while keeping in-app feed enabled
     let mut npol = orch.notify_policy();
@@ -4544,6 +4544,175 @@ fn test_v33_github_smart_radar_7dim_triage_dedup_snooze_notify_and_mcp() {
     );
     let txt = mcp_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(txt.contains("xyzcode-org/xyzcode#408") || txt.contains("xyzcode-org/xyzcode#419"));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_v34_full_coordination_benchmark_and_synergy_matrix() {
+    use crate::context_bank::distill_context_l0;
+    use crate::epistemic_memory::MemoryFactType;
+    use crate::local_gateway::handle_mcp_jsonrpc;
+    use crate::oracle::MoveCondition;
+    use crate::tools::fs::{run_glob_files, run_grep_files, run_read_file, run_write_file};
+    use std::process::Command;
+    use std::time::Instant;
+
+    let ws = std::env::temp_dir().join(format!("xyz_bench_ws_{}", uuid::Uuid::new_v4()));
+    let state = std::env::temp_dir().join(format!("xyz_bench_st_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    // Initialize realistic Git repo
+    let _ = Command::new("git").args(["init", "-q"]).current_dir(&ws).status();
+    let _ = Command::new("git").args(["config", "user.email", "bench@xyzcode.local"]).current_dir(&ws).status();
+    let _ = Command::new("git").args(["config", "user.name", "Bench"]).current_dir(&ws).status();
+    fs::write(ws.join("src/pay.rs"), "pub fn pay(n: i64) -> Result<i64, String> { Ok(n) }\n").unwrap();
+    fs::write(ws.join("src/pay_test.rs"), "#[test] fn t_pay() { assert_eq!(1, 1); }\n").unwrap();
+    let _ = Command::new("git").args(["add", "-A"]).current_dir(&ws).status();
+    let _ = Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&ws).status();
+
+    // Introduce real risky changes + secret file
+    fs::write(
+        ws.join("src/pay.rs"),
+        "pub fn pay(n: i64) -> Result<String, String> {\n    let q = format!(\"SELECT * FROM orders WHERE id = {}\", n);\n    let v = Some(q).unwrap();\n    Ok(v)\n}\n",
+    )
+    .unwrap();
+    fs::write(ws.join(".env"), "STRIPE_KEY=sk_live_benchmark_secret_999\n").unwrap();
+
+    let t_open = Instant::now();
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+    let mut npol = orch.notify_policy();
+    npol.desktop_popup_enabled = false;
+    orch.save_notify_policy(&npol).unwrap();
+
+    // Chain 1: Context Bank `#shortcut` -> L0 Distill -> Task Oracle 3-Strategy -> Speculative Queue
+    let t1 = Instant::now();
+    let noisy = "你好麻烦帮我看看\n你好麻烦帮我看看\n请修复 src/pay.rs 的 SQL 拼接漏洞和 unwrap，并保持零回归。\n谢谢谢谢\n谢谢谢谢\n";
+    let distilled = distill_context_l0(noisy);
+    let bank_hits = orch.search_bank_entries("min-diff", 5);
+    let oracle_3 = orch.compare_oracle_scenarios(&distilled.distilled_text, &["src/pay.rs".into()], &["cargo test".into()]);
+    let mv = orch
+        .enqueue_speculative_move("coordinator", MoveCondition::OnSuccess, "运行全量回归测试并生成交付简报")
+        .unwrap();
+    let c1_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    assert!(!bank_hits.is_empty() && oracle_3.len() == 3 && mv.step_order == 1);
+    println!(
+        "BENCH|C1_Bank_Oracle_Queue|ms={:.2}|saved_pct={}|strategies={}|queued_step={}",
+        c1_ms, distilled.saved_pct, oracle_3.len(), mv.step_order
+    );
+
+    // Chain 2: Epistemic Retain (45-rule Defense) -> Living Pages Auto-Refresh -> Read-Only Mirror -> 4-Way Recall -> Causal Oracle 4.0
+    let t2 = Instant::now();
+    let bank = orch.ensure_active_memory_bank();
+    let (u_dead, def, _) = orch
+        .epistemic_retain(
+            Some(&bank.bank_id),
+            MemoryFactType::DeadEnd,
+            "在 pay.rs 使用 format! 拼 SQL 查询 orders 表会触发 SQL 注入阻断（演示密钥 sk-proj-1234567890abcdef1234567890abcdef 已自动拦截）",
+            "bench_dead_end",
+            vec!["scope:main".into()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let u_dead = u_dead.unwrap();
+    let mirror = orch.epistemic_sync_mirror(Some(&bank.bank_id), None, true).unwrap();
+    let (recalled, trace) = orch.epistemic_recall(Some(&bank.bank_id), "pay.rs SQL 注入", None, 6, false);
+    let causal = orch.epistemic_causal_oracle_for_draft("帮我修改 pay.rs 用 format 拼 SQL 查询 orders");
+    let c2_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    assert!(def.hit_count >= 1 && !recalled.is_empty() && causal.matched_dead_ends >= 1);
+    println!(
+        "BENCH|C2_Memory_Defense_Mirror_Causal|ms={:.2}|defense_hits={}|recall_ms={:.2}|pages_written={}|causal_intercepts={}",
+        c2_ms, def.hit_count, trace.elapsed_ms, mirror.written, causal.matched_dead_ends
+    );
+
+    // Chain 3: Retract -> Living Page Citation Scrub -> Lossless Restore (FTS5 + Entities + Idempotent 2nd Restore)
+    let t3 = Instant::now();
+    let scrubbed_pages = orch.epistemic_retract(&u_dead.id).unwrap();
+    let _ = orch.epistemic_restore(&u_dead.id).unwrap();
+    let dup_restore = orch.epistemic_restore(&u_dead.id).unwrap();
+    let ents_after = orch.store.list_entities(&bank.bank_id).len();
+    let c3_ms = t3.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(dup_restore, 0);
+    assert!(ents_after >= 1);
+    println!(
+        "BENCH|C3_Retract_Scrub_Restore|ms={:.2}|scrubbed_pages={}|entities_restored={}|idempotent_2nd={}",
+        c3_ms, scrubbed_pages, ents_after, dup_restore
+    );
+
+    // Chain 4: Hybrid Precision Review -> Epistemic Memory False-Positive Suppression -> 4-Quadrant Rework Compare
+    let t4 = Instant::now();
+    let rev1 = orch.run_hybrid_workspace_review();
+    let raw_findings_n = rev1.findings.len();
+    assert!(rev1.skipped_secrets.iter().any(|s| s == ".env"));
+    assert!(raw_findings_n >= 2, "Must catch sql_injection + unwrap");
+    let unwrap_f = rev1.findings.iter().find(|f| f.title.contains("unwrap")).unwrap().clone();
+    orch.suppress_review_finding_in_memory(&unwrap_f).unwrap();
+    let rev2 = orch.run_hybrid_workspace_review();
+    let cmp = orch.compare_latest_two_reviews().unwrap();
+    let c4_ms = t4.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(rev2.findings.len(), raw_findings_n - 1);
+    assert_eq!(cmp.resolved.len(), 1);
+    println!(
+        "BENCH|C4_Review_Suppress_Rework|ms={:.2}|secrets_blocked={}|findings_r1={}|findings_r2={}|resolved={}|persisting={}",
+        c4_ms, rev1.skipped_secrets.len(), raw_findings_n, rev2.findings.len(), cmp.resolved.len(), cmp.persisting.len()
+    );
+
+    // Chain 5: GitHub Smart Radar (7-Dim) -> Notify Hub (P0/P1) -> Anti-Spam Dedup -> Companion Pet XP -> Steward Handover
+    let _ = orch.adopt_egg_family(crate::pet_dex::PetFamily::Ember, "BenchEgg".into()).unwrap();
+    let t5 = Instant::now();
+    let xp_before = orch.companion_state().xp;
+    let gh1 = orch.load_github_radar_demo(true).unwrap();
+    let gh2 = orch.load_github_radar_demo(true).unwrap();
+    let xp_after = orch.companion_state().xp;
+    let inbox_n = orch.list_notifications().len();
+    let c5_ms = t5.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(gh1.p0_count, 2);
+    assert!(gh2.new_alert_keys.is_empty());
+    assert!(xp_after > xp_before && inbox_n >= 2);
+    println!(
+        "BENCH|C5_GitHub_Notify_Pet|ms={:.2}|p0={}|p1={}|muted={}|dedup_2nd_alerts={}|pet_xp_delta={}|inbox={}",
+        c5_ms, gh1.p0_count, gh1.p1_count, gh1.muted_count, gh2.new_alert_keys.len(), xp_after - xp_before, inbox_n
+    );
+
+    // Chain 6: L0 FS-Direct Tools + Secret Path Fence + Existing-Test Lock
+    let t6 = Instant::now();
+    let glob_r = run_glob_files(&ws, &serde_json::json!({ "dir": "." }));
+    let grep_r = run_grep_files(&ws, &serde_json::json!({ "query": "STRIPE_KEY" }));
+    let read_sec = run_read_file(&ws, &serde_json::json!({ "path": ".env" }));
+    let write_test_lock = run_write_file(&ws, &serde_json::json!({ "path": "src/pay_test.rs", "content": "// tamper" }), false, true);
+    let c6_ms = t6.elapsed().as_secs_f64() * 1000.0;
+    assert!(!glob_r.output_for_model.contains(".env"));
+    assert!(!grep_r.output_for_model.contains("sk_live_benchmark"));
+    assert!(!read_sec.ok && !write_test_lock.ok);
+    println!(
+        "BENCH|C6_FS_Direct_Secret_TestLock|ms={:.2}|glob_clean={}|grep_clean={}|read_sec_blocked={}|test_lock_blocked={}",
+        c6_ms,
+        !glob_r.output_for_model.contains(".env"),
+        !grep_r.output_for_model.contains("sk_live_benchmark"),
+        !read_sec.ok,
+        !write_test_lock.ok
+    );
+
+    // Chain 7: Profession Switch -> Mind-Graph + Adaptive Canvas + MCP JSON-RPC 14 Tools Coordination
+    let t7 = Instant::now();
+    let _ = orch.switch_profession_with_mind_graph("legal");
+    let legal_prof = orch.resolved_profession();
+    let list_mcp = handle_mcp_jsonrpc(&orch, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#, None);
+    let tools_cnt = list_mcp["result"]["tools"].as_array().map(|a| a.len()).unwrap_or(0);
+    let gh_mcp = handle_mcp_jsonrpc(&orch, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyzcode_github_radar","arguments":{"bucket":"p0"}}}"#, None);
+    let c7_ms = t7.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(legal_prof.id, "legal");
+    assert!(tools_cnt >= 14);
+    assert!(gh_mcp["result"]["content"][0]["text"].as_str().unwrap_or("").contains("#412"));
+    println!(
+        "BENCH|C7_Profession_MCP_Coordination|ms={:.2}|open_ms={:.2}|prof={}|mcp_tools={}",
+        c7_ms, open_ms, legal_prof.id, tools_cnt
+    );
 
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);

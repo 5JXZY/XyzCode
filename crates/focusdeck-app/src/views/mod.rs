@@ -524,8 +524,24 @@ impl FocusDeckApp {
                                 self.inspector_open = true;
                                 self.save_ui_prefs();
                             }
-                            if btn_primary_kbd(ui, p, "+ 派发任务", Some("Ctrl K"), true).clicked() {
-                                self.show_dispatch_modal = true;
+                            if matches!(self.tab, MainTab::Cockpit | MainTab::Workers | MainTab::Goldmines) {
+                                if btn_primary_kbd(ui, p, "+ 派发任务", Some("Ctrl K"), true).clicked() {
+                                    self.show_dispatch_modal = true;
+                                }
+                            } else if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("⌘P").monospace().color(p.fg_muted).strong().size(10.2),
+                                    )
+                                    .fill(p.card)
+                                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                                    .corner_radius(CornerRadius::same(5)),
+                                )
+                                .on_hover_text("全局命令面板 (Ctrl+P)")
+                                .clicked()
+                            {
+                                self.show_cmd_palette = true;
+                                self.cmd_palette_query.clear();
                             }
                         });
                     });
