@@ -110,7 +110,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         if orca_pane_tab(
                             ui,
                             p,
-                            "常驻管家",
+                            "对话",
                             Some(if is_busy { p.warning } else { p.success }),
                             self.left_pane_mode == LeftPaneMode::Chat,
                         ) {
@@ -119,25 +119,18 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         if orca_pane_tab(ui, p, ">_ 终端", None, self.left_pane_mode == LeftPaneMode::Terminal) {
                             self.left_pane_mode = LeftPaneMode::Terminal;
                         }
-                        let l2_tab = if l2_count > 0 { format!("待拍板 ({})", l2_count) } else { "拍板台".into() };
-                        if orca_pane_tab(ui, p, &l2_tab, if l2_count > 0 { Some(p.orange) } else { None }, false) {
+                        if l2_count > 0
+                            && orca_pane_tab(ui, p, &format!("待拍板 ({})", l2_count), Some(p.orange), false)
+                        {
                             self.tab = MainTab::Cockpit;
                         }
-                        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
-                        ui.painter().line_segment(
-                            [egui::pos2(sep_r.center().x, sep_r.top()), egui::pos2(sep_r.center().x, sep_r.bottom())],
-                            Stroke::new(1.0_f32, p.divider),
-                        );
-                        if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离 Worker (Ctrl+K)").clicked() {
-                            self.show_dispatch_modal = true;
-                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if !self.split_diff_open && btn_ghost(ui, p, "Diff").on_hover_text("打开 All Changes 分屏").clicked() {
-                                self.split_diff_open = true;
+                            if !self.inspector_open && btn_ghost(ui, p, "Git").on_hover_text("展开右侧 Git 与文件检查器").clicked() {
+                                self.inspector_open = true;
                                 self.save_ui_prefs();
                             }
-                            if !self.inspector_open && btn_ghost(ui, p, "‹").on_hover_text("展开右侧检查器").clicked() {
-                                self.inspector_open = true;
+                            if !self.split_diff_open && btn_ghost(ui, p, "分屏").on_hover_text("打开代码 Diff 与混合审阅分屏").clicked() {
+                                self.split_diff_open = true;
                                 self.save_ui_prefs();
                             }
                             // Tactile macOS keycap badge for global Command Palette (`⌘P`)
@@ -150,17 +143,27 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                     .stroke(Stroke::new(1.0_f32, p.border_strong))
                                     .corner_radius(CornerRadius::same(5)),
                                 )
-                                .on_hover_text("全局命令面板 (Ctrl+P · 含日报/软压/分叉)")
+                                .on_hover_text("全局命令面板 (Ctrl+P · 快速检索所有功能)")
                                 .clicked()
                             {
                                 self.show_cmd_palette = true;
                                 self.cmd_palette_query.clear();
                             }
-                            if btn_ghost(ui, p, "新分节").on_hover_text("开启新分节 (/new-part)：清空窗口噪音，保留 FTS5 原文与 70/30 长期记忆").clicked() {
-                                match self.orch.start_new_conversation_part(None) {
-                                    Ok(_) => self.set_toast("已开启新分节 (/new-part)，长期记忆与 FTS5 完整保留"),
-                                    Err(e) => self.set_toast(format!("新分节失败: {}", e)),
-                                }
+                            let tool_btn = if self.show_expert_strip {
+                                ui.add(
+                                    egui::Button::new(RichText::new("工具 ●").color(p.accent_fg).strong().size(10.8))
+                                        .fill(p.accent_surface)
+                                        .stroke(Stroke::new(1.0_f32, p.accent_border))
+                                        .corner_radius(CornerRadius::same(6)),
+                                )
+                            } else {
+                                btn_ghost(ui, p, "工具")
+                            };
+                            if tool_btn
+                                .on_hover_text("展开/收起专家工具栏（角色模式 / 规则 / 代码骨架）")
+                                .clicked()
+                            {
+                                self.show_expert_strip = !self.show_expert_strip;
                             }
                             let side_resp = if self.show_side_drawer {
                                 ui.add(
@@ -180,7 +183,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 btn_ghost(ui, p, "/side")
                             };
                             if side_resp
-                                .on_hover_text("临时旁白提问 (/side 或 /btw)：零污染不写入主会话历史")
+                                .on_hover_text("临时旁白提问 (/side)：零污染不写入主会话历史")
                                 .clicked()
                             {
                                 self.show_side_drawer = !self.show_side_drawer;
@@ -268,10 +271,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
             hairline_divider(ui, p);
         }
 
-        // Inner padded chat stream + optional `/side` drawer + bottom-docked Orca Composer
+        // Inner padded chat stream + optional `/side` drawer + bottom-docked Minimalist Composer
         let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
         let pii_h = if self.show_pii_popover { 74.0 } else { 0.0 };
-        let composer_h = 166.0 + pii_h;
+        let pop_h = if self.show_composer_attach || self.show_composer_params { 36.0 } else { 0.0 };
+        let composer_h = 138.0 + pii_h + pop_h;
         let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 28.0).max(96.0);
         // DS-Bot `#4715` fix: default to showing ONLY active-part messages (`!show_archived_chat`),
         // so `/new-part` genuinely clears visual clutter while keeping 1-click history expand!
@@ -283,11 +287,25 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         } else {
             active_msgs
         };
+        let is_fresh_welcome = !is_busy && msgs.iter().all(|m| m.role != "user");
+
+        // Spacious centered editorial column when in single-pane focus mode (works at any resolution, 1080p -> 4K!)
+        let pad_x: f32 = if !self.split_diff_open && pane_w > 800.0 {
+            ((pane_w - 760.0) * 0.5).floor().max(18.0)
+        } else {
+            18.0
+        };
+        let col_w = (pane_w - pad_x * 2.0).max(200.0);
 
         Frame::NONE
-            .inner_margin(Margin { left: 18, right: 18, top: 12, bottom: 10 })
+            .inner_margin(Margin { left: 0, right: 0, top: 12, bottom: 10 })
             .show(ui, |ui| {
-                ui.set_width((pane_w - 36.0).max(180.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(pad_x);
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        ui.set_max_width(col_w);
 
                 egui::ScrollArea::vertical()
                     .id_salt("orca_chat_stream")
@@ -296,7 +314,8 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                     .max_height(feed_h)
                     .stick_to_bottom(msgs.len() > 1 || is_busy)
                     .show(ui, |ui| {
-                        // v3.0 Adaptive Profession 5-Slot Segmented Role Control + `✨ 场景` Launchpad Toggle + Rules + RepoMap
+                        // Progressive Disclosure: Expert Role/Rules/RepoMap Strip is hidden by default until user clicks `工具`!
+                        if self.show_expert_strip || self.show_intent_launchpad {
                         let resolved_prof = self.orch.resolved_profession();
                         let is_eng_domain = resolved_prof.domain == focusdeck_core::professions::ProfessionDomain::Engineering;
                         let active_role = self.orch.active_role_mode();
@@ -417,6 +436,8 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                                 }
                             }
                         });
+                        ui.add_space(6.0);
+                        } // end `show_expert_strip` progressive disclosure
 
                         // Active Boomerang Pipeline Step Strip (when a multi-stage handoff chain is running)
                         if let Some(boom) = self.orch.active_boomerang_pipeline() {
@@ -471,6 +492,107 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             }
                         }
                         ui.add_space(8.0);
+
+                        // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero technical clutter!)
+                        if is_fresh_welcome {
+                            ui.add_space(if no_providers && !self.onboarding_dismissed { 10.0 } else { 42.0 });
+                            ui.vertical_centered(|ui| {
+                                let active_logo = if self.dark_mode {
+                                    self.logo_dark_tex.as_ref().or(self.logo_light_tex.as_ref())
+                                } else {
+                                    self.logo_light_tex.as_ref().or(self.logo_dark_tex.as_ref())
+                                };
+                                if let Some(tex) = active_logo {
+                                    ui.add(
+                                        egui::Image::new(tex)
+                                            .fit_to_exact_size(Vec2::splat(42.0))
+                                            .corner_radius(CornerRadius::same(11)),
+                                    );
+                                    ui.add_space(10.0);
+                                }
+                                ui.label(
+                                    RichText::new("你好，今天想推进什么？")
+                                        .color(p.fg)
+                                        .strong()
+                                        .size(21.0),
+                                );
+                                ui.add_space(5.0);
+                                ui.label(
+                                    RichText::new("直接输入你的想法，或点选下方入口快速起步 · 按 Ctrl+P 随时呼出全部能力")
+                                        .color(p.fg_muted)
+                                        .size(12.2),
+                                );
+                            });
+                            ui.add_space(20.0);
+
+                            // 3 Calm, Clickable Starter Cards (high-clarity progressive onboarding!)
+                            let starters = [
+                                (
+                                    "◈ 梳理当前项目",
+                                    "快速读懂目录架构、核心模块与代码入口",
+                                    "starter_arch",
+                                ),
+                                (
+                                    "✦ 审阅代码改动",
+                                    "零成本分包检查安全隐患、缺陷与影响简报",
+                                    "starter_review",
+                                ),
+                                (
+                                    "★ 切换职业场景",
+                                    "按研发 / 法务 / 导演 / 金融等 26 场景自适应",
+                                    "starter_intent",
+                                ),
+                            ];
+                            ui.columns(3, |cols| {
+                                for (idx, (title, desc, action)) in starters.iter().enumerate() {
+                                    let card = Frame::NONE
+                                        .fill(p.card)
+                                        .corner_radius(CornerRadius::same(12))
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .inner_margin(Margin::symmetric(13, 11))
+                                        .show(&mut cols[idx], |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(RichText::new(*title).color(p.fg).strong().size(12.6));
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(*desc).color(p.fg_muted).size(11.0),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                    let resp = card
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.hovered() {
+                                        cols[idx].painter().rect_stroke(
+                                            card.response.rect,
+                                            CornerRadius::same(12),
+                                            Stroke::new(1.2_f32, p.accent),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        match *action {
+                                            "starter_arch" => {
+                                                self.chat_input = "请帮我快速梳理当前工作区的核心架构、关键模块职责与入口文件。".into();
+                                            }
+                                            "starter_review" => {
+                                                self.split_diff_open = true;
+                                                self.show_hybrid_review_pane = true;
+                                                self.latest_review_snap = Some(self.orch.run_hybrid_workspace_review());
+                                                self.save_ui_prefs();
+                                            }
+                                            _ => {
+                                                self.show_intent_launchpad = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            ui.add_space(18.0);
+                        }
 
                         // Quiet monochrome inline API Key setup (clean single-row 5 presets + 更多 link)
                         if no_providers && !self.onboarding_dismissed {
@@ -539,12 +661,16 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             ui.add_space(12.0);
                         }
 
-                        self.render_chat_message_stream(ui, ctx, p, is_busy, &msgs, archived_hidden_count, tasks);
+                        if !is_fresh_welcome {
+                            self.render_chat_message_stream(ui, ctx, p, is_busy, &msgs, archived_hidden_count, tasks);
+                        }
                     });
 
                 ui.add_space(6.0);
 
-                self.render_chat_composer_area(ui, ctx, p, is_busy);
+                self.render_chat_composer_area(ui, ctx, p, is_busy, is_fresh_welcome);
+                    });
+                });
             });
     }
 

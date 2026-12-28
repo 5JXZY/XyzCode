@@ -54,50 +54,54 @@ impl FocusDeckApp {
                             "XyzCode · 鼠尾草晴岚徽标 (浅色专属)"
                         });
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
-                    if app_rail_icon_btn(ui, p, NavIcon::Layers, "工作台 (Ctrl+1)", self.tab == MainTab::Chat, None) {
+                    // 5 Crystal-Clear Top-Level Pillars (Zero Icon Clutter!)
+                    if app_rail_icon_btn(ui, p, NavIcon::Layers, "对话工作台 (Ctrl+1)", self.tab == MainTab::Chat, None) {
                         self.tab = MainTab::Chat;
                     }
-                    ui.add_space(4.0);
-                    let l2_dot = if !unread_l2.is_empty() { Some(p.orange) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::Bell, "专注拍板台 L2 (Ctrl+2)", self.tab == MainTab::Cockpit, l2_dot) {
-                        self.tab = MainTab::Cockpit;
+                    ui.add_space(6.0);
+                    let in_tasks = matches!(self.tab, MainTab::Cockpit | MainTab::Workers | MainTab::Goldmines);
+                    let task_dot = if !unread_l2.is_empty() {
+                        Some(p.orange)
+                    } else if active_workers > 0 {
+                        Some(p.warning)
+                    } else {
+                        None
+                    };
+                    if app_rail_icon_btn(ui, p, NavIcon::Bell, "任务与拍板 · 预言机 / 后台池 / 体检 (Ctrl+2)", in_tasks, task_dot) {
+                        if !in_tasks {
+                            self.tab = MainTab::Cockpit;
+                        }
                     }
-                    ui.add_space(4.0);
-                    let w_dot = if active_workers > 0 { Some(p.warning) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::List, "后台任务池 (Ctrl+3)", self.tab == MainTab::Workers, w_dot) {
-                        self.tab = MainTab::Workers;
+                    ui.add_space(6.0);
+                    let in_knowledge = matches!(self.tab, MainTab::Bank | MainTab::Workflows);
+                    let habit_dot = if !self.orch.list_habit_candidates().is_empty() { Some(p.orange) } else { None };
+                    if app_rail_icon_btn(ui, p, NavIcon::Brain, "知识与模板 · 上下文 / 记忆大脑 / 职业 (Ctrl+3)", in_knowledge, habit_dot) {
+                        if !in_knowledge {
+                            self.tab = MainTab::Bank;
+                        }
                     }
-                    ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, p, NavIcon::Shield, "7 大金矿 & 存算遥测 (Ctrl+4)", self.tab == MainTab::Goldmines, None) {
-                        self.tab = MainTab::Goldmines;
-                    }
-                    ui.add_space(4.0);
-                    if app_rail_icon_btn(ui, p, NavIcon::Grid, "26 专家职业包 & 自定义工作流 (Ctrl+5)", self.tab == MainTab::Workflows, None) {
-                        self.tab = MainTab::Workflows;
-                    }
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     let unread_ntf = self.orch.unread_notification_count();
                     let gh_act = self.orch.github_actionable_count();
                     let ntf_dot = if unread_ntf > 0 || gh_act > 0 { Some(p.orange) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "消息提醒中心 · GitHub 防漏雷达 · 14 渠道 (Ctrl+6)", self.tab == MainTab::Notify, ntf_dot) {
+                    if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "提醒与雷达 · 站内箱 / GitHub 防漏 / 14 渠道 (Ctrl+4)", self.tab == MainTab::Notify, ntf_dot) {
                         self.tab = MainTab::Notify;
                     }
-                    ui.add_space(4.0);
-                    let prov_dot = if providers.is_empty() { Some(p.warning) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::Sliders, "模型 BYOK · CLI · 护栏 (Ctrl+7)", self.tab == MainTab::Providers, prov_dot) {
-                        self.tab = MainTab::Providers;
-                    }
-                    ui.add_space(4.0);
-                    let habit_dot = if !self.orch.list_habit_candidates().is_empty() { Some(p.orange) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::Brain, "上下文银行 · 快捷输入 & 抽丝剥茧 (Ctrl+8)", self.tab == MainTab::Bank, habit_dot) {
-                        self.tab = MainTab::Bank;
-                    }
-                    ui.add_space(4.0);
-                    let gw_dot = if self.orch.gateway_addr().is_some() { Some(p.success) } else { None };
-                    if app_rail_icon_btn(ui, p, NavIcon::Lock, "安全保险箱 · 能力包 · 本地网关与远端配对 (Ctrl+9)", self.tab == MainTab::Gateway, gw_dot) {
-                        self.tab = MainTab::Gateway;
+                    ui.add_space(6.0);
+                    let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Gateway);
+                    let set_dot = if providers.is_empty() {
+                        Some(p.warning)
+                    } else if self.orch.gateway_addr().is_some() {
+                        Some(p.success)
+                    } else {
+                        None
+                    };
+                    if app_rail_icon_btn(ui, p, NavIcon::Sliders, "模型与安全 · API / CLI / MCP / 保险箱 (Ctrl+5)", in_settings, set_dot) {
+                        if !in_settings {
+                            self.tab = MainTab::Providers;
+                        }
                     }
                 });
 
@@ -247,7 +251,7 @@ impl FocusDeckApp {
                                 "FD",
                                 p.warning_surface,
                                 p.warning_fg,
-                                "主会话",
+                                "对话工作台",
                                 coord_sub,
                                 mode_meta,
                                 coord_dot,
@@ -255,80 +259,89 @@ impl FocusDeckApp {
                             ) {
                                 self.tab = MainTab::Chat;
                             }
+                            ui.add_space(3.0);
 
-                            // Indented sub-threads under Main Session
-                            let l2_meta = if unread_l2.is_empty() { "0".into() } else { format!("{}待批", unread_l2.len()) };
-                            if orca_sub_row(ui, p, NavIcon::Bell, "专注拍板台", &l2_meta, self.tab == MainTab::Cockpit) {
-                                self.tab = MainTab::Cockpit;
-                            }
-                            if orca_sub_row(ui, p, NavIcon::Shield, "质量与体检", "", self.tab == MainTab::Goldmines) {
-                                self.tab = MainTab::Goldmines;
-                            }
-                            let bank_cnt = self.orch.list_bank_entries().len();
-                            if orca_sub_row(ui, p, NavIcon::Brain, "上下文银行", &format!("{}", bank_cnt), self.tab == MainTab::Bank) {
-                                self.tab = MainTab::Bank;
-                            }
-                            for t in tasks.iter().take(3) {
-                                if orca_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
-                                    self.tab = MainTab::Workers;
-                                }
-                            }
-
-                            ui.add_space(4.0);
-                            // Additional workspace views
-                            let w_sub = format!("{} 运行 / {} 总任务", active_workers, tasks.len());
+                            // Pillar 2: Tasks, Decisions & Quality
+                            let in_tasks = matches!(self.tab, MainTab::Cockpit | MainTab::Workers | MainTab::Goldmines);
+                            let task_sub = if !unread_l2.is_empty() {
+                                format!("{} 项待拍板 · {} 后台运行", unread_l2.len(), active_workers)
+                            } else if active_workers > 0 {
+                                format!("{} 个后台隔离任务运行中", active_workers)
+                            } else {
+                                "拍板预言机 · 任务池 · 体检".into()
+                            };
+                            let task_badge = if !unread_l2.is_empty() {
+                                format!("{}待批", unread_l2.len())
+                            } else if active_workers > 0 {
+                                format!("{}运行", active_workers)
+                            } else {
+                                String::new()
+                            };
                             if orca_bot_row(
                                 ui,
                                 p,
                                 "WK",
                                 p.purple_surface,
                                 p.purple_fg,
-                                "后台任务池",
-                                &w_sub,
-                                &format!("{}/{}", active_workers, tasks.len()),
-                                if active_workers > 0 { Some(p.warning) } else { None },
-                                self.tab == MainTab::Workers,
+                                "任务与拍板",
+                                &task_sub,
+                                &task_badge,
+                                if !unread_l2.is_empty() {
+                                    Some(p.orange)
+                                } else if active_workers > 0 {
+                                    Some(p.warning)
+                                } else {
+                                    None
+                                },
+                                in_tasks,
                             ) {
-                                self.tab = MainTab::Workers;
+                                if !in_tasks {
+                                    self.tab = MainTab::Cockpit;
+                                }
                             }
+                            ui.add_space(3.0);
 
+                            // Pillar 3: Knowledge, Memory Brain & Profession Templates
+                            let in_knowledge = matches!(self.tab, MainTab::Bank | MainTab::Workflows);
                             let prof = self.orch.resolved_profession();
-                            let prof_total = focusdeck_core::professions::all_professions().len()
-                                + self.orch.list_custom_professions().len();
+                            let bank_cnt = self.orch.list_bank_entries().len();
+                            let know_sub = format!("{} · {} 条上下文资产", prof.name, bank_cnt);
                             if orca_bot_row(
                                 ui,
                                 p,
                                 "WF",
                                 p.orange_surface,
                                 p.orange_fg,
-                                "职业与工作流",
-                                &prof.name,
-                                &prof_total.to_string(),
+                                "知识与模板",
+                                &know_sub,
+                                "",
                                 None,
-                                self.tab == MainTab::Workflows,
+                                in_knowledge,
                             ) {
-                                self.tab = MainTab::Workflows;
+                                if !in_knowledge {
+                                    self.tab = MainTab::Bank;
+                                }
                             }
+                            ui.add_space(3.0);
 
+                            // Pillar 4: Notifications & GitHub Smart Radar
                             let unread_ntf = self.orch.unread_notification_count();
                             let gh_act = self.orch.github_actionable_count();
                             let ch_sub = if unread_ntf > 0 && gh_act > 0 {
                                 format!("{} 未读 · GitHub {} 待处理", unread_ntf, gh_act)
                             } else if unread_ntf > 0 {
-                                format!("{} 条未读站内提醒 · {} 渠道", unread_ntf, channels.len())
+                                format!("{} 条未读通知", unread_ntf)
                             } else if gh_act > 0 {
-                                format!("GitHub 待处理 {} · {} 渠道", gh_act, channels.len())
-                            } else if channels.is_empty() {
-                                "站内箱 · GitHub防漏 · 14 渠道".into()
+                                format!("GitHub 防漏 {} 条待处理", gh_act)
                             } else {
-                                format!("已连 {} 个提醒渠道", channels.len())
+                                "通知箱 · GitHub 防漏 · 14 渠道".into()
                             };
                             let ntf_badge = if unread_ntf > 0 {
                                 format!("{}未读", unread_ntf)
                             } else if gh_act > 0 {
                                 format!("GH {}", gh_act)
                             } else {
-                                channels.len().to_string()
+                                String::new()
                             };
                             if orca_bot_row(
                                 ui,
@@ -336,7 +349,7 @@ impl FocusDeckApp {
                                 "NT",
                                 p.success_surface,
                                 p.success_fg,
-                                "消息提醒",
+                                "提醒与雷达",
                                 &ch_sub,
                                 &ntf_badge,
                                 if unread_ntf > 0 || gh_act > 0 { Some(p.orange) } else { None },
@@ -344,11 +357,19 @@ impl FocusDeckApp {
                             ) {
                                 self.tab = MainTab::Notify;
                             }
+                            ui.add_space(3.0);
 
-                            let prov_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
-                                format!("{} · {}", dp.name, dp.default_model)
+                            // Pillar 5: Models, Security Vault & MCP Gateway
+                            let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Gateway);
+                            let gw_on = self.orch.gateway_addr().is_some();
+                            let set_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
+                                if gw_on {
+                                    format!("{} · MCP 已开启", dp.name)
+                                } else {
+                                    format!("{} · {}", dp.name, dp.default_model)
+                                }
                             } else {
-                                "配置模型 Key 或本机 CLI".into()
+                                "连接模型 · 保险箱 · MCP".into()
                             };
                             if orca_bot_row(
                                 ui,
@@ -356,35 +377,27 @@ impl FocusDeckApp {
                                 "AI",
                                 p.accent_surface,
                                 p.accent_fg,
-                                "模型与驱动",
-                                &prov_sub,
-                                &providers.len().to_string(),
-                                if providers.is_empty() { None } else { Some(p.success) },
-                                self.tab == MainTab::Providers,
+                                "模型与安全",
+                                &set_sub,
+                                if providers.is_empty() { "待配置" } else { "" },
+                                if providers.is_empty() { Some(p.warning) } else if gw_on { Some(p.success) } else { None },
+                                in_settings,
                             ) {
-                                self.tab = MainTab::Providers;
+                                if !in_settings {
+                                    self.tab = MainTab::Providers;
+                                }
                             }
 
-                            let gw_on = self.orch.gateway_addr().is_some();
-                            let gw_sub = if gw_on {
-                                "本地网关运行中 · MCP 就绪"
-                            } else {
-                                "保险箱 · 能力包 · 网关与配对"
-                            };
-                            if orca_bot_row(
-                                ui,
-                                p,
-                                "GW",
-                                p.card_elevated,
-                                p.accent_fg,
-                                "安全与网关",
-                                gw_sub,
-                                if gw_on { "ON" } else { "OFF" },
-                                if gw_on { Some(p.success) } else { None },
-                                self.tab == MainTab::Gateway,
-                            ) {
-                                self.tab = MainTab::Gateway;
+                            // Keep active running tasks surfaced gently if any exist
+                            if !tasks.is_empty() {
+                                ui.add_space(4.0);
+                                for t in tasks.iter().take(2) {
+                                    if orca_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
+                                        self.tab = MainTab::Workers;
+                                    }
+                                }
                             }
+                            let _ = channels;
 
                             ui.add_space(10.0);
                             hairline_divider(ui, p);

@@ -63,6 +63,7 @@ pub enum NavIcon {
     Terminal,  // Inspector: Terminal
     Brain,     // Inspector: Memory / FTS5
     Copy,      // Action: Copy message
+    #[allow(dead_code)]
     Lock,      // 安全与网关 (Vault / 3-State Packs / Local API & MCP / Remote Pairing)
 }
 

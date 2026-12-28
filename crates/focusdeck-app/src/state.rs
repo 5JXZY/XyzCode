@@ -246,6 +246,10 @@ pub(crate) struct FocusDeckApp {
     // v3.2 Right-Pane Hybrid Precision Review state
     pub(crate) show_hybrid_review_pane: bool,
     pub(crate) latest_review_snap: Option<focusdeck_core::hybrid_review::ReviewSessionSnapshot>,
+    // Progressive-disclosure toggles for calm minimalist main chat experience
+    pub(crate) show_expert_strip: bool,
+    pub(crate) show_composer_attach: bool,
+    pub(crate) show_composer_params: bool,
 
     // Task Oracle & Speculative Next-Move Queue input state
     pub(crate) oracle_target_id: String,
@@ -321,8 +325,22 @@ impl FocusDeckApp {
             .map(|r| r.clamp(0.28, 0.76))
             .unwrap_or(0.51);
         let saved_sidebar = orch.store.get_meta("ui_sidebar_open").map(|v| v != "0").unwrap_or(true);
-        let saved_diff = orch.store.get_meta("ui_split_diff_open").map(|v| v != "0").unwrap_or(true);
-        let saved_insp = orch.store.get_meta("ui_inspector_open").map(|v| v != "0").unwrap_or(true);
+        let snap_review_env = std::env::var("FOCUSDECK_SNAPSHOT_REVIEW").ok().as_deref() == Some("1");
+        let snap_redline_env = std::env::var("FOCUSDECK_SNAPSHOT_REDLINE").ok().as_deref() == Some("1");
+        let snap_story_env = std::env::var("FOCUSDECK_SNAPSHOT_STORYBOARD").ok().as_deref() == Some("1");
+        let snap_insp_env = std::env::var("FOCUSDECK_SNAPSHOT_INSP").ok().as_deref() == Some("1")
+            || std::env::var("FOCUSDECK_SNAPSHOT_INSP").ok().as_deref() == Some("memory");
+        let default_open_diff = demo_agy || snap_review_env || snap_redline_env || snap_story_env;
+        let saved_diff = orch
+            .store
+            .get_meta("ui_split_diff_open")
+            .map(|v| v != "0")
+            .unwrap_or(default_open_diff);
+        let saved_insp = orch
+            .store
+            .get_meta("ui_inspector_open")
+            .map(|v| v != "0")
+            .unwrap_or(snap_insp_env);
 
         let palette = Palette::from_dark(dark_mode);
         apply_studio_theme(&cc.egui_ctx, &palette);
@@ -708,6 +726,9 @@ impl FocusDeckApp {
             ep_mcp_snippet: None,
             show_hybrid_review_pane: snap_review,
             latest_review_snap: snap_review_data,
+            show_expert_strip: false,
+            show_composer_attach: false,
+            show_composer_params: false,
             oracle_target_id: "coordinator".into(),
             oracle_move_cond: MoveCondition::OnSuccess,
             oracle_move_prompt: String::new(),

@@ -441,34 +441,86 @@ impl FocusDeckApp {
         unread_l2: &[focusdeck_core::types::OutboxItem],
         roi: &focusdeck_core::types::RealRoiSummary,
     ) {
-        let title = match self.tab {
-            MainTab::Cockpit => "专注拍板台 (L2)",
-            MainTab::Workers => "后台任务池",
-            MainTab::Goldmines => "质量与安全体检",
-            MainTab::Workflows => "职业包 & 工作流",
-            MainTab::Notify => "消息提醒与雷达",
-            MainTab::Providers => "模型 & CLI & 护栏",
-            MainTab::Bank => "上下文银行 · 抽丝剥茧",
-            MainTab::Gateway => "安全保险箱 · 能力包 · 网关与配对",
-            MainTab::Chat => "工作台",
-        };
         Frame::NONE
             .fill(p.tab_strip)
             .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
-            .inner_margin(Margin::symmetric(10, 5))
+            .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((ui.available_width() - 4.0).max(160.0), 26.0), |ui| {
                     ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if !self.sidebar_open && btn_ghost(ui, p, "›").clicked() {
                             self.sidebar_open = true;
                             self.save_ui_prefs();
                         }
-                        if orca_pane_tab(ui, p, "← 返回对话分屏", None, false) {
+                        if orca_pane_tab(ui, p, "← 对话", None, false) {
                             self.tab = MainTab::Chat;
                         }
-                        orca_pane_tab(ui, p, title, Some(p.success), true);
+
+                        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), egui::Sense::hover());
+                        ui.painter().line_segment(
+                            [egui::pos2(sep_r.center().x, sep_r.top()), egui::pos2(sep_r.center().x, sep_r.bottom())],
+                            Stroke::new(1.0_f32, p.divider),
+                        );
+
+                        // Pillar-Scoped Clean Segmented Sub-Tab Bar (all 9 modules cleanly organized under 4 secondary pillars!)
+                        match self.tab {
+                            MainTab::Cockpit | MainTab::Workers | MainTab::Goldmines => {
+                                let l2_lbl = if unread_l2.is_empty() {
+                                    "拍板与预言机".into()
+                                } else {
+                                    format!("拍板与预言机 ({})", unread_l2.len())
+                                };
+                                if orca_pane_tab(ui, p, &l2_lbl, if unread_l2.is_empty() { None } else { Some(p.orange) }, self.tab == MainTab::Cockpit) {
+                                    self.tab = MainTab::Cockpit;
+                                }
+                                let active_w = tasks.iter().filter(|t| t.status.is_active()).count();
+                                let wk_lbl = if active_w > 0 { format!("后台任务池 ({})", active_w) } else { "后台任务池".into() };
+                                if orca_pane_tab(ui, p, &wk_lbl, if active_w > 0 { Some(p.warning) } else { None }, self.tab == MainTab::Workers) {
+                                    self.tab = MainTab::Workers;
+                                }
+                                if orca_pane_tab(ui, p, "质量与体检", None, self.tab == MainTab::Goldmines) {
+                                    self.tab = MainTab::Goldmines;
+                                }
+                            }
+                            MainTab::Bank | MainTab::Workflows => {
+                                if orca_pane_tab(ui, p, "快捷上下文", None, self.tab == MainTab::Bank && !self.bank_show_epistemic) {
+                                    self.tab = MainTab::Bank;
+                                    self.bank_show_epistemic = false;
+                                }
+                                if orca_pane_tab(ui, p, "长期记忆大脑", None, self.tab == MainTab::Bank && self.bank_show_epistemic) {
+                                    self.tab = MainTab::Bank;
+                                    self.bank_show_epistemic = true;
+                                }
+                                if orca_pane_tab(ui, p, "职业与工作流", None, self.tab == MainTab::Workflows) {
+                                    self.tab = MainTab::Workflows;
+                                }
+                            }
+                            MainTab::Notify => {
+                                let unread_n = self.orch.unread_notification_count();
+                                let gh_n = self.orch.github_actionable_count();
+                                let ntf_lbl = if unread_n > 0 { format!("通知箱与渠道 ({})", unread_n) } else { "通知箱与渠道".into() };
+                                if orca_pane_tab(ui, p, &ntf_lbl, if unread_n > 0 { Some(p.orange) } else { None }, !self.notify_show_github) {
+                                    self.notify_show_github = false;
+                                }
+                                let gh_lbl = if gh_n > 0 { format!("GitHub 防漏雷达 ({})", gh_n) } else { "GitHub 防漏雷达".into() };
+                                if orca_pane_tab(ui, p, &gh_lbl, if gh_n > 0 { Some(p.danger) } else { None }, self.notify_show_github) {
+                                    self.notify_show_github = true;
+                                }
+                            }
+                            MainTab::Providers | MainTab::Gateway => {
+                                if orca_pane_tab(ui, p, "模型与本机 CLI", None, self.tab == MainTab::Providers) {
+                                    self.tab = MainTab::Providers;
+                                }
+                                if orca_pane_tab(ui, p, "安全、MCP 与规则", None, self.tab == MainTab::Gateway) {
+                                    self.tab = MainTab::Gateway;
+                                }
+                            }
+                            MainTab::Chat => {}
+                        }
+
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if !self.inspector_open && btn_ghost(ui, p, "‹").clicked() {
+                            if !self.inspector_open && btn_ghost(ui, p, "Git").on_hover_text("展开右侧 Git 与文件检查器").clicked() {
                                 self.inspector_open = true;
                                 self.save_ui_prefs();
                             }

@@ -21,6 +21,7 @@ impl FocusDeckApp {
         ctx: &egui::Context,
         p: &Palette,
         is_busy: bool,
+        is_fresh_welcome: bool,
     ) {
         // Orca live `@` File Mention Autocomplete & `/` Slash Command Hint Strip
         let trailing_at = self
@@ -296,8 +297,128 @@ impl FocusDeckApp {
             ui.add_space(6.0);
         }
 
-        // v3.0 Live 0-Token Mind-Read Bar + 3-Sec Clarity Capsules + Oracle 3.0 "猜你下一招" Radar
-        self.render_live_mind_read_bar(ui, p, is_busy);
+        // Progressive Disclosure: only surface live Mind-Read / "猜你下一招" once the user has started typing or chatting!
+        if !is_fresh_welcome || !self.chat_input.trim().is_empty() {
+            self.render_live_mind_read_bar(ui, p, is_busy);
+        }
+
+        // Collapsible Attachment Popover Strip (toggled by `+ 附件`)
+        if self.show_composer_attach {
+            Frame::NONE
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        if btn_ghost(ui, p, "本地图片").clicked() {
+                            self.show_composer_attach = false;
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+                                .pick_file()
+                            {
+                                match load_image_attachment(&file, None) {
+                                    Ok(att) => {
+                                        self.set_toast(format!("已附加视觉图像：{} ({}x{})", att.label, att.width, att.height));
+                                        self.pending_images.push(att);
+                                    }
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                        }
+                        if btn_ghost(ui, p, "粘贴剪贴板截图").clicked() {
+                            self.show_composer_attach = false;
+                            match paste_clipboard_image_attachment(&self.orch.workspace_dir()) {
+                                Ok(att) => {
+                                    self.set_toast(format!("已从剪贴板贴图：{}x{}", att.width, att.height));
+                                    self.pending_images.push(att);
+                                }
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
+                        if btn_ghost(ui, p, "截取当前屏幕").clicked() {
+                            self.show_composer_attach = false;
+                            let out = run_desktop_screenshot(&self.orch.workspace_dir(), &serde_json::json!({}));
+                            if out.ok {
+                                for att in out.attached_images {
+                                    self.set_toast(format!("已截屏并附加：{}x{}", att.width, att.height));
+                                    self.pending_images.push(att);
+                                }
+                            } else {
+                                self.set_toast(out.output_for_model);
+                            }
+                        }
+                        if btn_ghost(ui, p, "+ 派发隔离任务 (Ctrl+K)").clicked() {
+                            self.show_composer_attach = false;
+                            self.show_dispatch_modal = true;
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+        }
+
+        // Collapsible Execution Tuning Popover Strip (toggled by `调参 ▾`)
+        if self.show_composer_params {
+            Frame::NONE
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                        let cur_spec = self.orch.default_compute_spec();
+                        let compact_prof = match cur_spec.profile {
+                            ComputeProfile::FsDirect => "算力: L0 直连",
+                            ComputeProfile::LocalShell => "算力: L1 终端",
+                            ComputeProfile::IsolatedWorktree => "算力: L2 隔离",
+                            ComputeProfile::RemoteSshGpu => "算力: L3 远端",
+                        };
+                        if btn_ghost(ui, p, &format!("{} ▾", compact_prof)).clicked() {
+                            let next_prof = match cur_spec.profile {
+                                ComputeProfile::FsDirect => ComputeProfile::LocalShell,
+                                ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
+                                ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
+                                ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
+                            };
+                            let next_spec = ComputeSpec {
+                                profile: next_prof,
+                                remote_target: cur_spec.remote_target,
+                                ssh_jump_host: cur_spec.ssh_jump_host,
+                                gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
+                            };
+                            let _ = self.orch.set_default_compute_spec(&next_spec);
+                            self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
+                        }
+
+                        let cur_effort = self.orch.reasoning_effort();
+                        if btn_ghost(ui, p, &format!("推理: {} ▾", cur_effort.label())).clicked() {
+                            let next_eff = cur_effort.next();
+                            let _ = self.orch.set_reasoning_effort(next_eff);
+                            self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                        }
+
+                        let pii_on = self.orch.pii_shield_enabled();
+                        if btn_ghost(ui, p, if pii_on { "隐私脱敏: 开 ●" } else { "隐私脱敏: 关" }).clicked() {
+                            self.show_pii_popover = !self.show_pii_popover;
+                        }
+
+                        let cur_steps = self.orch.max_agent_steps();
+                        if btn_ghost(ui, p, &format!("最大步数: {} ▾", cur_steps)).clicked() {
+                            let next_steps = match cur_steps {
+                                0..=15 => 25,
+                                16..=25 => 40,
+                                26..=40 => 60,
+                                _ => 15,
+                            };
+                            let _ = self.orch.set_max_agent_steps(next_steps);
+                            self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+        }
 
         // Apple/Linear-Grade Elevated Floating Pill Composer with Soft Ambient Shadow & Focus Ring
         let comp_id = ui.make_persistent_id("orca_composer_input");
@@ -360,73 +481,37 @@ impl FocusDeckApp {
                     hairline_divider(ui, p);
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.spacing_mut().button_padding = Vec2::new(3.0, 2.0);
-                        let mini_btn = |ui: &mut egui::Ui, label: &str| {
-                            ui.add(
-                                egui::Button::new(RichText::new(label).color(p.fg_muted).size(10.8))
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(5)),
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
+
+                        // 1. Clean `+ 附件` toggle (images / clipboard / screenshot / dispatch worker)
+                        let att_btn = ui.add(
+                            egui::Button::new(
+                                RichText::new("+ 附件")
+                                    .color(if self.show_composer_attach { p.accent_fg } else { p.fg_muted })
+                                    .size(11.2),
                             )
-                        };
-                        if mini_btn(ui, "+").on_hover_text("派发隔离 Worker 任务 (Ctrl+K)").clicked() {
-                            self.show_dispatch_modal = true;
-                        }
-                        if mini_btn(ui, "图")
-                            .on_hover_text("附加本地图片供多模态视觉模型识图（PNG/JPEG/WebP）")
-                            .clicked()
-                        {
-                            if let Some(file) = rfd::FileDialog::new()
-                                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
-                                .pick_file()
-                            {
-                                match load_image_attachment(&file, None) {
-                                    Ok(att) => {
-                                        self.set_toast(format!("已附加视觉图像：{} ({}x{})", att.label, att.width, att.height));
-                                        self.pending_images.push(att);
-                                    }
-                                    Err(e) => self.set_toast(e),
-                                }
-                            }
-                        }
-                        if mini_btn(ui, "贴图")
-                            .on_hover_text("一键粘贴系统剪贴板中的截图进入多模态视觉上下文")
-                            .clicked()
-                        {
-                            match paste_clipboard_image_attachment(&self.orch.workspace_dir()) {
-                                Ok(att) => {
-                                    self.set_toast(format!("已从剪贴板贴图：{}x{}", att.width, att.height));
-                                    self.pending_images.push(att);
-                                }
-                                Err(e) => self.set_toast(e),
-                            }
-                        }
-                        if mini_btn(ui, "屏")
-                            .on_hover_text("一键截取当前桌面画面并附加到视觉识图上下文")
-                            .clicked()
-                        {
-                            let out = run_desktop_screenshot(&self.orch.workspace_dir(), &serde_json::json!({}));
-                            if out.ok {
-                                for att in out.attached_images {
-                                    self.set_toast(format!("已截屏并附加：{}x{}", att.width, att.height));
-                                    self.pending_images.push(att);
-                                }
-                            } else {
-                                self.set_toast(out.output_for_model);
+                            .fill(if self.show_composer_attach { p.accent_surface } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6)),
+                        );
+                        if att_btn.on_hover_text("附加图片、剪贴板截图、屏幕截屏或派发隔离任务").clicked() {
+                            self.show_composer_attach = !self.show_composer_attach;
+                            if self.show_composer_attach {
+                                self.show_composer_params = false;
                             }
                         }
 
-                        // Orca `🛡 Full access v` style Mode/Guardrail toggle with crisp vector Shield icon!
+                        // 2. Interaction Mode toggle (`管家` / `直聊`)
                         let cur_mode = self.orch.mode();
                         let mode_lbl = if cur_mode == InteractionMode::Steward {
-                            "管家▾"
+                            "管家 ▾"
                         } else {
-                            "直聊▾"
+                            "直聊 ▾"
                         };
                         let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
                         if orca_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
-                            .on_hover_text("一键切换：常驻管家 K≥3 / 单线直聊 K=1")
+                            .on_hover_text("切换：常驻管家（自动拆单隔离） / 单线直聊（零开销快答）")
                             .clicked()
                         {
                             let next = if cur_mode == InteractionMode::Steward {
@@ -436,94 +521,33 @@ impl FocusDeckApp {
                             };
                             let _ = self.orch.set_mode(next);
                             self.set_toast(if next == InteractionMode::Direct {
-                                "已切换：单线直聊 K=1（零协调税）"
+                                "已切换：单线直聊（零开销直答）"
                             } else {
-                                "已切换：常驻管家 K≥3（并发拆单隔离）"
+                                "已切换：常驻管家（支持后台拆单隔离）"
                             });
                         }
 
-                        // F3: Explicit ComputeProfile cycle toggle (ultra-compact chip so all controls fit cleanly!)
-                        let cur_spec = self.orch.default_compute_spec();
-                        let compact_prof = match cur_spec.profile {
-                            ComputeProfile::FsDirect => "L0",
-                            ComputeProfile::LocalShell => "L1",
-                            ComputeProfile::IsolatedWorktree => "L2",
-                            ComputeProfile::RemoteSshGpu => "L3",
-                        };
-                        if ui.add(
-                            egui::Button::new(RichText::new(format!("{}▾", compact_prof)).color(p.fg_muted).size(10.8))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        ).on_hover_text(format!("显式算力附着档位（当前：{}），点击轮换 L0/L1/L2/L3", cur_spec.profile.label())).clicked() {
-                            let next_prof = match cur_spec.profile {
-                                ComputeProfile::FsDirect => ComputeProfile::LocalShell,
-                                ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
-                                ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
-                                ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
-                            };
-                            let next_spec = ComputeSpec {
-                                profile: next_prof,
-                                remote_target: cur_spec.remote_target,
-                                ssh_jump_host: cur_spec.ssh_jump_host,
-                                gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
-                            };
-                            let _ = self.orch.set_default_compute_spec(&next_spec);
-                            self.set_toast(format!("显式算力档位已切换为：{}", next_prof.label()));
-                        }
-
-                        // Orca Reasoning Effort quick cycle (compact pill so zero overlap with Model ComboBox!)
-                        let cur_effort = self.orch.reasoning_effort();
-                        let eff_short = match cur_effort {
-                            focusdeck_core::types::ReasoningEffort::Auto => "推理▾",
-                            focusdeck_core::types::ReasoningEffort::Low => "低推▾",
-                            focusdeck_core::types::ReasoningEffort::Medium => "中推▾",
-                            focusdeck_core::types::ReasoningEffort::High => "高推▾",
-                        };
-                        if ui.add(
-                            egui::Button::new(RichText::new(eff_short).color(p.fg_muted).size(10.6))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        ).on_hover_text(format!("点击切换推理深度档位（当前：{}）", cur_effort.label())).clicked() {
-                            let next_eff = cur_effort.next();
-                            let _ = self.orch.set_reasoning_effort(next_eff);
-                            self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
-                        }
-
-                        // v3.0 Local 0-Token Privacy Shield (`脱敏`) quick toggle
+                        // 3. Clean `调参 ▾` toggle (compute level / reasoning / PII shield / step cap)
                         let pii_on = self.orch.pii_shield_enabled();
-                        let pii_lbl = if pii_on { "脱敏●" } else { "脱敏" };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(pii_lbl)
-                                        .color(if pii_on { p.success_fg } else { p.fg_muted })
-                                        .size(10.6),
-                                )
-                                .fill(if pii_on { p.success_surface } else { Color32::TRANSPARENT })
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(5)),
+                        let params_lbl = if pii_on { "调参 ●" } else { "调参 ▾" };
+                        let params_btn = ui.add(
+                            egui::Button::new(
+                                RichText::new(params_lbl)
+                                    .color(if self.show_composer_params || pii_on { p.accent_fg } else { p.fg_muted })
+                                    .size(11.2),
                             )
-                            .on_hover_text("本地 0-Token 隐私脱敏盾：发云端前自动替换身份证/手机/金额与机密公司名，返回后本地无损还原")
+                            .fill(if self.show_composer_params { p.accent_surface } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6)),
+                        );
+                        if params_btn
+                            .on_hover_text("展开高级执行参数（算力隔离档位 / 推理深度 / 隐私脱敏 / 自主步数）")
                             .clicked()
                         {
-                            self.show_pii_popover = !self.show_pii_popover;
-                        }
-
-                        // v2.2 AGY Output: Configurable Max Autonomous Steps cycle (`15 / 25 / 40 / 60` steps)
-                        let cur_steps = self.orch.max_agent_steps();
-                        if ui.add(
-                            egui::Button::new(RichText::new(format!("{}步▾", cur_steps)).color(p.fg_muted).size(10.4))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        ).on_hover_text("每轮最大自主工具步数（点击轮换 15 / 25 / 40 / 60 步）").clicked() {
-                            let next_steps = match cur_steps {
-                                0..=15 => 25,
-                                16..=25 => 40,
-                                26..=40 => 60,
-                                _ => 15,
-                            };
-                            let _ = self.orch.set_max_agent_steps(next_steps);
-                            self.set_toast(format!("每轮最大自主工具步数已调整为：{} 步", next_steps));
+                            self.show_composer_params = !self.show_composer_params;
+                            if self.show_composer_params {
+                                self.show_composer_attach = false;
+                            }
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

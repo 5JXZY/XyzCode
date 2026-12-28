@@ -24,7 +24,6 @@ impl FocusDeckApp {
         let unread_n = inbox.iter().filter(|n| !n.read).count();
         let channels = self.orch.store.list_notify_channels();
         let enabled_chs = channels.iter().filter(|c| c.enabled).count();
-        let gh_actionable = self.orch.github_actionable_count();
 
         page_header(
             ui,
@@ -54,31 +53,6 @@ impl FocusDeckApp {
             .id_salt("xyzcode_notify_hub_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Segmented Mode Switcher: Classic Notify Hub | v3.3 GitHub PR/Issue Smart Radar
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let inbox_lbl = if unread_n > 0 {
-                        format!("◈ 通知箱 & 14 渠道 ({})", unread_n)
-                    } else {
-                        "◈ 通知箱 & 14 渠道".into()
-                    };
-                    if !self.notify_show_github {
-                        let _ = btn_accent(ui, p, &inbox_lbl);
-                    } else if btn_secondary(ui, p, &inbox_lbl).clicked() {
-                        self.notify_show_github = false;
-                    }
-                    let gh_lbl = if gh_actionable > 0 {
-                        format!("◆ GitHub PR/Issue 防漏雷达 ({})", gh_actionable)
-                    } else {
-                        "◆ GitHub PR/Issue 防漏雷达".into()
-                    };
-                    if self.notify_show_github {
-                        let _ = btn_accent(ui, p, &gh_lbl);
-                    } else if btn_secondary(ui, p, &gh_lbl).clicked() {
-                        self.notify_show_github = true;
-                    }
-                });
-                ui.add_space(10.0);
                 if self.notify_show_github {
                     self.render_github_radar_panel(ui, ctx, p);
                     return;
