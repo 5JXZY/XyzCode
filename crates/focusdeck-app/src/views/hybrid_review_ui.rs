@@ -32,13 +32,13 @@ impl FocusDeckApp {
         let content_w = (pane_w - 52.0).max(200.0);
         let card_inner_w = (content_w - 38.0).max(160.0);
 
-        // Compact Top Action Strip (strictly bounded to `content_w` so pills wrap cleanly!)
+        // Compact Top Action Strip (2 structured rows so badges never clip at any pane width!)
         Frame::NONE
             .fill(p.canvas)
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_max_width(content_w);
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                     if btn_primary(ui, p, "↻ 运行混合审阅")
                         .on_hover_text("0-Token 执行 4 档亲和分包 + 机密硬围栏 + L0 静态预筛 + 保护性一票否决过滤")
@@ -61,29 +61,33 @@ impl FocusDeckApp {
                         ui.ctx().copy_text(bundle);
                         self.set_toast("已复制 XyzCode 委托审阅流水线（含亲和分组与 L0 发现）！");
                     }
-                    if let Some(ref snap) = self.latest_review_snap {
+                });
+                if let Some(ref snap) = self.latest_review_snap {
+                    ui.add_space(5.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                         pill_badge(
                             ui,
                             p,
-                            &format!("~{} tok", format_human_tokens(snap.estimate.total_tokens)),
+                            &format!("预估 ~{} tok", format_human_tokens(snap.estimate.total_tokens)),
                             Tone::Brand,
                         );
                         pill_badge(
                             ui,
                             p,
-                            &format!("#{}", &snap.rule_config_sha256[..6.min(snap.rule_config_sha256.len())]),
+                            &format!("规则 #{}", &snap.rule_config_sha256[..6.min(snap.rule_config_sha256.len())]),
                             Tone::Neutral,
                         );
                         if !snap.skipped_secrets.is_empty() {
                             pill_badge(
                                 ui,
                                 p,
-                                &format!("机密拦截 {}", snap.skipped_secrets.len()),
+                                &format!("机密围栏拦截 {}", snap.skipped_secrets.len()),
                                 Tone::Warning,
                             );
                         }
-                    }
-                });
+                    });
+                }
             });
         hairline_divider(ui, p);
 
@@ -145,6 +149,12 @@ impl FocusDeckApp {
                                         pill_badge(ui, p, &format!("○ 未复查 {}", cmp.not_reviewed.len()), Tone::Neutral);
                                     });
                                 });
+                                ui.add_space(8.0);
+                            }
+
+                            // Action-first ordering: when blocking/warning findings exist, surface them FIRST above the fold!
+                            if !snap.findings.is_empty() {
+                                self.render_review_findings_card(ui, ctx, p, card_inner_w, &snap);
                                 ui.add_space(8.0);
                             }
 
@@ -217,7 +227,7 @@ impl FocusDeckApp {
                                     ui.add_space(2.0);
                                     for dec in &snap.brief.decisions {
                                         let tone = match dec.bucket {
-                                            DecisionBucket::RequiredFix => Tone::Orange,
+                                            DecisionBucket::RequiredFix => Tone::Danger,
                                             DecisionBucket::MaintainerChoice => Tone::Warning,
                                             DecisionBucket::AcceptanceCheck => Tone::Success,
                                         };
@@ -277,140 +287,161 @@ impl FocusDeckApp {
                             });
                             ui.add_space(8.0);
 
-                            // 4. Protected-Subject Veto Line-Anchored Findings (with 1-Click Fix + Suppress!)
-                            surface_card(ui, p, |ui| {
-                                ui.set_width(card_inner_w);
-                                ui.set_max_width(card_inner_w);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("★ 行级审阅发现 ({})", snap.findings.len()))
-                                            .color(p.fg)
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        if snap.findings.len() >= 2
-                                            && btn_secondary(ui, p, "→ 全部派修")
-                                                .on_hover_text("将本轮所有行级审阅发现打包发给主控一次修完并跑单测")
-                                                .clicked()
-                                        {
-                                            let items: Vec<String> = snap
-                                                .findings
-                                                .iter()
-                                                .take(8)
-                                                .enumerate()
-                                                .map(|(i, f)| {
-                                                    format!(
-                                                        "{}. `{}:{}` [{}] {} — {}",
-                                                        i + 1,
-                                                        f.path,
-                                                        f.line,
-                                                        f.category,
-                                                        f.title,
-                                                        f.content
-                                                    )
-                                                })
-                                                .collect();
-                                            let batch = format!(
-                                                "[混合审阅台 · 批量精准修复]\n请依次修复以下 {} 条已核验缺陷并运行测试验证 0 回归：\n{}",
-                                                items.len(),
-                                                items.join("\n")
-                                            );
-                                            self.send_chat_async(batch, ctx);
-                                            self.set_toast(format!("已批量派修 {} 条审阅发现！", items.len()));
-                                        }
-                                        pill_badge(ui, p, "Protected Veto", Tone::Success);
-                                    });
-                                });
-                                ui.add_space(6.0);
-                                if snap.findings.is_empty() {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new("✓ L0 确定性静态预筛 + 受保护一票否决过滤：当前变更 0 阻断、0 高危缺陷！")
-                                                .color(p.success_fg)
-                                                .size(11.2),
-                                        )
-                                        .wrap(),
-                                    );
-                                } else {
-                                    for f in &snap.findings {
-                                        let sev_tone = match f.severity {
-                                            FindingSeverity::Blocking => Tone::Orange,
-                                            FindingSeverity::Warning => Tone::Warning,
-                                            FindingSeverity::Info => Tone::Neutral,
-                                        };
-                                        Frame::NONE
-                                            .fill(p.input_bg)
-                                            .corner_radius(CornerRadius::same(8))
-                                            .stroke(Stroke::new(1.0_f32, p.border))
-                                            .inner_margin(Margin::same(8))
-                                            .show(ui, |ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.set_width(ui.available_width());
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
-                                                        pill_badge(ui, p, f.severity.zh_label(), sev_tone);
-                                                        if f.protected_subject {
-                                                            pill_badge(ui, p, "受保护", Tone::Purple);
-                                                        }
-                                                        ui.label(
-                                                            RichText::new(format!("{}:{}", f.path, f.line))
-                                                                .monospace()
-                                                                .color(p.accent_fg)
-                                                                .size(10.6),
-                                                        );
-                                                    });
-                                                    ui.add_space(3.0);
-                                                    ui.add(egui::Label::new(RichText::new(&f.title).color(p.fg).strong().size(11.2)).wrap());
-                                                    ui.add(egui::Label::new(RichText::new(&f.content).color(p.fg_muted).size(10.8)).wrap());
-
-                                                    // Inline LCS Suggested Patch Diff preview when available
-                                                    if let Some(ref sug) = f.suggestion_code {
-                                                        ui.add_space(4.0);
-                                                        for dl in compute_suggested_patch_diff(&f.existing_code, sug).iter().take(4) {
-                                                            let (pfx, col) = match dl.kind {
-                                                                SuggestDiffLineKind::Deleted => ("- ", p.danger_fg),
-                                                                SuggestDiffLineKind::Added => ("+ ", p.success_fg),
-                                                                SuggestDiffLineKind::Context => ("  ", p.fg_subtle),
-                                                            };
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(format!("{}{}", pfx, truncate_chars(&dl.content, 54)))
-                                                                        .monospace()
-                                                                        .color(col)
-                                                                        .size(10.2),
-                                                                )
-                                                                .wrap(),
-                                                            );
-                                                        }
-                                                    }
-
-                                                    ui.add_space(5.0);
-                                                    ui.horizontal(|ui| {
-                                                        if btn_primary(ui, p, "→ 一键派修").clicked() {
-                                                            let prompt = self.orch.build_fix_prompt_for_finding(f);
-                                                            self.send_chat_async(prompt, ctx);
-                                                            self.set_toast(format!("已派发精准修复：{}:{}", f.path, f.line));
-                                                        }
-                                                        if btn_ghost(ui, p, "× 误报记住")
-                                                            .on_hover_text("写入 v3.1 认识论大脑，永久降噪同类误报")
-                                                            .clicked()
-                                                        {
-                                                            if self.orch.suppress_review_finding_in_memory(f).is_ok() {
-                                                                let next = self.orch.run_hybrid_workspace_review();
-                                                                self.latest_review_snap = Some(next);
-                                                                self.set_toast("已写入认识论大脑永久降噪，并刷新审阅结果！");
-                                                            }
-                                                        }
-                                                    });
-                                                });
-                                            });
-                                        ui.add_space(6.0);
-                                    }
-                                }
-                            });
+                            // 4. Protected-Subject Veto Clean-Pass Banner (when 0 findings, show after groups)
+                            if snap.findings.is_empty() {
+                                self.render_review_findings_card(ui, ctx, p, card_inner_w, &snap);
+                            }
                         });
                     });
             });
+    }
+
+    fn render_review_findings_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        card_inner_w: f32,
+        snap: &focusdeck_core::hybrid_review::ReviewSessionSnapshot,
+    ) {
+        surface_card(ui, p, |ui| {
+            ui.set_width(card_inner_w);
+            ui.set_max_width(card_inner_w);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("★ 行级审阅发现 ({})", snap.findings.len()))
+                        .color(p.fg)
+                        .strong()
+                        .size(12.0),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if snap.findings.len() >= 2
+                        && btn_secondary(ui, p, "→ 全部派修")
+                            .on_hover_text("将本轮所有行级审阅发现打包发给主控一次修完并跑单测")
+                            .clicked()
+                    {
+                        let items: Vec<String> = snap
+                            .findings
+                            .iter()
+                            .take(8)
+                            .enumerate()
+                            .map(|(i, f)| {
+                                format!(
+                                    "{}. `{}:{}` [{}] {} — {}",
+                                    i + 1,
+                                    f.path,
+                                    f.line,
+                                    f.category,
+                                    f.title,
+                                    f.content
+                                )
+                            })
+                            .collect();
+                        let batch = format!(
+                            "[混合审阅台 · 批量精准修复]\n请依次修复以下 {} 条已核验缺陷并运行测试验证 0 回归：\n{}",
+                            items.len(),
+                            items.join("\n")
+                        );
+                        self.send_chat_async(batch, ctx);
+                        self.set_toast(format!("已批量派修 {} 条审阅发现！", items.len()));
+                    }
+                    pill_badge(ui, p, "Protected Veto", Tone::Success);
+                });
+            });
+            ui.add_space(6.0);
+            if snap.findings.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("✓ L0 确定性静态预筛 + 受保护一票否决过滤：当前变更 0 阻断、0 高危缺陷！")
+                            .color(p.success_fg)
+                            .size(11.2),
+                    )
+                    .wrap(),
+                );
+            } else {
+                for f in &snap.findings {
+                    let sev_tone = match f.severity {
+                        FindingSeverity::Blocking => Tone::Danger,
+                        FindingSeverity::Warning => Tone::Warning,
+                        FindingSeverity::Info => Tone::Neutral,
+                    };
+                    Frame::NONE
+                        .fill(p.input_bg)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+                                    pill_badge(ui, p, f.severity.zh_label(), sev_tone);
+                                    if f.protected_subject {
+                                        pill_badge(ui, p, "受保护", Tone::Purple);
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("{}:{}", f.path, f.line))
+                                            .monospace()
+                                            .color(p.accent_fg)
+                                            .size(10.6),
+                                    );
+                                });
+                                ui.add_space(3.0);
+                                ui.add(egui::Label::new(RichText::new(&f.title).color(p.fg).strong().size(11.2)).wrap());
+                                ui.add(egui::Label::new(RichText::new(&f.content).color(p.fg_muted).size(10.8)).wrap());
+
+                                // Framed Inline LCS Suggested Patch Diff preview when available
+                                if let Some(ref sug) = f.suggestion_code {
+                                    ui.add_space(5.0);
+                                    Frame::NONE
+                                        .fill(p.card)
+                                        .corner_radius(CornerRadius::same(6))
+                                        .stroke(Stroke::new(1.0_f32, p.divider))
+                                        .inner_margin(Margin::symmetric(8, 5))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            for dl in compute_suggested_patch_diff(&f.existing_code, sug).iter().take(4) {
+                                                let (pfx, col) = match dl.kind {
+                                                    SuggestDiffLineKind::Deleted => ("- ", p.danger_fg),
+                                                    SuggestDiffLineKind::Added => ("+ ", p.success_fg),
+                                                    SuggestDiffLineKind::Context => ("  ", p.fg_subtle),
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("{}{}", pfx, truncate_chars(&dl.content, 52)))
+                                                            .monospace()
+                                                            .color(col)
+                                                            .size(10.2),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                        });
+                                }
+
+                                ui.add_space(5.0);
+                                ui.horizontal(|ui| {
+                                    if btn_primary(ui, p, "→ 一键派修").clicked() {
+                                        let prompt = self.orch.build_fix_prompt_for_finding(f);
+                                        self.send_chat_async(prompt, ctx);
+                                        self.set_toast(format!("已派发精准修复：{}:{}", f.path, f.line));
+                                    }
+                                    if btn_ghost(ui, p, "× 误报记住")
+                                        .on_hover_text("写入 v3.1 认识论大脑，永久降噪同类误报")
+                                        .clicked()
+                                    {
+                                        if self.orch.suppress_review_finding_in_memory(f).is_ok() {
+                                            let next = self.orch.run_hybrid_workspace_review();
+                                            self.latest_review_snap = Some(next);
+                                            self.set_toast("已写入认识论大脑永久降噪，并刷新审阅结果！");
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+            }
+        });
     }
 }

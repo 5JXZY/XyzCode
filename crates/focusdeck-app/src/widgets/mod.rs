@@ -182,7 +182,7 @@ pub fn pill_badge(ui: &mut egui::Ui, p: &Palette, text: &str, tone: Tone) {
         .inner_margin(Margin::symmetric(7, 2))
         .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.25)))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).color(fg).size(10.8).strong());
+            ui.add(egui::Label::new(RichText::new(text).color(fg).size(10.8).strong()).extend());
         });
 }
 
@@ -293,8 +293,10 @@ pub fn accent_card(ui: &mut egui::Ui, p: &Palette, tone: Tone, add_contents: imp
         .stroke(Stroke::new(1.0_f32, p.border_strong))
         .inner_margin(Margin { left: 17, right: 15, top: 13, bottom: 13 })
         .show(ui, |ui| {
+            let inner_w = (ui.available_width() - 16.0).max(80.0);
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
                 add_contents(ui);
             });
         })

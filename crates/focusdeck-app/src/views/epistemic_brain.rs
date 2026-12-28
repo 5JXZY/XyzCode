@@ -379,19 +379,9 @@ impl FocusDeckApp {
         });
         ui.add_space(10.0);
 
-        // Zone C: 0-LLM Living Wiki Pages
+        // Zone C: 0-LLM Living Wiki Pages (naturally matches KPI tiles & Action Toolbar width!)
         surface_card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("◈ 常驻活体知识页 (Living Pages · 0-LLM 直读)").color(p.fg).strong().size(12.8));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if btn_secondary(ui, p, "↻ 刷新活体页").clicked() {
-                        match self.orch.store.refresh_living_pages(&meta.bank_id, "手动触发刷新") {
-                            Ok(n) => self.set_toast(format!("已更新 {} 张活体知识页（硬 Token 预算护栏生效）", n)),
-                            Err(e) => self.set_toast(format!("刷新失败: {}", e)),
-                        }
-                    }
-                });
-            });
+            ui.label(RichText::new("◈ 常驻活体知识页 (Living Pages · 0-LLM 直读)").color(p.fg).strong().size(12.8));
             ui.add_space(6.0);
             if !pages.is_empty() {
                 if self.ep_selected_page_slug.is_none() {
@@ -401,14 +391,20 @@ impl FocusDeckApp {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     for pg in &pages {
                         let sel = self.ep_selected_page_slug.as_deref() == Some(pg.slug.as_str());
-                        let lbl = format!("{}.md (v{}) · {}", pg.slug, pg.version, pg.title);
+                        let lbl = format!("{}.md · v{}", pg.slug, pg.version);
                         let clicked = if sel {
-                            btn_accent(ui, p, &lbl).clicked()
+                            btn_accent(ui, p, &lbl).on_hover_text(&pg.title).clicked()
                         } else {
-                            btn_secondary(ui, p, &lbl).clicked()
+                            btn_secondary(ui, p, &lbl).on_hover_text(&pg.title).clicked()
                         };
                         if clicked {
                             self.ep_selected_page_slug = Some(pg.slug.clone());
+                        }
+                    }
+                    if btn_ghost(ui, p, "↻ 刷新活体页").clicked() {
+                        match self.orch.store.refresh_living_pages(&meta.bank_id, "手动触发刷新") {
+                            Ok(n) => self.set_toast(format!("已更新 {} 张活体知识页（硬 Token 预算护栏生效）", n)),
+                            Err(e) => self.set_toast(format!("刷新失败: {}", e)),
                         }
                     }
                 });
@@ -420,15 +416,18 @@ impl FocusDeckApp {
                     accent_card(ui, p, Tone::Neutral, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             pill_badge(ui, p, &format!("type:{}", cur.page_type), Tone::Brand);
-                            ui.label(
-                                RichText::new(format!(
-                                    "预算上限 {} tok · 接地引用 {} 条 · {}",
-                                    cur.max_tokens,
-                                    cur.based_on.len(),
-                                    cur.source_query
-                                ))
-                                .color(p.fg_subtle)
-                                .size(10.8),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "预算上限 {} tok · 接地引用 {} 条 · {}",
+                                        cur.max_tokens,
+                                        cur.based_on.len(),
+                                        cur.source_query
+                                    ))
+                                    .color(p.fg_subtle)
+                                    .size(10.8),
+                                )
+                                .wrap(),
                             );
                         });
                         ui.add_space(4.0);
@@ -437,7 +436,7 @@ impl FocusDeckApp {
                         } else {
                             cur.content.as_str()
                         };
-                        ui.label(RichText::new(body).color(p.fg).size(11.6));
+                        ui.add(egui::Label::new(RichText::new(body).color(p.fg).size(11.6)).wrap());
                     });
                 }
             }
@@ -456,7 +455,14 @@ impl FocusDeckApp {
                         ui.horizontal(|ui| {
                             pill_badge(ui, p, &format!("×{}", obs.proof_count), Tone::Success);
                             pill_badge(ui, p, &format!("{:.0}%", obs.confidence * 100.0), Tone::Neutral);
-                            ui.label(RichText::new(truncate_chars(&obs.claim, 56)).color(p.fg).size(11.4));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(truncate_chars(&obs.claim, 48))
+                                        .color(p.fg)
+                                        .size(11.4),
+                                )
+                                .truncate(),
+                            );
                         });
                         ui.add_space(3.0);
                     }

@@ -151,7 +151,7 @@ impl FocusOrchestrator {
         let pages = self.store.list_living_pages(&meta.bank_id);
 
         let mut out = format!(
-            "### 🧠 认识论反思（{}）\n> {}\n> 召回耗时 {:.2}ms · 命中 {} 条记忆 · 硬指令 {} 条\n\n",
+            "### ◈ 认识论反思（{}）\n> {}\n> 召回耗时 {:.2}ms · 命中 {} 条记忆 · 硬指令 {} 条\n\n",
             meta.name,
             meta.disposition.prompt_hint(),
             trace.elapsed_ms,
@@ -159,14 +159,14 @@ impl FocusOrchestrator {
             directives.iter().filter(|d| d.enabled).count(),
         );
         if !directives.is_empty() {
-            out.push_str("**📌 生效硬指令 (Directives)**\n");
+            out.push_str("**★ 生效硬指令 (Directives)**\n");
             for d in directives.iter().filter(|d| d.enabled).take(5) {
                 out.push_str(&format!("- [P{}] **{}**: {}\n", d.priority, d.title, d.rule));
             }
             out.push('\n');
         }
         if !recalled.is_empty() {
-            out.push_str("**🔎 4 路召回证据**\n");
+            out.push_str("**✦ 4 路召回证据**\n");
             for (i, u) in recalled.iter().enumerate() {
                 out.push_str(&format!(
                     "- [{}] **[{}]** {} _(id: `{}` · 佐证×{})_\n",
@@ -180,7 +180,7 @@ impl FocusOrchestrator {
             out.push('\n');
         }
         if !observations.is_empty() {
-            out.push_str("**💎 已沉淀认知 (Observations)**\n");
+            out.push_str("**◆ 已沉淀认知 (Observations)**\n");
             for o in observations.iter().take(5) {
                 out.push_str(&format!(
                     "- {} _(佐证×{} · 置信 {:.0}%)_\n",
@@ -194,7 +194,7 @@ impl FocusOrchestrator {
         let non_empty_pages: Vec<&LivingPage> =
             pages.iter().filter(|p| !p.content.trim().is_empty()).collect();
         if !non_empty_pages.is_empty() {
-            out.push_str("**📖 关联活体页**\n");
+            out.push_str("**◎ 关联活体页**\n");
             for p in non_empty_pages {
                 out.push_str(&format!("- `{}.md`（v{}）：{}\n", p.slug, p.version, p.title));
             }

@@ -215,11 +215,22 @@ async fn main() -> Result<()> {
             let decay = orch.run_decay_audit();
             let tel = orch.get_decoupled_telemetry();
             let ckpts = orch.store.list_checkpoints(None);
-            println!("=== XyzCode 全链路健康体检 (Pure Rust v2.3.0) ===");
+            let meta = orch.ensure_active_memory_bank();
+            let mem_units = orch.store.list_memory_units(&meta.bank_id, 500).len();
+            let pages = orch.store.list_living_pages(&meta.bank_id).len();
+            let last_rev = orch.latest_review_session();
+            println!("=== XyzCode 全链路健康体检 (Pure Rust v{}) ===", env!("CARGO_PKG_VERSION"));
             println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
             println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
             println!("[OK] 本机外部 CLI 驱动: {} / {} 已就绪", installed_clis, drivers.len());
             println!("[{}] 规则防腐减法体检: {} 条待精简规则", if decay.is_empty() { "OK" } else { "WARN" }, decay.len());
+            println!("[OK] 认识论记忆大脑: {} 条记忆 · {} 张活体知识页 ({})", mem_units, pages, meta.bank_id);
+            println!(
+                "[OK] 确定性混合审阅: {}",
+                last_rev
+                    .map(|r| format!("最近 {} · {} 分组 / {} 发现", r.id, r.groups.len(), r.findings.len()))
+                    .unwrap_or_else(|| "尚未运行（可执行 `xyzcode review`）".into())
+            );
             println!("[OK] 隐式检查点总数: {} (其中钉选 {} 枚)", ckpts.len(), ckpts.iter().filter(|c| c.pinned).count());
             println!("[OK] 存算分离遥测: FS-Direct {}% | Attach {}ms | Handoff {}ms", tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms);
         }
@@ -856,10 +867,13 @@ async fn main() -> Result<()> {
             let sub = args.get(1).map(String::as_str).unwrap_or("tokens");
             match sub {
                 "start" => {
-                    let bind = args
-                        .get(2)
-                        .cloned()
-                        .unwrap_or_else(|| format!("127.0.0.1:{}", DEFAULT_GATEWAY_PORT));
+                    let bind = match args.get(2).map(String::as_str) {
+                        Some(raw) if raw.chars().all(|c| c.is_ascii_digit()) && !raw.is_empty() => {
+                            format!("127.0.0.1:{}", raw)
+                        }
+                        Some(raw) => raw.to_string(),
+                        None => format!("127.0.0.1:{}", DEFAULT_GATEWAY_PORT),
+                    };
                     let addr = orch.start_gateway(Some(&bind)).await?;
                     println!("XyzCode 本地 API & MCP 网关已启动: http://{} (按 Ctrl+C 停止)", addr);
                     tokio::signal::ctrl_c().await?;
@@ -1092,8 +1106,13 @@ async fn main() -> Result<()> {
             match sub {
                 "workspace" | "run" => {
                     let snap = orch.run_hybrid_workspace_review();
-                    println!("=== ◆ XyzCode v3.2 确定性混合审阅 ({}) ===", snap.id);
-                    println!("规则指纹: {} | 亲和分组: {} | 机密路径拦截: {} 个", snap.rule_config_sha256, snap.groups.len(), snap.skipped_secrets.len());
+                    println!("=== ◆ XyzCode v{} 确定性混合审阅 ({}) ===", env!("CARGO_PKG_VERSION"), snap.id);
+                    println!(
+                        "规则指纹: #{} | 亲和分组: {} | 机密路径拦截: {} 个",
+                        &snap.rule_config_sha256[..8.min(snap.rule_config_sha256.len())],
+                        snap.groups.len(),
+                        snap.skipped_secrets.len()
+                    );
                     println!("{}", snap.brief.summary_line);
                     for g in &snap.groups {
                         println!(
@@ -1107,7 +1126,7 @@ async fn main() -> Result<()> {
                     if snap.findings.is_empty() {
                         println!("✓ L0 静态预筛 + 保护性一票否决：0 条阻断/高危发现");
                     } else {
-                        println!("--- 行级发现 ({}) ---", snap.findings.len());
+                        println!("--- ★ 行级发现 ({}) ---", snap.findings.len());
                         for f in &snap.findings {
                             println!(
                                 "- [{}|{}{}] {}:{} {} — {}",
@@ -1119,6 +1138,15 @@ async fn main() -> Result<()> {
                                 f.title,
                                 f.content
                             );
+                            if let Some(ref sug) = f.suggestion_code {
+                                println!("    建议修改: {}", sug.trim());
+                            }
+                        }
+                    }
+                    if !snap.brief.decisions.is_empty() {
+                        println!("--- ◈ 合并前拍板清单 ---");
+                        for d in &snap.brief.decisions {
+                            println!("  [{}] {}", d.bucket.zh_label(), d.action);
                         }
                     }
                 }
@@ -1126,7 +1154,7 @@ async fn main() -> Result<()> {
                     match orch.compare_latest_two_reviews() {
                         Some(cmp) => {
                             println!(
-                                "=== 跨轮审阅四象限对比 ===\n✓ 已修复 Resolved: {}\n⚠ 仍未修 Persisting: {}\n+ 新引入 New: {}\n○ 未复查 NotReviewed: {}",
+                                "=== 跨轮审阅四象限对比 ===\n✓ 已修复 Resolved: {}\n● 仍未修 Persisting: {}\n+ 新引入 New: {}\n○ 未复查 NotReviewed: {}",
                                 cmp.resolved.len(),
                                 cmp.persisting.len(),
                                 cmp.new.len(),
@@ -1137,15 +1165,15 @@ async fn main() -> Result<()> {
                     }
                 }
                 "estimate" => {
-                    let snap = orch.run_hybrid_workspace_review();
+                    let snap = orch.estimate_hybrid_workspace_review();
                     println!(
-                        "Token 地板预估：{} 文件 / {} 亲和组 | 输入 ~{} + 输出 ~{} ≈ 总计 ~{} tokens (rule_sha={})",
+                        "Token 地板预估：{} 文件 / {} 亲和组 | 输入 ~{} + 输出 ~{} ≈ 总计 ~{} tokens (rule_sha=#{})",
                         snap.estimate.files,
                         snap.estimate.groups,
                         focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.input_tokens),
                         focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.output_tokens),
                         focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.total_tokens),
-                        snap.estimate.rule_config_sha256
+                        &snap.estimate.rule_config_sha256[..8.min(snap.estimate.rule_config_sha256.len())]
                     );
                 }
                 "delegate" => {
@@ -1176,7 +1204,7 @@ async fn main() -> Result<()> {
                     let ents = orch.store.list_entities(&meta.bank_id);
                     let dirs = orch.store.list_directives(&meta.bank_id);
                     let pages = orch.store.list_living_pages(&meta.bank_id);
-                    println!("=== 🧠 XyzCode 纯 Rust 认识论记忆大脑 ({}) ===", meta.name);
+                    println!("=== ◈ XyzCode 纯 Rust 认识论记忆大脑 ({}) ===", meta.name);
                     println!("Bank ID: {} | 世代: {} | 只读: {}", meta.bank_id, meta.generation_id, meta.read_only);
                     println!("{}", meta.disposition.prompt_hint());
                     println!(
@@ -1185,9 +1213,30 @@ async fn main() -> Result<()> {
                     );
                 }
                 "retain" => {
-                    let ftype_str = args.get(2).map(String::as_str).unwrap_or("world");
-                    let content = if args.len() > 3 { args[3..].join(" ") } else { args[2..].join(" ") };
-                    let ftype = focusdeck_core::epistemic_memory::MemoryFactType::parse(ftype_str);
+                    let known_type = args
+                        .get(2)
+                        .map(|s| s.to_ascii_lowercase())
+                        .filter(|s| {
+                            matches!(
+                                s.as_str(),
+                                "world" | "experience" | "constraint" | "dead_end" | "deadend" | "procedural" | "muscle"
+                            )
+                        });
+                    let (ftype, content) = if let Some(ref ft) = known_type {
+                        (
+                            focusdeck_core::epistemic_memory::MemoryFactType::parse(ft),
+                            args.get(3..).map(|s| s.join(" ")).unwrap_or_default(),
+                        )
+                    } else {
+                        (
+                            focusdeck_core::epistemic_memory::MemoryFactType::World,
+                            args.get(2..).map(|s| s.join(" ")).unwrap_or_default(),
+                        )
+                    };
+                    if content.trim().is_empty() {
+                        eprintln!("用法: xyzcode memory retain [world|experience|constraint|dead_end|procedural] <记忆内容>");
+                        std::process::exit(2);
+                    }
                     let (unit, def, verdict) = orch.epistemic_retain(
                         None,
                         ftype,
@@ -1198,20 +1247,41 @@ async fn main() -> Result<()> {
                         None,
                         None,
                     )?;
-                    println!(
-                        "Retain 完成: id={:?} | 防线命中={} ({:?}) | Triage={:?}",
-                        unit.map(|u| u.id),
-                        def.hit_count,
-                        def.matched_types,
-                        verdict
-                    );
+                    let verdict_zh = match &verdict {
+                        focusdeck_core::epistemic_memory::TriageVerdict::New => "新增事实",
+                        focusdeck_core::epistemic_memory::TriageVerdict::Restates(_) => "强化既有认知",
+                        focusdeck_core::epistemic_memory::TriageVerdict::Changes(_) => "修正既有认知",
+                        focusdeck_core::epistemic_memory::TriageVerdict::Chatter => "低信息闲聊(已过滤)",
+                    };
+                    let defense_zh = if def.hit_count == 0 {
+                        "隐私防线安全通过".to_string()
+                    } else {
+                        format!("防线自动脱敏 {} 处 ({})", def.hit_count, def.matched_types.join(", "))
+                    };
+                    if let Some(u) = unit {
+                        println!(
+                            "✓ 已写入记忆 [{}] {} · 分类: {} · {}",
+                            u.fact_type.zh_label(),
+                            u.id,
+                            verdict_zh,
+                            defense_zh
+                        );
+                    } else {
+                        println!("× 记忆已被隐私防线阻断或去重跳过 · {}", defense_zh);
+                    }
                 }
                 "recall" => {
                     let q = args[2..].join(" ");
+                    if q.trim().is_empty() {
+                        eprintln!("用法: xyzcode memory recall <关键词或自然语言查询>");
+                        std::process::exit(2);
+                    }
                     let (units, trace) = orch.epistemic_recall(None, &q, None, 8, false);
                     println!(
-                        "=== 4 路召回 ({:.2}ms | 命中 {} | 窗口 {:?}) ===",
-                        trace.elapsed_ms, units.len(), trace.temporal_window
+                        "=== ✦ 4 路召回 ({:.2}ms | 命中 {} 条 | 时间窗: {}) ===",
+                        trace.elapsed_ms,
+                        units.len(),
+                        trace.temporal_window.as_deref().unwrap_or("全量")
                     );
                     for (i, u) in units.iter().enumerate() {
                         println!("{}. [{}|{}] {}", i + 1, u.fact_type.zh_label(), u.id, u.content);

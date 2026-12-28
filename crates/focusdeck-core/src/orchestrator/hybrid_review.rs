@@ -27,21 +27,19 @@ impl FocusOrchestrator {
             .collect()
     }
 
-    /// Runs a full 0-Token deterministic Hybrid Precision Review pass over current workspace diffs,
-    /// persists the immutable snapshot (prevents `#2500` regrouping drift), and triggers Pet QA alerts!
-    pub fn run_hybrid_workspace_review(&self) -> ReviewSessionSnapshot {
+    /// Pure read-only preview of review cost, affinity groups & L0 prescan (does NOT persist a duplicate snapshot!).
+    pub fn estimate_hybrid_workspace_review(&self) -> ReviewSessionSnapshot {
         let cwd = self.workspace_dir();
         let (_, _, diffs) = get_workspace_diff(&cwd);
         let prof = self.resolved_profession();
         let suppressed = self.suppressed_review_keys();
+        execute_deterministic_hybrid_review(&cwd, &prof.id, prof.domain, &diffs, &suppressed)
+    }
 
-        let snap = execute_deterministic_hybrid_review(
-            &cwd,
-            &prof.id,
-            prof.domain,
-            &diffs,
-            &suppressed,
-        );
+    /// Runs a full 0-Token deterministic Hybrid Precision Review pass over current workspace diffs,
+    /// persists the immutable snapshot (prevents `#2500` regrouping drift), and triggers Pet QA alerts!
+    pub fn run_hybrid_workspace_review(&self) -> ReviewSessionSnapshot {
+        let snap = self.estimate_hybrid_workspace_review();
         let _ = self.store.save_review_session(&snap);
 
         let blocking = snap
@@ -153,7 +151,7 @@ impl FocusOrchestrator {
 
     /// Generates a zero-extra-key Delegate Mode review handoff bundle for external host agents!
     pub fn build_delegate_review_bundle(&self) -> String {
-        let snap = self.run_hybrid_workspace_review();
+        let snap = self.estimate_hybrid_workspace_review();
         let meta = self.ensure_active_memory_bank();
         let mut out = format!(
             "# XyzCode v3.2 委托审阅流水线（Delegate Mode · 0 额外 Key）\n\
@@ -214,7 +212,7 @@ impl FocusOrchestrator {
             let Ok(rd) = std::fs::read_dir(dir) else { return };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if matches!(name.as_str(), ".git" | "target" | "node_modules" | "dist") {
+                if matches!(name.as_str(), ".git" | "target" | "node_modules" | "dist" | ".xyzcode" | ".focusdeck-worktrees") {
                     continue;
                 }
                 let p = e.path();

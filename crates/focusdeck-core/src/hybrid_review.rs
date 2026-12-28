@@ -437,7 +437,7 @@ fn stem_and_is_test(path: &str) -> (String, String, String, bool) {
 fn file_diff_patch_text(d: &FileDiff) -> String {
     let mut out = String::new();
     for ln in &d.lines {
-        if ln.kind == '@' {
+        if ln.kind == '@' || ln.text.starts_with(ln.kind) {
             out.push_str(&ln.text);
         } else {
             out.push(ln.kind);
@@ -472,7 +472,18 @@ fn is_header_ext(ext: &str) -> bool {
 
 /// Deterministically clusters changed files into isolated concurrent Review Groups
 /// using 4 strict ordinal affinity tiers (`Companion > Reference > Contract > Weak`).
-/// Unconditionally excludes secret paths before grouping!
+/// Internal XyzCode managed directories (e.g. `.xyzcode/memory-pages`, `.focusdeck-worktrees`)
+/// that must NEVER pollute user code reviews or file counts.
+pub fn is_internal_xyzcode_path(path: &str) -> bool {
+    let norm = path.replace('\\', "/").trim_start_matches("./").to_ascii_lowercase();
+    norm == ".xyzcode"
+        || norm.starts_with(".xyzcode/")
+        || norm.contains("/.xyzcode/")
+        || norm == ".focusdeck-worktrees"
+        || norm.starts_with(".focusdeck-worktrees/")
+}
+
+/// Unconditionally excludes secret paths and internal XyzCode directories before grouping!
 pub fn build_affinity_review_groups(
     diffs: &[FileDiff],
     max_files_per_group: usize,
@@ -483,7 +494,7 @@ pub fn build_affinity_review_groups(
     for d in diffs {
         if is_unconditional_secret_path(&d.path) {
             skipped_secrets.push(d.path.clone());
-        } else {
+        } else if !is_internal_xyzcode_path(&d.path) {
             clean_diffs.push(d);
         }
     }
@@ -792,7 +803,7 @@ pub fn run_l0_static_prescan(
     let mut seq = 0u32;
 
     for d in diffs {
-        if is_unconditional_secret_path(&d.path) {
+        if is_unconditional_secret_path(&d.path) || is_internal_xyzcode_path(&d.path) {
             continue;
         }
         let is_test_file = d.path.contains("test") || d.path.ends_with("_test.rs") || d.path.ends_with(".test.ts");
@@ -878,6 +889,21 @@ pub fn run_l0_static_prescan(
                             "生产路径出现显式 `panic! / unimplemented!`",
                             "可恢复路径建议改为返回 `Result` 错误传播，避免拖垮宿主进程。",
                             None,
+                        );
+                    }
+                    if trimmed.contains(".unwrap()")
+                        && !trimmed.contains(".lock().unwrap()")
+                        && !trimmed.contains("Regex::new(")
+                        && !trimmed.contains("allow-unwrap")
+                    {
+                        let sug = trimmed.replace(".unwrap()", "?");
+                        push_finding(
+                            FindingSeverity::Warning,
+                            "memory_safety",
+                            true,
+                            "生产代码出现无兜底 `.unwrap()`",
+                            "遇到 None/Err 将直接触发线程 panic，建议改用 `?` 错误传播或 `.unwrap_or_else(...)` 显式兜底。",
+                            Some(&sug),
                         );
                     }
                 }
@@ -1347,12 +1373,19 @@ pub fn execute_deterministic_hybrid_review(
 ) -> ReviewSessionSnapshot {
     let rule_sha = compute_rule_config_sha256(profession_id, &[]);
     let (groups, _edges, skipped_secrets) = build_affinity_review_groups(diffs, 4);
-    let estimate = estimate_review_cost(diffs, &groups, &rule_sha);
-    let raw_findings = run_l0_static_prescan(diffs, domain, suppressed_keys);
-    let filtered = filter_findings_with_protected_veto(raw_findings, diffs, domain, &HashSet::new());
+    let reviewable_diffs: Vec<FileDiff> = diffs
+        .iter()
+        .filter(|d| !is_unconditional_secret_path(&d.path) && !is_internal_xyzcode_path(&d.path))
+        .cloned()
+        .collect();
+    let estimate = estimate_review_cost(&reviewable_diffs, &groups, &rule_sha);
+    let raw_findings = run_l0_static_prescan(&reviewable_diffs, domain, suppressed_keys);
+    let filtered =
+        filter_findings_with_protected_veto(raw_findings, &reviewable_diffs, domain, &HashSet::new());
 
     // Deterministically verify/relocate every finding's exact line number against diff hunks
-    let diff_map: HashMap<&str, &FileDiff> = diffs.iter().map(|d| (d.path.as_str(), d)).collect();
+    let diff_map: HashMap<&str, &FileDiff> =
+        reviewable_diffs.iter().map(|d| (d.path.as_str(), d)).collect();
     let mut findings = filtered.kept;
     for f in &mut findings {
         if let Some(d) = diff_map.get(f.path.as_str()) {
@@ -1362,12 +1395,8 @@ pub fn execute_deterministic_hybrid_review(
         }
     }
 
-    let brief = build_behavior_impact_brief(diffs, &groups, &findings);
-    let reviewed_paths = diffs
-        .iter()
-        .filter(|d| !is_unconditional_secret_path(&d.path))
-        .map(|d| d.path.clone())
-        .collect();
+    let brief = build_behavior_impact_brief(&reviewable_diffs, &groups, &findings);
+    let reviewed_paths = reviewable_diffs.iter().map(|d| d.path.clone()).collect();
 
     ReviewSessionSnapshot {
         id: format!("rev_sess_{}", &uuid::Uuid::new_v4().to_string()[..8]),
