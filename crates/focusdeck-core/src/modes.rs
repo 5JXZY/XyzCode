@@ -1,6 +1,6 @@
 //! P1-5: Custom Role Modes with Hard Tool & File-Glob Permission Locks + Boomerang Handoff Pipelines.
 //!
-//! Inspired by Roo Code & Cline's Plan/Act discipline — enforced deterministically in Pure Rust:
+//! XyzCode Plan/Act discipline — enforced deterministically in Pure Rust:
 //! - `code`: Full-stack implementation (read/write/shell + existing-test lock `#10`)
 //! - `architect`: Design & specs ONLY — hard-locked to `*.md / docs/** / specs/**`, zero Shell execution!
 //! - `debug`: Forensic root-cause analysis — hypothesis-first prompt + full inspection & shell

@@ -94,7 +94,7 @@ impl FocusOrchestrator {
                         return Ok(format!("已打回并升模返工「{}」", task.title));
                     }
                     _ => {
-                        // Orca `#86914` defense: dismissing a stale L2 card MUST NOT kill an already-restarted active worker!
+                        // XyzCode defense: dismissing a stale L2 card MUST NOT kill an already-restarted active worker!
                         if task.status.is_active() {
                             return Ok(format!(
                                 "已关闭过期拍板卡，当前仍在活跃运行的 Worker「{}」未受影响",

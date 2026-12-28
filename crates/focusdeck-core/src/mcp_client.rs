@@ -1,7 +1,7 @@
 //! P0-1: 100% Pure Rust Outbound MCP Client (Stdio + Streamable HTTP) with 3-State Lazy Token Economy.
 //!
 //! - Connects XyzCode outbound to any external MCP Server (GitHub, Postgres, Figma, Sentry, Context7, etc.)
-//! - Imports standard `mcp.json` (`{"mcpServers": {...}}`) from Cursor / Windsurf / Claude Code in 1 click
+//! - Imports standard `mcp.json` (`{"mcpServers": {...}}`) from standard MCP clients in 1 click
 //! - Integrates with XyzCode's 3-State Capability Pack model (`AlwaysOn | Manifest | Off`) so idle MCP
 //!   servers consume only 1 compact index line (~15 tokens) instead of bloating prompts by 30k tokens!
 //! - Resolves `$XYZ_SECRET_*` placeholders from XyzCode's encrypted `secrets.vault` at call time so API keys
@@ -77,7 +77,7 @@ impl ExternalMcpServer {
         format!("mcp:{}", self.id)
     }
 
-    /// Orca `#86834` defense: returns a safe display URL with query-string credentials redacted!
+    /// XyzCode defense: returns a safe display URL with query-string credentials redacted!
     pub fn safe_display_url(&self) -> String {
         sanitize_url_for_display(&self.url)
     }

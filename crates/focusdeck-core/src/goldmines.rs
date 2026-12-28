@@ -1,4 +1,4 @@
-//! The 7 Reverse-Thinking Goldmines (distilled from @akarixbt's 9.72M-view Harness/Loop/Graph field guide).
+//! The 7 Reverse-Thinking Goldmines (XyzCode 7-pillar engineering harness).
 //!
 //! 1. Dual-Side Reward Hacking Lock (Existing Test Lock + Git Diff Contract Boundary Check)
 //! 2. Three Honest Exits (Success / Budget / Stall) + 2-Round Convergence Stall Detector + Parallel ALL Checks

@@ -1,10 +1,10 @@
-//! Orca-specific chrome widgets: vector icon actions, app rail, agent rows, tabs, composer send button & bubbles.
+//! XyzCode chrome widgets: vector icon actions, app rail, agent rows, tabs, composer send button & bubbles.
 
 use super::{paint_icon, truncate_chars, NavIcon};
 use crate::theme::Palette;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
-/// Subtle Orca action chip with 12x12 vector icon + label (used in message footer & composer toolbar).
-pub fn orca_icon_action(
+/// Subtle XyzCode action chip with 12x12 vector icon + label (used in message footer & composer toolbar).
+pub fn chrome_icon_action(
     ui: &mut egui::Ui,
     p: &Palette,
     icon: NavIcon,
@@ -39,7 +39,7 @@ pub fn orca_icon_action(
     resp
 }
 
-/// Orca far-left 44px App Rail icon button (32x32 hit target, subtle active surface, optional dot).
+/// XyzCode far-left 44px App Rail icon button (32x32 hit target, subtle active surface, optional dot).
 pub fn app_rail_icon_btn(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -93,8 +93,8 @@ pub fn app_rail_icon_btn(
     resp.on_hover_text(tooltip).clicked()
 }
 
-/// Orca signature sidebar Bot/Agent row (28x28 rounded avatar badge + title + 1-line subtitle + right meta/dot).
-pub fn orca_bot_row(
+/// XyzCode signature sidebar Bot/Agent row (28x28 rounded avatar badge + title + 1-line subtitle + right meta/dot).
+pub fn chrome_nav_row(
     ui: &mut egui::Ui,
     p: &Palette,
     monogram: &str,
@@ -192,8 +192,8 @@ pub fn orca_bot_row(
     resp.clicked()
 }
 
-/// Orca indented child row under an Agent (e.g. Home Chat, L2 Inbox, Active Worker).
-pub fn orca_sub_row(
+/// XyzCode indented child row under an Agent (e.g. Home Chat, L2 Inbox, Active Worker).
+pub fn chrome_sub_row(
     ui: &mut egui::Ui,
     p: &Palette,
     icon: NavIcon,
@@ -241,8 +241,8 @@ pub fn orca_sub_row(
     resp.clicked()
 }
 
-/// Orca 36px pane tab strip button (subtle `#262626` rounded pill when active).
-pub fn orca_pane_tab(
+/// XyzCode 36px pane tab strip button (subtle `#262626` rounded pill when active).
+pub fn chrome_pane_tab(
     ui: &mut egui::Ui,
     p: &Palette,
     label: &str,
@@ -289,7 +289,7 @@ pub fn orca_pane_tab(
 }
 
 /// Tactile circular up-arrow Send button (`↑`) with press depression & subtle elevation glow.
-pub fn orca_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
+pub fn chrome_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), sense);
     if enabled && resp.hovered() {
@@ -329,7 +329,7 @@ pub fn orca_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> eg
 }
 
 /// Apple iMessage / Arc-crafted right-aligned Seafoam-frosted user bubble with subtle directional corner (`se: 5`).
-pub fn orca_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
+pub fn chrome_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
         let max_w = (ui.available_width() * 0.80).max(160.0);
         let bubble_fill = if p.is_dark {
@@ -362,8 +362,8 @@ pub fn orca_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
     });
 }
 
-/// Orca `Update from worker <name>` quiet bordered card.
-pub fn orca_worker_update_card(
+/// XyzCode `Update from worker <name>` quiet bordered card.
+pub fn chrome_worker_update_card(
     ui: &mut egui::Ui,
     p: &Palette,
     worker_title: &str,

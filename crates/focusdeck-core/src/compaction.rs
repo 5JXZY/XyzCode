@@ -1,6 +1,6 @@
 //! MiniMax Bunny-Inspired Infinite Context & Async Compaction Engine (`0.60E -> 0.12E` Sawtooth).
 //!
-//! Inspired by `@Shijie_MiniMax` (`status/2137035510568923366`, Dec 27, 2026):
+//! XyzCode Adaptive Compaction Engine:
 //! - Four-Zone In-Window Layout:
 //!   1. Frozen System + Tools (never mutated mid-segment -> maximum prefix cache hits)
 //!   2. Segment Handoff Header (`0.12E` budget): 5-section summary + 7-section BRIEF + 70/30 LEDGER + ARCHIVE index

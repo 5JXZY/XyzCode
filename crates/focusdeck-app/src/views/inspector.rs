@@ -3,7 +3,7 @@
 use crate::state::{FocusDeckApp, InspectorTab, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary_kbd, btn_secondary, hairline_divider, orca_sub_row, paint_icon,
+    btn_ghost, btn_primary_kbd, btn_secondary, hairline_divider, chrome_sub_row, paint_icon,
     studio_text_input, truncate_chars, NavIcon,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -11,7 +11,8 @@ use focusdeck_core::git::{create_github_pr, create_hidden_checkpoint, git_commit
 use focusdeck_core::tools::{desktop::reveal_in_file_manager, load_image_attachment};
 use std::fs;
 
-impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list, Project Tree, Terminal, FTS5 Memory).
+impl FocusDeckApp {
+    /// XyzCode Far-Right Compact Inspector (Changes FILES list, Project Tree, Terminal, FTS5 Memory).
     pub(super) fn render_inspector(&mut self, ui: &mut egui::Ui, p: &Palette) {
         match self.inspector_tab {
             InspectorTab::Changes => {
@@ -81,7 +82,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                         }
                     });
                 }
-                // Orca Inline Git Commit / Push / PR Action Strip
+                // XyzCode Inline Git Commit / Push / PR Action Strip
                 if self.diff_cache.0 {
                     ui.add_space(6.0);
                     Frame::NONE
@@ -142,7 +143,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                 }
                 ui.add_space(10.0);
 
-                // Orca `FILES N        View all` header
+                // XyzCode `FILES N        View all` header
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("FILES  {}", self.diff_cache.2.len())).color(p.fg_subtle).strong().size(10.8));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -155,7 +156,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                 });
                 ui.add_space(4.0);
 
-                egui::ScrollArea::vertical().id_salt("orca_insp_files").show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("xyz_insp_files").show(ui, |ui| {
                     if self.diff_cache.2.is_empty() {
                         ui.label(RichText::new("暂无未提交变更").color(p.fg_subtle).size(11.8));
                     } else {
@@ -291,11 +292,11 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                     });
                 });
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().id_salt("orca_insp_tree").show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("xyz_insp_tree").show(ui, |ui| {
                     let entries = self.file_entries.clone();
                     for e in entries {
                         let icon = if e.is_dir { NavIcon::Folder } else { NavIcon::File };
-                        if orca_sub_row(ui, p, icon, &e.name, e.git_status.as_deref().unwrap_or(""), false) {
+                        if chrome_sub_row(ui, p, icon, &e.name, e.git_status.as_deref().unwrap_or(""), false) {
                             if e.is_dir {
                                 self.rel_dir = e.rel_path.clone();
                                 self.refresh_workspace_views();
@@ -324,7 +325,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                                             self.preview_file = Some((e.rel_path.clone(), txt.chars().take(6000).collect()));
                                         }
                                         Err(_) => {
-                                            // Orca `#86877` defense: explicit readable notice for binary/PDF files instead of silent blank!
+                                            // XyzCode defense: explicit readable notice for binary/PDF files instead of silent blank!
                                             self.preview_file = Some((
                                                 e.rel_path.clone(),
                                                 format!(
@@ -430,7 +431,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                     self.refresh_workspace_views();
                 }
                 ui.add_space(8.0);
-                egui::ScrollArea::vertical().id_salt("orca_insp_term").show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("xyz_insp_term").show(ui, |ui| {
                     let hist = self.orch.terminal_history.lock().map(|h| h.clone()).unwrap_or_default();
                     for (cmd, output, code) in hist {
                         Frame::NONE
@@ -469,7 +470,7 @@ impl FocusDeckApp {    /// Orca Far-Right Compact Inspector (Changes FILES list,
                     let _ = self.orch.epistemic_recall(None, &q, None, 6, false);
                 }
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().id_salt("orca_insp_mem").show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("xyz_insp_mem").show(ui, |ui| {
                     // 1. Live 4-Way Epistemic Recall X-Ray (`SearchTrace`)
                     if let Some(trace) = self.orch.last_recall_trace() {
                         Frame::NONE

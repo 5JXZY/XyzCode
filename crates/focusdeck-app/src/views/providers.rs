@@ -188,7 +188,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.prov_is_default, "设为默认主力提供商");
                     ui.add_space(12.0);
-                    // Orca Reasoning Effort selector
+                    // XyzCode Reasoning Effort selector
                     ui.label(RichText::new("推理深度:").color(p.fg_muted).size(11.6));
                     let cur_eff = self.orch.reasoning_effort();
                     for (eff, lbl) in [

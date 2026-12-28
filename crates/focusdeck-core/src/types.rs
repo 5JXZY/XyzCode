@@ -1,4 +1,4 @@
-//! Strongly-typed core domain models for FocusDeck Studio (100% Pure Rust).
+//! Strongly-typed core domain models for XyzCode (100% Pure Rust).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -174,7 +174,7 @@ impl ReasoningEffort {
     }
 }
 
-/// Orca-parity Dotfiles-friendly portable settings (`~/.focusdeck/settings.json`, zero API secrets).
+/// XyzCode Dotfiles-friendly portable settings (`~/.xyzcode/settings.json`, zero API secrets).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortableSettings {
     pub version: String,
@@ -400,7 +400,7 @@ impl AgentLayer {
     }
 }
 
-/// Goldmine #4: 0-Token 16-Failure Root-Cause Diagnosis (mapped from @akarixbt's catalog).
+/// Goldmine #4: 0-Token 16-Failure Root-Cause Diagnosis (XyzCode 16-failure catalog).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailureDiagnosis {
     pub code: u8, // 1..=16
@@ -457,7 +457,7 @@ pub struct ComputeSpec {
     #[serde(default)]
     pub remote_target: Option<String>, // e.g. "gpu-box@10.0.0.8:/workspace"
     #[serde(default)]
-    pub ssh_jump_host: Option<String>, // P2 ZCode #105: optional SSH ProxyJump bastion (`user@bastion`)
+    pub ssh_jump_host: Option<String>, // Optional SSH ProxyJump bastion (`user@bastion`)
     #[serde(default)]
     pub gpu_required: bool,
 }

@@ -1,4 +1,4 @@
-//! FocusDeckApp state container, persisted UI preferences, workspace refresh & local `/` command router.
+//! XyzCodeApp state container, persisted UI preferences, workspace refresh & local `/` command router.
 
 use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_textures, Palette};
 use eframe::egui;
@@ -126,7 +126,7 @@ pub(crate) struct FocusDeckApp {
     pub(crate) pr_draft_modal: Option<PrDraft>,
     // P1-5 Boomerang pipeline goal input
     pub(crate) boomerang_goal: String,
-    // P1-6 Warp Block Terminal expanded set
+    // P1-6 XyzCode Block Terminal expanded set
     pub(crate) expanded_term_blocks: HashSet<String>,
     // P1-7 Multi-Model Arena dispatch state
     pub(crate) d_arena_mode: bool,
@@ -150,7 +150,7 @@ pub(crate) struct FocusDeckApp {
     pub(crate) d_ssh_jump_host: String,
     pub(crate) speculative_queue_paused: bool,
 
-    // Digest & AGY Artifact Reader modals
+    // Digest & XyzCode Artifact Reader modals
     pub(crate) digest_modal: Option<String>,
     pub(crate) artifact_reader_modal: Option<(String, String, String)>, // (title, rel_path, markdown)
     // v3.0 Mind-Read Universal Workbench state
@@ -193,7 +193,7 @@ pub(crate) struct FocusDeckApp {
     pub(crate) fetched_models: Arc<Mutex<Vec<String>>>,
     pub(crate) fetching_models: Arc<AtomicBool>,
 
-    // Orca Git / Worktree workflow
+    // XyzCode Git / Worktree workflow
     pub(crate) git_commit_msg: String,
     pub(crate) show_worktree_modal: bool,
     pub(crate) wt_branch_name: String,
@@ -404,7 +404,7 @@ impl FocusDeckApp {
                 session_id: COORDINATOR_SESSION_ID.into(),
                 turn: 98,
                 role: "user".into(),
-                content: "请完成 AGY 级输出对齐包并核验核心模块".into(),
+                content: "请完成 XyzCode 结构化输出验收并核验核心模块".into(),
                 mode: InteractionMode::Steward,
                 tool_calls: vec![],
                 dispatched_task_ids: vec![],
@@ -459,9 +459,9 @@ impl FocusDeckApp {
                     PlanStep { title: "实拍浅色与深色原生 GPU 视觉验收".into(), status: "in_progress".into() },
                 ],
                 artifacts: vec![ArtifactRef {
-                    title: "XyzCode AGY 级输出对齐验收文档".into(),
+                    title: "XyzCode 结构化输出验收文档".into(),
                     path: "README.md".into(),
-                    summary: "包含 6 大 AGY 输出组件设计、实测指标与使用说明".into(),
+                    summary: "包含 6 大结构化输出组件设计、实测指标与使用说明".into(),
                 }],
                 turn_metrics: Some(TurnMetrics {
                     weighted_tau: 1840,
@@ -790,7 +790,7 @@ impl FocusDeckApp {
         self.rules_report = self.orch.evaluate_workspace_rules(&[]);
     }
 
-    /// Executes 0-Token local slash commands typed in the Orca composer (`/fork`, `/gc`, `/compact`, `/digest`, `/evolve`, `/mode`, `/term`).
+    /// Executes 0-Token local slash commands typed in the XyzCode composer (`/fork`, `/gc`, `/compact`, `/digest`, `/evolve`, `/mode`, `/term`).
     pub(crate) fn try_run_slash_command(&mut self, raw: &str, ctx: &egui::Context) -> bool {
         let trimmed = raw.trim();
         if !trimmed.starts_with('/') {

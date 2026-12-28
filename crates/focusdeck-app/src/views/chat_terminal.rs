@@ -1,4 +1,4 @@
-//! P1-6: Warp-Style Block Terminal inside the Center-Left Dual-Mode Pane.
+//! P1-6: XyzCode Block Terminal inside the Center-Left Dual-Mode Pane.
 
 use crate::state::{FocusDeckApp, LeftPaneMode};
 use crate::theme::Palette;
@@ -53,7 +53,7 @@ impl FocusDeckApp {
                 // Measure exact remaining height AFTER the wrapped header so the bottom command bar is never clipped.
                 let term_scroll_h = (ui.available_height() - 46.0).max(120.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("orca_center_term")
+                    .id_salt("xyz_center_term")
                     .auto_shrink([false, false])
                     .min_scrolled_height(term_scroll_h)
                     .max_height(term_scroll_h)
@@ -66,7 +66,7 @@ impl FocusDeckApp {
                             .unwrap_or_default();
                         if blocks.is_empty() {
                             ui.label(
-                                RichText::new("Warp 级 Block 块状终端已就绪：每条命令独立成块，支持折叠长输出、自动注入 Worktree 防撞车端口环境变量、一键「AI 排障」与「存银行」。")
+                                RichText::new("XyzCode 块状终端已就绪：每条命令独立成块，支持折叠长输出、自动注入 Worktree 防撞车端口环境变量、一键「AI 排障」与「存银行」。")
                                     .color(p.fg_subtle)
                                     .size(12.0),
                             );

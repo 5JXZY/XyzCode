@@ -7,8 +7,11 @@ members = [
 ]
 
 [workspace.package]
-version = "3.2.0"
+version = "3.4.0"
 edition = "2024"
+authors = ["XyzCode"]
+license = "MIT"
+description = "XyzCode — 100% Pure Rust Original Native AI Focus Workbench"
 
 [workspace.dependencies]
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net", "signal"] }

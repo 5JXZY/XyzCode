@@ -1,7 +1,7 @@
 //! 3-State Capability Pack Loading (`AlwaysOn / Manifest / Off`), Memory Trust Boundary,
 //! and 14-Day Anti-Resurrection Tombstone Lock.
 //!
-//! Inspired by lean prompt budgeting & strict security boundaries:
+//! XyzCode lean prompt budgeting & strict security boundaries:
 //! - Capability Packs can be `AlwaysOn` (full guidelines loaded), `Manifest` (1 compact index line,
 //!   dynamically mounted per session via `use_pack` / `drop_pack`), or `Off` (completely omitted).
 //! - Untrusted external inputs (`im:*`, `api:*`, `external_untrusted`) are hard-blocked from writing

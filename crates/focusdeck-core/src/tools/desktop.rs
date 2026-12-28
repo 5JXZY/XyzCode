@@ -204,7 +204,7 @@ pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
     }
 }
 
-/// T3 Code `#67114` upgrade: reads an image directly from OS clipboard (Windows `Clipboard::GetImage()`)
+/// XyzCode clipboard upgrade: reads an image directly from OS clipboard (Windows `Clipboard::GetImage()`)
 /// and converts it into a Vision `ImageAttachment` for instant 1-click / `Ctrl+V` multimodal paste!
 pub fn paste_clipboard_image_attachment(cwd: &Path) -> Result<super::vision::ImageAttachment, String> {
     if !cfg!(target_os = "windows") {
@@ -234,7 +234,7 @@ pub fn paste_clipboard_image_attachment(cwd: &Path) -> Result<super::vision::Ima
     load_image_attachment(&out_path, Some(&fname))
 }
 
-/// DSH Desktop `#1003` defense: opens native OS file manager selecting `target_path`,
+/// Opens native OS file manager selecting `target_path`,
 /// NEVER hiding the Explorer window and cleanly handling non-ASCII / Chinese file paths!
 pub fn reveal_in_file_manager(target_path: &Path) -> Result<String, String> {
     if !target_path.exists() {

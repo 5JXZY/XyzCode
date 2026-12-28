@@ -1,10 +1,10 @@
-//! Column 1 (44px Orca App Rail) and Column 2 (234px Agents & Projects/Worktrees Sidebar).
+//! Column 1 (44px XyzCode App Rail) and Column 2 (234px Agents & Projects/Worktrees Sidebar).
 
 use crate::state::{FocusDeckApp, InspectorTab, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    app_rail_icon_btn, btn_ghost, companion_sidebar_habitat, hairline_divider, orca_bot_row,
-    orca_sub_row, paint_species_creature, studio_text_input, theme_toggle_pill, truncate_chars,
+    app_rail_icon_btn, btn_ghost, companion_sidebar_habitat, hairline_divider, chrome_nav_row,
+    chrome_sub_row, paint_species_creature, studio_text_input, theme_toggle_pill, truncate_chars,
     CompanionHabitatEvent, NavIcon,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -23,9 +23,9 @@ impl FocusDeckApp {
         active_workers: usize,
         providers: &[ProviderConfig],
     ) {        // ====================================================================
-        // COLUMN 1: FAR-LEFT 44px ORCA APP RAIL (Icons Only)
+        // COLUMN 1: FAR-LEFT 44px XYZCODE APP RAIL (Icons Only)
         // ====================================================================
-        egui::SidePanel::left("orca_app_rail")
+        egui::SidePanel::left("xyz_app_rail")
             .resizable(false)
             .show_separator_line(false)
             .exact_width(44.0)
@@ -164,10 +164,11 @@ impl FocusDeckApp {
         providers: &[ProviderConfig],
         channels: &[NotifyChannelConfig],
         roi: &RealRoiSummary,
-    ) {        // COLUMN 2: 234px ORCA BOTS & PROJECTS SIDEBAR
+    ) {
+        // COLUMN 2: 234px XYZCODE WORKBENCH & WORKSPACES SIDEBAR
         // ====================================================================
         if self.sidebar_open {
-            egui::SidePanel::left("orca_bots_sidebar")
+            egui::SidePanel::left("xyz_bots_sidebar")
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_width(234.0)
@@ -193,7 +194,7 @@ impl FocusDeckApp {
                     });
                     ui.add_space(6.0);
 
-                    // Orca Rounded Search Box (SQLite FTS5 instant search!)
+                    // XyzCode Rounded Search Box (SQLite FTS5 instant search!)
                     let search_resp = studio_text_input(
                         ui,
                         p,
@@ -221,7 +222,7 @@ impl FocusDeckApp {
                     };
                     let list_h = (ui.available_height() - reserve_h).max(140.0);
                     egui::ScrollArea::vertical()
-                        .id_salt("orca_sidebar_scroll")
+                        .id_salt("xyz_sidebar_scroll")
                         .auto_shrink([false, false])
                         .max_height(list_h)
                         .show(ui, |ui| {
@@ -245,7 +246,7 @@ impl FocusDeckApp {
                             };
                             let coord_dot = if is_busy || active_workers > 0 { Some(p.warning) } else { None };
                             let mode_meta = if self.orch.mode() == InteractionMode::Direct { "直聊" } else { "管家" };
-                            if orca_bot_row(
+                            if chrome_nav_row(
                                 ui,
                                 p,
                                 "FD",
@@ -277,7 +278,7 @@ impl FocusDeckApp {
                             } else {
                                 String::new()
                             };
-                            if orca_bot_row(
+                            if chrome_nav_row(
                                 ui,
                                 p,
                                 "WK",
@@ -306,7 +307,7 @@ impl FocusDeckApp {
                             let prof = self.orch.resolved_profession();
                             let bank_cnt = self.orch.list_bank_entries().len();
                             let know_sub = format!("{} · {} 条上下文资产", prof.name, bank_cnt);
-                            if orca_bot_row(
+                            if chrome_nav_row(
                                 ui,
                                 p,
                                 "WF",
@@ -343,7 +344,7 @@ impl FocusDeckApp {
                             } else {
                                 String::new()
                             };
-                            if orca_bot_row(
+                            if chrome_nav_row(
                                 ui,
                                 p,
                                 "NT",
@@ -371,7 +372,7 @@ impl FocusDeckApp {
                             } else {
                                 "连接模型 · 保险箱 · MCP".into()
                             };
-                            if orca_bot_row(
+                            if chrome_nav_row(
                                 ui,
                                 p,
                                 "AI",
@@ -392,7 +393,7 @@ impl FocusDeckApp {
                             if !tasks.is_empty() {
                                 ui.add_space(4.0);
                                 for t in tasks.iter().take(2) {
-                                    if orca_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
+                                    if chrome_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
                                         self.tab = MainTab::Workers;
                                     }
                                 }
@@ -420,7 +421,7 @@ impl FocusDeckApp {
                                         }
                                     }
                                     if btn_ghost(ui, p, "+ 分支")
-                                        .on_hover_text("新建隔离 Git Worktree 分支（Orca 同款并行分支 + Setup 脚本）")
+                                        .on_hover_text("新建隔离 Git Worktree 分支（独立并行分支 + 初始化脚本）")
                                         .clicked()
                                     {
                                         self.show_worktree_modal = true;
@@ -453,7 +454,7 @@ impl FocusDeckApp {
                             });
                             ui.add_space(5.0);
 
-                            // Active Worktree + Live Worktree List (Orca Multi-Worktree & Multi-Project Switcher!)
+                            // Active Worktree + Live Worktree List (Multi-Worktree & Multi-Project Switcher)
                             let total_add: usize = self.diff_cache.2.iter().map(|f| f.additions).sum();
                             let total_del: usize = self.diff_cache.2.iter().map(|f| f.deletions).sum();
                             let cur_ws_str = ws.to_string_lossy().to_string();
@@ -574,7 +575,7 @@ impl FocusDeckApp {
                                         .file_name()
                                         .map(|s| s.to_string_lossy().to_string())
                                         .unwrap_or_else(|| rpath.clone());
-                                    if orca_sub_row(ui, p, NavIcon::Folder, &bname, "", false) {
+                                    if chrome_sub_row(ui, p, NavIcon::Folder, &bname, "", false) {
                                         let _ = self.orch.set_workspace_dir(std::path::Path::new(&rpath));
                                         self.rel_dir.clear();
                                         self.selected_diff_file = None;
@@ -585,7 +586,7 @@ impl FocusDeckApp {
                             }
                         });
 
-                    // Bottom: Digital Egg Companion Habitat + Focus Timer Polling + Orca Used/ROI
+                    // Bottom: Digital Egg Companion Habitat + Focus Timer Polling + XyzCode Used/ROI
                     if let Some(done_msg) = self.orch.poll_companion_focus_timer() {
                         self.set_toast(done_msg);
                     }

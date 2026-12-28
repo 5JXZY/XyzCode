@@ -3,8 +3,8 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_secondary, btn_stable_busy, hairline_divider, orca_icon_action,
-    orca_send_circle_btn, pill_badge, studio_text_input, truncate_chars, NavIcon, Tone,
+    btn_accent, btn_ghost, btn_secondary, btn_stable_busy, hairline_divider, chrome_icon_action,
+    chrome_send_circle_btn, pill_badge, studio_text_input, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use focusdeck_core::oracle::{MoveCondition, MoveStatus};
@@ -23,7 +23,7 @@ impl FocusDeckApp {
         is_busy: bool,
         is_fresh_welcome: bool,
     ) {
-        // Orca live `@` File Mention Autocomplete & `/` Slash Command Hint Strip
+        // XyzCode live `@` File Mention Autocomplete & `/` Slash Command Hint Strip
         let trailing_at = self
             .chat_input
             .split_whitespace()
@@ -421,7 +421,7 @@ impl FocusDeckApp {
         }
 
         // Apple/Linear-Grade Elevated Floating Pill Composer with Soft Ambient Shadow & Focus Ring
-        let comp_id = ui.make_persistent_id("orca_composer_input");
+        let comp_id = ui.make_persistent_id("xyz_composer_input");
         let focused = ctx.memory(|m| m.has_focus(comp_id));
         let composer_shadow = egui::Shadow {
             offset: [0, 4],
@@ -471,7 +471,7 @@ impl FocusDeckApp {
                         || (te.has_focus()
                             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)));
 
-                    // Orca `#86900` defense: auto-persist chat draft so switching tabs or restarting NEVER loses input!
+                    // XyzCode defense: auto-persist chat draft so switching tabs or restarting NEVER loses input!
                     if self.chat_input != self.last_saved_draft {
                         self.last_saved_draft = self.chat_input.clone();
                         let _ = self.orch.store.set_meta("ui_chat_draft", &self.last_saved_draft);
@@ -510,7 +510,7 @@ impl FocusDeckApp {
                             "直聊 ▾"
                         };
                         let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
-                        if orca_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
+                        if chrome_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
                             .on_hover_text("切换：常驻管家（自动拆单隔离） / 单线直聊（零开销快答）")
                             .clicked()
                         {
@@ -553,7 +553,7 @@ impl FocusDeckApp {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let has_text = !self.chat_input.trim().is_empty();
                             if is_busy {
-                                // v2.1: Explicit Instant Abort / Stop Generation Button (AGY Parity!)
+                                // v2.1: Explicit Instant Abort / Stop Generation Button (Stream Abort)
                                 if btn_secondary(ui, p, "■ 停止")
                                     .on_hover_text("立即安全中止当前流式生成与工具循环，保留已输出内容")
                                     .clicked()
@@ -593,7 +593,7 @@ impl FocusDeckApp {
                                 }
                             } else {
                                 let can_send = has_text || !self.pending_images.is_empty();
-                                let clicked = orca_send_circle_btn(ui, p, can_send).clicked();
+                                let clicked = chrome_send_circle_btn(ui, p, can_send).clicked();
                                 if can_send && (clicked || ctrl_enter) {
                                     let mut text = std::mem::take(&mut self.chat_input);
                                     if text.trim().is_empty() && !self.pending_images.is_empty() {
@@ -615,7 +615,7 @@ impl FocusDeckApp {
                                 .map(|x| truncate_chars(&x.default_model, 11))
                                 .unwrap_or_else(|| "BYOK".into());
                             let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
-                            egui::ComboBox::from_id_salt("orca_model_combo")
+                            egui::ComboBox::from_id_salt("xyz_model_combo")
                                 .width(68.0)
                                 .selected_text(
                                     RichText::new(if self.selected_cli.is_empty() {

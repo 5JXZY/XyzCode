@@ -1,4 +1,4 @@
-//! AGY-Grade Rich Markdown Renderer:
+//! XyzCode Rich Markdown Renderer:
 //! - Hardened fenced code blocks with language header bar + 1-click `复制` button + syntax highlighting
 //! - GitHub Callout Alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`)
 //! - Blockquotes (`> ...`), Horizontal Rules (`---`), Native Tables (`| A | B |`)
@@ -73,7 +73,7 @@ pub fn extract_file_line_refs(content: &str, known_files: &[String], max_refs: u
     out
 }
 
-/// AGY-Grade Pure-Rust Rich Markdown renderer.
+/// XyzCode Pure-Rust Rich Markdown renderer.
 pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0usize;
@@ -101,7 +101,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
             continue;
         }
 
-        // 2. Fenced Code Block (supports ``` / ```` / ~~~ nested fences + AGY Header + horizontal scroll!)
+        // 2. Fenced Code Block (supports ``` / ```` / ~~~ nested fences + XyzCode Header + horizontal scroll!)
         let fence_char = if trimmed.starts_with("```") {
             Some('`')
         } else if trimmed.starts_with("~~~") {
@@ -135,7 +135,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                 .inner_margin(Margin::ZERO)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    // Two-tone macOS/AGY header band: Language pill + 1-click Copy Code button
+                    // Two-tone XyzCode header band: Language pill + 1-click Copy Code button
                     Frame::NONE
                         .fill(p.tab_strip)
                         .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
@@ -586,9 +586,9 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Paints a smooth 60fps Orca-style open spinning progress arc (driven by `time_secs`).
+/// Paints a smooth 60fps XyzCode open spinning progress arc (driven by `time_secs`).
 
-/// Extension-aware 100% Pure-Rust syntax highlighter for Orca Diff Viewer (Rust / TS / JS / Python / TOML / JSON / Markdown).
+/// Extension-aware 100% Pure-Rust syntax highlighter for XyzCode Diff Viewer (Rust / TS / JS / Python / TOML / JSON / Markdown).
 pub fn syntax_highlight_code_job(
     p: &Palette,
     file_path: &str,

@@ -676,7 +676,7 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
             return Ok(());
         }
 
-        // ZCode `#973` defense: full-state snapshot resync endpoint so mobile/remote clients
+        // XyzCode robustness defense: full-state snapshot resync endpoint so mobile/remote clients
         // always recover cleanly after disconnect without `replayGraceExceeded` dead-ends!
         if req.method == "GET" && req.path == "/remote/snapshot" {
             let pending = orch.store.list_outbox(true);
@@ -973,7 +973,7 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
 
 /// JSON-RPC 2.0 Streamable HTTP MCP endpoint (`/mcp` and per-bank `/mcp/{bank_id}/`).
 /// Exposes XyzCode as a 100% Pure-Rust Zero-Docker Local Epistemic Memory Brain for
-/// Claude Code, Cursor, Codex CLI, DeepSeek Harness, and any MCP client!
+/// any standard Streamable HTTP MCP client!
 pub fn handle_mcp_jsonrpc(
     orch: &FocusOrchestrator,
     body: &str,

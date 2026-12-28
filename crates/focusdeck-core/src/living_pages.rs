@@ -64,7 +64,7 @@ pub struct DryRunPreview {
     pub sample_sanitized_preview: String,
 }
 
-/// Hard deterministic token budget enforcer (fixes Hindsight #5574 where delta pages bloat 3-4x!).
+/// Hard deterministic token budget enforcer (prevents delta page bloat).
 /// Never relies on polite LLM prompt hints: enforces `max_tokens` deterministically by section priority.
 pub fn enforce_hard_page_budget(markdown: &str, max_tokens: u32) -> (String, bool) {
     let cap_tokens = max_tokens.clamp(128, 8192) as u64;

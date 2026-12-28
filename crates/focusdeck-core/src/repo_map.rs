@@ -1,6 +1,6 @@
 //! P2-8 (Part A): 100% Pure-Rust Zero-Dependency Architectural RepoMap Indexer.
 //!
-//! Inspired by Aider's RepoMap & Windsurf DeepWiki — built in ~150 lines of fast Pure Rust with ZERO
+//! XyzCode RepoMap — built in ~150 lines of fast Pure Rust with ZERO
 //! C/Tree-sitter dependencies:
 //! - Scans `.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.go`, `.java`, `.cs` across the workspace
 //! - Extracts high-signal public declarations (`pub fn`, `pub struct`, `pub enum`, `pub trait`,

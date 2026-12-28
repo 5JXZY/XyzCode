@@ -591,7 +591,7 @@ impl FocusOrchestrator {
         task.live_heartbeat = None;
         task.last_diagnosis = diagnosis.clone();
 
-        // Orca `#86946` anti-false-green guard: distinguish verified tests vs zero-check contract-only pass!
+        // XyzCode anti-false-green guard: distinguish verified tests vs zero-check contract-only pass!
         let checks_ran_count = task.check_commands.len();
         let headline = match exit {
             Some(HonestExitKind::Success) if checks_ran_count == 0 => {

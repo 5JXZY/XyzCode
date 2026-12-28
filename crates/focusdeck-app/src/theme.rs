@@ -1,6 +1,6 @@
-//! FocusDeck Studio × Orca Design System — Exact Monochrome Carbon & Paper Tokens.
+//! XyzCode Design System — Exact Monochrome Carbon & Paper Tokens.
 //!
-//! Aligned 1:1 with stablyai/orca (`src/renderer/src/assets/main.css` & desktop shell):
+//! XyzCode native monochrome & seafoam palette tokens:
 //! - App-rail shell frame (`#1C1C1C` dark / `#F5F5F5` light) wraps a floating rounded workspace card (`#121212` / `#FFFFFF`)
 //! - Zero unnecessary blue button clutter: high-contrast monochrome primary (`#E5E5E5` on `#141414` / `#171717` on `#FAFAFA`)
 //! - Semantic colors reserved strictly for status dots, diff gutters, and micro-pills (green pass, amber working, orange question, red danger)
@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub struct Palette {
     pub is_dark: bool,
 
-    // Orca App-Rail Shell Hierarchy
+    // XyzCode App-Rail Shell Hierarchy
     pub shell: Color32,          // Outer app-rail, sidebar, right inspector, bottom status
     pub canvas: Color32,         // Floating workspace matte canvas (#121212 / #FFFFFF)
     pub tab_strip: Color32,      // 36px pane tab strip (#171717 / #F8F8F8)
@@ -23,7 +23,7 @@ pub struct Palette {
     pub input_bg: Color32,       // Recessed search / input well (#222222 / #EFEFEF)
     pub hover_bg: Color32,       // Subtle row hover (#252525 / #EBEBEB)
 
-    // Hairline Borders (Orca 7% white / #E5E5E5 light)
+    // Hairline Borders (7% white / #E5E5E5 light)
     pub border: Color32,
     pub border_strong: Color32,
     pub divider: Color32,
@@ -33,7 +33,7 @@ pub struct Palette {
     pub fg_muted: Color32,       // Secondary ink (#A3A3A3 / #5C5C5C)
     pub fg_subtle: Color32,      // Tertiary metadata & line numbers (#6E6E6E / #8C8C8C)
 
-    // Orca Monochrome Primary CTA
+    // XyzCode Monochrome Primary CTA
     pub primary_bg: Color32,     // #E5E5E5 (dark) / #171717 (light)
     pub primary_fg: Color32,     // #141414 (dark) / #FAFAFA (light)
     pub primary_hover: Color32,
@@ -49,11 +49,11 @@ pub struct Palette {
     pub success_surface: Color32,
     pub success_fg: Color32,
 
-    pub warning: Color32,        // #EAB308 / #D97706 (Orca working amber)
+    pub warning: Color32,        // #EAB308 / #D97706 (working amber)
     pub warning_surface: Color32,
     pub warning_fg: Color32,
 
-    pub orange: Color32,         // #F97316 (Orca agent-question / Needs you)
+    pub orange: Color32,         // #F97316 (agent-question / Needs you)
     pub orange_surface: Color32,
     pub orange_fg: Color32,
 
@@ -64,7 +64,7 @@ pub struct Palette {
     pub purple_surface: Color32,
     pub purple_fg: Color32,
 
-    // Orca Exact Diff Gutters (olive-green add, deep crimson del)
+    // XyzCode Exact Diff Gutters (olive-green add, deep crimson del)
     pub diff_add_bg: Color32,
     pub diff_add_fg: Color32,
     pub diff_del_bg: Color32,

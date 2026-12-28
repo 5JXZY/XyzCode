@@ -320,7 +320,7 @@ pub fn check_storage_privacy_fence(text_or_path: &str) -> Option<String> {
         ("secrets.vault", "加密秘密保险箱文件 (secrets.vault)"),
         ("api-tokens.json", "本地网关令牌哈希表 (api-tokens.json)"),
         ("remote-pairing.json", "远程加密配对密钥表 (remote-pairing.json)"),
-        ("focusdeck.sqlite", "XyzCode 核心数据库 (focusdeck.sqlite)"),
+        ("focusdeck.sqlite", "XyzCode 核心数据库"),
         (".focusdeck-studio-rs/", "XyzCode 受保护状态目录"),
     ];
     for (needle, label) in fenced {

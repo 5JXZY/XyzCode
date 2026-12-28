@@ -265,7 +265,7 @@ impl FocusDeckApp {
                 ui.add_space(6.0);
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
-                ui.label(RichText::new("新分支名（将在 .focusdeck-worktrees/ 创建独立目录）").color(p.fg_muted).size(11.8));
+                ui.label(RichText::new("新分支名（将在隔离工作树目录创建）").color(p.fg_muted).size(11.8));
                 studio_text_input(ui, p, &mut self.wt_branch_name, "例如：feat/auth-refactor", false, f32::INFINITY);
                 ui.add_space(8.0);
                 ui.label(RichText::new("可选 Setup 脚本（创建后自动执行，如 cargo fetch / npm ci）").color(p.fg_muted).size(11.8));
@@ -299,11 +299,11 @@ impl FocusDeckApp {
             });
     }
 
-    /// Orca / Raycast / Spotlight Style Floating Keyboard Command Palette (`Ctrl+P`) with dim scrim & keycap pills.
+    /// XyzCode Floating Keyboard Command Palette (`Ctrl+P`) with dim scrim & keycap pills.
     pub(crate) fn render_command_palette(&mut self, ctx: &egui::Context, p: &Palette) {
         // Full-window translucent scrim backdrop (click outside to close!)
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("orca_cmd_palette_scrim"))
+        egui::Area::new(egui::Id::new("xyz_cmd_palette_scrim"))
             .fixed_pos(screen.min)
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
@@ -789,7 +789,7 @@ impl FocusDeckApp {
         }
     }
 
-    /// v3.0 AGY Interactive Artifact Reader + Paragraph Inline Commenting + Standalone HTML/Print Exporter.
+    /// v3.0 XyzCode Interactive Artifact Reader + Paragraph Inline Commenting + Standalone HTML/Print Exporter.
     pub(crate) fn render_artifact_reader_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some((title, rel_path, md)) = self.artifact_reader_modal.clone() {
             let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));

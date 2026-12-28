@@ -5,7 +5,7 @@ use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_accent, btn_ghost, btn_primary, btn_secondary, btn_tone, empty_state, hairline_divider,
-    kpi_tile, orca_worker_update_card, page_header, pill_badge, rich_markdown_block,
+    kpi_tile, chrome_worker_update_card, page_header, pill_badge, rich_markdown_block,
     studio_text_input, surface_card, tinted_card, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Rect, RichText, Sense, Vec2};
@@ -714,7 +714,7 @@ impl FocusDeckApp {
                         });
                     }
                     ui.add_space(8.0);
-                    // DS-Bot `#4751` defense: bound L2 summary inside scrollable area so Approve/Rework/Dismiss
+                    // XyzCode defense: bound L2 summary inside scrollable area so Approve/Rework/Dismiss
                     // buttons at the bottom NEVER get pushed off-screen on long summaries!
                     egui::ScrollArea::vertical()
                         .id_salt(format!("l2_summary_scroll_{}", item.id))
@@ -834,7 +834,7 @@ impl FocusDeckApp {
                     t.token_ledger.weighted_tau,
                     t.token_cap_tau
                 );
-                orca_worker_update_card(
+                chrome_worker_update_card(
                     ui,
                     p,
                     &t.title,

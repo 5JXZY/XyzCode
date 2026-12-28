@@ -1,17 +1,18 @@
-//! Split workspace container + Center-Left Chat <-> Raw Terminal dual-mode pane & Orca Composer.
+//! Split workspace container + Center-Left Chat <-> Raw Terminal dual-mode pane & XyzCode Composer.
 
 use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider,
-    orca_pane_tab, pill_badge, studio_text_input, Tone,
+    chrome_pane_tab, pill_badge, studio_text_input, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::types::{provider_presets, Task, COORDINATOR_SESSION_ID};
 
-impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + Orca Composer
+impl FocusDeckApp {
+    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + XyzCode Composer
     /// Right ~48%: 36px Tab Strip ("All Changes") + Line-Numbered Diff + Inline Note Bubble
-    pub(super) fn render_orca_split_workspace(
+    pub(super) fn render_split_workspace(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
@@ -25,7 +26,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         let total_h = ui.available_height();
 
         if !self.split_diff_open || total_w < 720.0 {
-            self.render_orca_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, total_w, total_h);
+            self.render_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, total_w, total_h);
             return;
         }
 
@@ -43,7 +44,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                 |ui| {
                     ui.set_min_size(Vec2::new(left_w, total_h));
                     ui.set_max_width(left_w);
-                    self.render_orca_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, left_w, total_h);
+                    self.render_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, left_w, total_h);
                 },
             );
 
@@ -76,13 +77,13 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                 |ui| {
                     ui.set_min_size(Vec2::new(right_w, total_h));
                     ui.set_max_width(right_w);
-                    self.render_orca_diff_pane(ui, ctx, p, right_w, total_h);
+                    self.render_diff_pane(ui, ctx, p, right_w, total_h);
                 },
             );
         });
     }
 
-    pub(super) fn render_orca_chat_pane(
+    pub(super) fn render_chat_pane(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
@@ -107,7 +108,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                             self.sidebar_open = true;
                             self.save_ui_prefs();
                         }
-                        if orca_pane_tab(
+                        if chrome_pane_tab(
                             ui,
                             p,
                             "对话",
@@ -116,11 +117,11 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         ) {
                             self.left_pane_mode = LeftPaneMode::Chat;
                         }
-                        if orca_pane_tab(ui, p, ">_ 终端", None, self.left_pane_mode == LeftPaneMode::Terminal) {
+                        if chrome_pane_tab(ui, p, ">_ 终端", None, self.left_pane_mode == LeftPaneMode::Terminal) {
                             self.left_pane_mode = LeftPaneMode::Terminal;
                         }
                         if l2_count > 0
-                            && orca_pane_tab(ui, p, &format!("待拍板 ({})", l2_count), Some(p.orange), false)
+                            && chrome_pane_tab(ui, p, &format!("待拍板 ({})", l2_count), Some(p.orange), false)
                         {
                             self.tab = MainTab::Cockpit;
                         }
@@ -194,7 +195,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
             });
         hairline_divider(ui, p);
 
-        // P1-6: Warp-Style Block Terminal inside the exact same Left Pane!
+        // P1-6: XyzCode Block Terminal inside the exact same Left Pane!
         if self.left_pane_mode == LeftPaneMode::Terminal {
             self.render_warp_terminal_pane(ui, ctx, p, pane_w, pane_h);
             return;
@@ -277,7 +278,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
         let pop_h = if self.show_composer_attach || self.show_composer_params { 36.0 } else { 0.0 };
         let composer_h = 138.0 + pii_h + pop_h;
         let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 28.0).max(96.0);
-        // DS-Bot `#4715` fix: default to showing ONLY active-part messages (`!show_archived_chat`),
+        // XyzCode fix: default to showing ONLY active-part messages (`!show_archived_chat`),
         // so `/new-part` genuinely clears visual clutter while keeping 1-click history expand!
         let active_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
         let all_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 160);
@@ -308,7 +309,7 @@ impl FocusDeckApp {    /// Left ~52%: 36px Tab Strip + Borderless Chat Stream + 
                         ui.set_max_width(col_w);
 
                 egui::ScrollArea::vertical()
-                    .id_salt("orca_chat_stream")
+                    .id_salt("xyz_chat_stream")
                     .auto_shrink([false, false])
                     .min_scrolled_height(feed_h)
                     .max_height(feed_h)

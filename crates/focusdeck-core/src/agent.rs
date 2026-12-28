@@ -1,6 +1,6 @@
 //! Dual-Mode Pure-Rust Agent Engine:
 //! 1. Native Streaming BYOK ReAct Loop (`reqwest` + `rustls`, zero OpenSSL, SSE streaming + tool calls + Token Fuse)
-//! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — Orca/T3Code parity!
+//! 2. External CLI Control-Plane Drivers (`dsh`, `codex`, `gemini`, `opencode`) — XyzCode native control-plane
 
 use crate::capabilities::builtin_capability_packs;
 use crate::mcp_client::{call_external_mcp_tool, load_external_mcp_servers};
@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 // ============================================================================
-// External CLI Discovery & Execution (Passive health check per T3 Code)
+// External CLI Discovery & Execution (Passive health check)
 // ============================================================================
 
 pub fn discover_cli_drivers() -> Vec<CliDriverInfo> {
@@ -189,11 +189,11 @@ pub struct ByokRequest {
     pub mcp_store: Option<Arc<FocusStore>>,
     /// v2.1: Instant stream & tool-loop abort flag (explicit UI Stop button).
     pub cancel_flag: Option<Arc<AtomicBool>>,
-    /// v2.1: Optional live reasoning stream sink (`delta/reasoning_content`) for AGY Thinking Drawer!
+    /// v2.1: Optional live reasoning stream sink (`delta/reasoning_content`) for XyzCode Thinking Drawer!
     pub reasoning_sink: Option<Arc<Mutex<String>>>,
-    /// v2.2 AGY Output: Live streaming tool-call feed (running -> done in real time!).
+    /// v2.2 XyzCode Output: Live streaming tool-call feed (running -> done in real time!).
     pub live_tool_calls: Option<Arc<Mutex<Vec<ToolCallRecord>>>>,
-    /// v2.2 AGY Output: Live execution checklist updated by `update_steps`.
+    /// v2.2 XyzCode Output: Live execution checklist updated by `update_steps`.
     pub live_steps: Option<Arc<Mutex<Vec<PlanStep>>>>,
 }
 
@@ -418,7 +418,7 @@ where
             body["tool_choice"] = json!("auto");
         }
 
-        // ZCode `#1214` + DSH Purge `PR#649` + Inverted HTTP-400 Proxy Compat defense:
+        // XyzCode robustness + Inverted HTTP-400 Proxy Compat defense:
         // 1. Exponential backoff (800ms -> 2000ms -> 4000ms) on transient network/429/500/502/503/504 errors;
         // 2. On HTTP 400 with optional `stream_options`/`reasoning_effort`, auto-strip & retry once cleanly!
         let backoff_ms = [800u64, 2000, 4000];
@@ -797,7 +797,7 @@ where
             let t0 = Instant::now();
             on_heartbeat(&format!("执行工具 {}", tc.name));
 
-            // v2.2 AGY Output: push live "running" tool card so user watches every tool call in real time!
+            // v2.2 XyzCode Output: push live "running" tool card so user watches every tool call in real time!
             let live_slot_id = tc.id.clone();
             if let Some(ref ltc) = req.live_tool_calls {
                 if let Ok(mut list) = ltc.lock() {
@@ -825,7 +825,7 @@ where
                 }
             };
 
-            // v2.2 AGY Output: `update_steps` live execution checklist tool!
+            // v2.2 XyzCode Output: `update_steps` live execution checklist tool!
             if tc.name == "update_steps" {
                 let mut next_steps = Vec::new();
                 if let Some(arr) = parsed_args.get("steps").and_then(|v| v.as_array()) {
@@ -862,7 +862,7 @@ where
                 continue;
             }
 
-            // v2.2 AGY Output: `create_artifact` structured Markdown document card tool!
+            // v2.2 XyzCode Output: `create_artifact` structured Markdown document card tool!
             if tc.name == "create_artifact" {
                 let title = parsed_args.get("title").and_then(|v| v.as_str()).unwrap_or("文档产物").trim();
                 let summary = parsed_args.get("summary").and_then(|v| v.as_str()).unwrap_or("点击阅读完整 Markdown 文档").trim();

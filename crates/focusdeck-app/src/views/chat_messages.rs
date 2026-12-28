@@ -1,10 +1,10 @@
-//! AGY-Grade Chat Message Stream: User Bubbles, Thinking Drawer, Plan Steps, Artifact Cards, File:Line Jump & Frosted Tool Micro-Cards.
+//! XyzCode Chat Message Stream: User Bubbles, Thinking Drawer, Plan Steps, Artifact Cards, File:Line Jump & Frosted Tool Micro-Cards.
 
 use crate::state::{FocusDeckApp, InspectorTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, extract_file_line_refs, hairline_divider, orca_icon_action,
-    orca_user_bubble, orca_worker_update_card, paint_orca_spinner, pill_badge,
+    btn_accent, btn_ghost, extract_file_line_refs, hairline_divider, chrome_icon_action,
+    chrome_user_bubble, chrome_worker_update_card, paint_chrome_spinner, pill_badge,
     rich_markdown_block, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -66,10 +66,10 @@ impl FocusDeckApp {
             ui.add_space(4.0);
         }
 
-        // Borderless Orca Message Stream + AGY Collapsible Thinking Drawer + Expandable Tool Cards!
+        // Borderless XyzCode Message Stream + XyzCode Collapsible Thinking Drawer + Expandable Tool Cards!
         for m in msgs {
             if m.role == "user" {
-                orca_user_bubble(ui, p, &m.content);
+                chrome_user_bubble(ui, p, &m.content);
                 ui.add_space(12.0);
             } else {
                 // Subtle Assistant Turn Identity Eyebrow (`● XyzCode · Model`)
@@ -86,7 +86,7 @@ impl FocusDeckApp {
                 });
                 ui.add_space(5.0);
 
-                // AGY-Style Collapsible Thinking Process Drawer (`reasoning_summary`)
+                // XyzCode Collapsible Thinking Process Drawer (`reasoning_summary`)
                 if let Some(ref think_txt) = m.reasoning_summary {
                     if !think_txt.trim().is_empty() {
                         let is_open = self.expanded_thinking_msgs.contains(&m.id);
@@ -142,7 +142,7 @@ impl FocusDeckApp {
                     }
                 }
 
-                // AGY-Style Persisted Plan Steps Checklist Card (when agent invoked `update_steps`)
+                // XyzCode Persisted Plan Steps Checklist Card (when agent invoked `update_steps`)
                 if !m.plan_steps.is_empty() {
                     render_plan_steps_card(ui, p, &m.plan_steps, false);
                     ui.add_space(6.0);
@@ -172,7 +172,7 @@ impl FocusDeckApp {
                     });
                 }
 
-                // AGY-Style Structured Artifact Cards (`create_artifact` -> 1-click Document Reader!)
+                // XyzCode Structured Artifact Cards (`create_artifact` -> 1-click Document Reader!)
                 if !m.artifacts.is_empty() {
                     ui.add_space(6.0);
                     for art in &m.artifacts {
@@ -278,7 +278,7 @@ impl FocusDeckApp {
                     });
                 }
 
-                // AGY-Style Expandable Tool Call Micro-Cards (sleek single-row frosted capsule, expands on click!)
+                // XyzCode Expandable Tool Call Micro-Cards (sleek single-row frosted capsule, expands on click!)
                 if !m.tool_calls.is_empty() {
                     ui.add_space(6.0);
                     for (t_idx, tc) in m.tool_calls.iter().enumerate() {
@@ -374,11 +374,11 @@ impl FocusDeckApp {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                    if orca_icon_action(ui, p, NavIcon::Copy, "复制", None).clicked() {
+                    if chrome_icon_action(ui, p, NavIcon::Copy, "复制", None).clicked() {
                         ctx.copy_text(m.content.clone());
                         self.set_toast("已复制到剪贴板");
                     }
-                    if orca_icon_action(ui, p, NavIcon::GitBranch, "分叉 Turn+FS", None)
+                    if chrome_icon_action(ui, p, NavIcon::GitBranch, "分叉 Turn+FS", None)
                         .on_hover_text("F1 原子状态分叉：同步分叉此轮对话、70/30 账本与 W@Turn 文件视图")
                         .clicked()
                     {
@@ -390,7 +390,7 @@ impl FocusDeckApp {
                             Err(e) => self.set_toast(format!("原子分叉失败: {}", e)),
                         }
                     }
-                    if orca_icon_action(ui, p, NavIcon::Brain, "存银行", None)
+                    if chrome_icon_action(ui, p, NavIcon::Brain, "存银行", None)
                         .on_hover_text("L0 抽丝剥茧提纯并存入上下文银行，供其他会话 `#` 秒调")
                         .clicked()
                     {
@@ -470,14 +470,14 @@ impl FocusDeckApp {
             }
         }
 
-        // Orca `Update from worker` quiet cards for recent background tasks
+        // XyzCode `Update from worker` quiet cards for recent background tasks
         for t in tasks.iter().take(2) {
             let st_col = match t.status {
                 TaskStatus::Done => p.success,
                 TaskStatus::Stalled | TaskStatus::Failed => p.danger,
                 _ => p.warning,
             };
-            orca_worker_update_card(
+            chrome_worker_update_card(
                 ui,
                 p,
                 &t.title,
@@ -498,7 +498,7 @@ impl FocusDeckApp {
 
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                paint_orca_spinner(ui.painter(), r.center(), 5.0, p.accent, t_now);
+                paint_chrome_spinner(ui.painter(), r.center(), 5.0, p.accent, t_now);
                 ui.label(RichText::new(if beat.is_empty() { "Working..." } else { &beat }).color(p.fg).strong().size(12.0));
             });
             if !live_steps.is_empty() {
@@ -524,7 +524,7 @@ impl FocusDeckApp {
                     ui.horizontal(|ui| {
                         if lt.status == "running" {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            paint_orca_spinner(ui.painter(), r.center(), 3.6, p.warning, t_now);
+                            paint_chrome_spinner(ui.painter(), r.center(), 3.6, p.warning, t_now);
                             ui.label(RichText::new(format!("{} (执行中…)", lt.name)).monospace().color(p.fg).size(11.0));
                         } else {
                             let c = if lt.status == "done" { p.success } else { p.danger };
@@ -548,7 +548,7 @@ impl FocusDeckApp {
     }
 }
 
-/// Renders an AGY-style Live/Persisted Plan Execution Checklist Card cleanly inside the chat stream.
+/// Renders an XyzCode Live/Persisted Plan Execution Checklist Card cleanly inside the chat stream.
 fn render_plan_steps_card(ui: &mut egui::Ui, p: &Palette, steps: &[PlanStep], is_live: bool) {
     let done_cnt = steps.iter().filter(|s| s.status == "done").count();
     let ratio = if steps.is_empty() {

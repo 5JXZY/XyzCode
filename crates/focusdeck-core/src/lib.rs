@@ -1,4 +1,4 @@
-//! FocusDeck Studio Core — 100% Pure Rust Multi-Agent Focus Workbench Engine.
+//! XyzCode Core — 100% Pure Rust Multi-Agent Focus Workbench Engine.
 
 pub mod agent;
 pub mod arena;

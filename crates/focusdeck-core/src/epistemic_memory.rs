@@ -1100,7 +1100,7 @@ fn contains_negation_shift(a: &str, b: &str) -> bool {
 }
 
 /// Deterministic 0-token consolidation triage (skips LLM on chatter & clear restatements).
-/// Under a custom bank mission, chatter is never dropped (matching Hindsight `#525`).
+/// Under a custom bank mission, chatter is never dropped (custom mission preservation).
 pub fn triage_memory_zero_token(
     new_fact_text: &str,
     new_mentioned_at: &str,

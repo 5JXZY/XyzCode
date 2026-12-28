@@ -125,7 +125,7 @@ impl FocusDeckApp {    pub(super) fn render_goldmines_view(&mut self, ui: &mut e
             surface_card(ui, p, |ui| {
                 ui.label(RichText::new("4 步安全隔离矩阵（结构级打破致命三角 Lethal Trifecta）").color(p.fg).strong().size(14.0));
                 ui.add_space(8.0);
-                egui::Grid::new("orca_trifecta_tbl").striped(true).spacing(Vec2::new(22.0, 8.0)).show(ui, |ui| {
+                egui::Grid::new("xyz_trifecta_tbl").striped(true).spacing(Vec2::new(22.0, 8.0)).show(ui, |ui| {
                     for h in ["阶段", "只读隔离", "Shell 权限", "外部通信", "接触不可信原文"] {
                         ui.label(RichText::new(h).color(p.fg_subtle).strong().size(11.5));
                     }

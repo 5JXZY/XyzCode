@@ -1,13 +1,13 @@
-//! FocusDeck Studio First-Class Pure-Rust CLI (`focusdeck` — Orca CLI Parity!).
+//! XyzCode First-Class Pure-Rust CLI (`xyzcode` — XyzCode CLI Parity!).
 //!
 //! Commands:
-//!   focusdeck status            - Show workspace, mode, active tasks, L2 queue & Real ROI
-//!   focusdeck chat <message>    - Send a message on the permanent continuous Steward/Direct thread
-//!   focusdeck recall <query>    - Search SQLite FTS5 verbatim history across months
-//!   focusdeck decay             - Run Harness Decay Subtraction Audit (Goldmine #5)
-//!   focusdeck evolve            - Run L5 Self-Harness Proposal from execution traces
-//!   focusdeck digest            - Generate 0-Token Markdown Work Digest
-//!   focusdeck drivers           - Detect installed local external CLIs (dsh/codex/gemini/opencode)
+//!   xyzcode status            - Show workspace, mode, active tasks, L2 queue & Real ROI
+//!   xyzcode chat <message>    - Send a message on the permanent continuous Steward/Direct thread
+//!   xyzcode recall <query>    - Search SQLite FTS5 verbatim history across months
+//!   xyzcode decay             - Run Harness Decay Subtraction Audit (Goldmine #5)
+//!   xyzcode evolve            - Run L5 Self-Harness Proposal from execution traces
+//!   xyzcode digest            - Generate 0-Token Markdown Work Digest
+//!   xyzcode drivers           - Detect installed local external CLIs (dsh/codex/gemini/opencode)
 
 use anyhow::Result;
 use focusdeck_core::agent::discover_cli_drivers;
@@ -92,7 +92,7 @@ async fn main() -> Result<()> {
             println!("[{}] {}", reply.model_label.unwrap_or_default(), reply.content);
         }
         "run" => {
-            // ZCode `#29` upgrade: Non-interactive scriptable single-turn execution mode (`xyzcode run [--json] <prompt>`)
+            // XyzCode robustness upgrade: Non-interactive scriptable single-turn execution mode (`xyzcode run [--json] <prompt>`)
             let mut json_mode = false;
             let mut prompt_parts = Vec::new();
             for a in &args[1..] {
@@ -313,7 +313,7 @@ async fn main() -> Result<()> {
         }
         "export-settings" => {
             let path = orch.export_portable_settings(args.get(1).map(std::path::Path::new))?;
-            println!("已导出无密便携配置 (Orca Dotfiles 规范): {}", path.display());
+            println!("已导出无密便携配置 (XyzCode Dotfiles 规范): {}", path.display());
         }
         "import-settings" => {
             let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
@@ -749,7 +749,7 @@ async fn main() -> Result<()> {
                     let Ok((mut s, _)) = listener.accept() else { break };
                     let mut buf = [0u8; 1024];
                     let _ = s.read(&mut buf);
-                    let html = "<!doctype html><html><head><title>FocusDeck Live</title></head><body><div id=\"dyn\">init</div><script>document.getElementById('dyn').textContent='JS_OK';</script></body></html>";
+                    let html = "<!doctype html><html><head><title>XyzCode Live</title></head><body><div id=\"dyn\">init</div><script>document.getElementById('dyn').textContent='JS_OK';</script></body></html>";
                     let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
                     let _ = s.write_all(resp.as_bytes());
                 }
@@ -760,7 +760,7 @@ async fn main() -> Result<()> {
             let d_out = run_browser_inspect(&cwd, &json!({ "url": url, "screenshot": true }));
             println!(
                 "[3/5 浏览器操作]   browser_fetch={} | 无头浏览器={} | JS渲染={} | 网页截图={}",
-                if f_out.ok && f_out.output_for_model.contains("FocusDeck Live") { "PASS" } else { "FAIL" },
+                if f_out.ok && f_out.output_for_model.contains("XyzCode Live") { "PASS" } else { "FAIL" },
                 chrome.as_ref().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_else(|| "未检测到".into()),
                 if d_out.ok && d_out.output_for_model.contains("JS_OK") { "PASS(JS_OK)" } else { "WARN" },
                 if !d_out.attached_images.is_empty() {

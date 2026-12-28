@@ -1,9 +1,9 @@
-//! FocusDeck Studio — 100% Pure Rust Native GPU Desktop Workbench (Orca Edition).
+//! XyzCode — 100% Pure Rust Native GPU Desktop Workbench (Native Edition).
 //! Clean Modular Architecture:
 //!   - `state`:   Application state, persisted UI prefs, workspace refresh & `/` slash router
-//!   - `theme`:   Calibrated Orca Carbon/Paper palettes, embedded fonts & brand icon
-//!   - `widgets`: Vector icons, Orca chrome components, cards, inputs & Diff syntax highlighter
-//!   - `views`:   4-column Orca layout (App Rail, Sidebar, Chat/Terminal, Diff, Inspector & sub-views)
+//!   - `theme`:   Calibrated XyzCode Carbon/Paper palettes, embedded fonts & brand icon
+//!   - `widgets`: Vector icons, XyzCode chrome components, cards, inputs & Diff syntax highlighter
+//!   - `views`:   4-column XyzCode layout (App Rail, Sidebar, Chat/Terminal, Diff, Inspector & sub-views)
 //!   - `modals`:  Dispatch Worker, New Worktree, `Ctrl+P` Spotlight Palette & Zero-Token Digest
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]

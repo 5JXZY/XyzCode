@@ -2,7 +2,7 @@
 
 mod companion;
 mod luxury_egg;
-mod orca;
+mod chrome;
 mod pet_vfx;
 mod text;
 
@@ -12,9 +12,9 @@ pub use companion::{
 };
 pub use luxury_egg::{egg_craft_badge, egg_luxury_palette, egg_narrative_whisper};
 pub use pet_vfx::stage_vfx_label;
-pub use orca::{
-    app_rail_icon_btn, orca_bot_row, orca_icon_action, orca_pane_tab, orca_send_circle_btn,
-    orca_sub_row, orca_user_bubble, orca_worker_update_card, theme_toggle_pill,
+pub use chrome::{
+    app_rail_icon_btn, chrome_nav_row, chrome_icon_action, chrome_pane_tab, chrome_send_circle_btn,
+    chrome_sub_row, chrome_user_bubble, chrome_worker_update_card, theme_toggle_pill,
 };
 pub use text::{
     extract_file_line_refs, middle_ellipsis, rich_markdown_block, syntax_highlight_code_job,
@@ -71,7 +71,7 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
     let s = Stroke::new(1.45_f32, color);
     match icon {
         NavIcon::Layers => {
-            // Orca stacked diamond layers icon
+            // XyzCode stacked diamond layers icon
             let top = vec![
                 egui::pos2(c.x, c.y - 6.0),
                 egui::pos2(c.x + 6.5, c.y - 2.2),
@@ -325,7 +325,7 @@ pub fn tinted_card(ui: &mut egui::Ui, p: &Palette, tone: Tone, add_contents: imp
         });
 }
 
-/// Orca Monochrome Primary CTA (`#E6E6E6` fill + `#141414` text in dark; `#171717` + `#FAFAFA` in light).
+/// XyzCode Monochrome Primary CTA (`#E6E6E6` fill + `#141414` text in dark; `#171717` + `#FAFAFA` in light).
 pub fn btn_primary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     btn_primary_kbd(ui, p, label, None, true)
 }
@@ -691,7 +691,7 @@ pub fn empty_state(
     clicked
 }
 
-/// Orca borderless rich markdown renderer (neutral `#E8E8E8` text, crisp `#222222` inline code chips, hanging-indent bullets).
+/// XyzCode borderless rich markdown renderer (neutral `#E8E8E8` text, crisp `#222222` inline code chips, hanging-indent bullets).
 
 pub fn floating_toast(ctx: &egui::Context, p: &Palette, msg: &str) -> bool {
     let mut dismiss = false;
@@ -730,7 +730,7 @@ pub fn floating_toast(ctx: &egui::Context, p: &Palette, msg: &str) -> bool {
 }
 
 
-pub fn paint_orca_spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, time_secs: f64) {
+pub fn paint_chrome_spinner(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, time_secs: f64) {
     let start = (time_secs as f32) * 4.5;
     let sweep = std::f32::consts::PI * 1.45;
     let steps = 12;

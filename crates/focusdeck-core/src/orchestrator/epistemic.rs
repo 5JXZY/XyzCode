@@ -527,7 +527,7 @@ impl FocusOrchestrator {
                 url
             ),
             _ => format!(
-                "# 通用 Streamable HTTP MCP 接入配置（兼容 Claude Code / Cursor / Codex / DeepSeek Harness）\n\
+                "# 通用 Streamable HTTP MCP 接入配置（兼容标准 Streamable HTTP MCP 客户端）\n\
                  Endpoint: {}\n\
                  Bank ID : {}\n\
                  启动命令: xyzcode gateway start --port {}",

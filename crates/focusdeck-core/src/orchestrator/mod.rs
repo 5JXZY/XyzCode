@@ -1,4 +1,4 @@
-//! FocusDeck Studio Pure-Rust Orchestrator — Modularized Architecture:
+//! XyzCode Pure-Rust Orchestrator — Modularized Architecture:
 //! - `mod.rs`: State lifecycle, workspace/mode/provider/settings/ledger/workflows
 //! - `chat.rs`: Permanent single-thread chat, L0 FS-Direct `@file` mentions, Diff notes, Terminal
 //! - `workers.rs`: Isolated Worker dispatch, Worktree lifecycle, 4-stage verification & L2 emission
@@ -460,7 +460,7 @@ impl FocusOrchestrator {
         Ok(imported)
     }
 
-    /// Orca Dotfiles Parity: exports sanitized preferences (zero API keys) to `~/.focusdeck-studio-rs/settings.json` or custom path.
+    /// XyzCode Dotfiles Parity: exports sanitized preferences (zero API keys) to `~/.xyzcode/settings.json` or custom path.
     pub fn export_portable_settings(&self, custom_path: Option<&Path>) -> Result<PathBuf> {
         let path = custom_path
             .map(PathBuf::from)
@@ -490,7 +490,7 @@ impl FocusOrchestrator {
         Ok(path)
     }
 
-    /// Orca Dotfiles Parity: imports sanitized preferences from `settings.json`.
+    /// XyzCode Dotfiles Parity: imports sanitized preferences from `settings.json`.
     pub fn import_portable_settings(&self, custom_path: Option<&Path>) -> Result<PortableSettings> {
         let path = custom_path
             .map(PathBuf::from)
@@ -1185,7 +1185,7 @@ impl FocusOrchestrator {
         }
     }
 
-    /// v2.2 AGY Output: Configurable max autonomous steps per turn (default 25, up to 60).
+    /// v2.2 XyzCode Output: Configurable max autonomous steps per turn (default 25, up to 60).
     pub fn max_agent_steps(&self) -> usize {
         self.store.get_guardrails().max_agent_steps.clamp(8, 60)
     }
@@ -1196,7 +1196,7 @@ impl FocusOrchestrator {
         self.store.save_guardrails(&g)
     }
 
-    /// v2.2 AGY Output: Finds the most recent user message text for 1-click Regenerate (`↻ 重答`).
+    /// v2.2 XyzCode Output: Finds the most recent user message text for 1-click Regenerate (`↻ 重答`).
     pub fn last_user_prompt(&self) -> Option<String> {
         self.store
             .list_messages(COORDINATOR_SESSION_ID, false, 40)

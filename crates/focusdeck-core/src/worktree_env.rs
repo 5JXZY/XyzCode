@@ -1,4 +1,4 @@
-//! P0-3: Parallel Worktree Production Loop (Conductor / Claude Code Parity+):
+//! P0-3: Parallel Worktree Production Loop (Parallel Isolation Engine):
 //! 1. `.worktreeinclude` automatic injection of gitignored `.env`, `.env.local`, local certs into new worktrees
 //! 2. Deterministic Dev-Server Port Deconfliction (`XYZ_SLOT`, `XYZ_PORT_OFFSET`, `PORT`, `VITE_PORT`, `APP_PORT`)
 //! 3. 1-Click Structured AI Diff Review & PR Markdown Generator (`generate_pr_draft`)

@@ -331,7 +331,7 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
             "type": "function",
             "function": {
                 "name": "update_steps",
-                "description": "向用户展示实时多步骤执行进度清单（AGY 级 Live Checklist）。复杂任务分 3~8 步并在推进时实时更新状态。",
+                "description": "向用户展示实时多步骤执行进度清单（XyzCode Live Checklist）。复杂任务分 3~8 步并在推进时实时更新状态。",
                 "parameters": {
                     "type": "object",
                     "properties": {

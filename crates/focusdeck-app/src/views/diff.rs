@@ -3,7 +3,7 @@
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary_kbd, hairline_divider, orca_pane_tab, pill_badge, studio_text_input,
+    btn_ghost, btn_primary_kbd, hairline_divider, chrome_pane_tab, pill_badge, studio_text_input,
     syntax_highlight_code_job, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
@@ -12,8 +12,9 @@ use focusdeck_core::git::{
 };
 use std::sync::Arc;
 
-impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
-    pub(super) fn render_orca_diff_pane(
+impl FocusDeckApp {
+    /// XyzCode Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
+    pub(super) fn render_diff_pane(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
@@ -35,7 +36,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         } else {
                             "Diff".into()
                         };
-                        if orca_pane_tab(
+                        if chrome_pane_tab(
                             ui,
                             p,
                             &code_label,
@@ -62,7 +63,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         } else {
                             "审阅台".to_string()
                         };
-                        if orca_pane_tab(
+                        if chrome_pane_tab(
                             ui,
                             p,
                             &rev_tab_lbl,
@@ -89,7 +90,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                                 && (self.right_canvas_mode == kind
                                     || (kind == focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix
                                         && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::ChecklistBoard));
-                            if orca_pane_tab(ui, p, lbl, if is_cur { Some(p.accent) } else { None }, is_cur) {
+                            if chrome_pane_tab(ui, p, lbl, if is_cur { Some(p.accent) } else { None }, is_cur) {
                                 self.show_hybrid_review_pane = false;
                                 self.right_canvas_mode = kind;
                             }
@@ -194,7 +195,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
 
         let body_h = (pane_h - 74.0).max(160.0);
         egui::ScrollArea::both()
-            .id_salt("orca_all_changes_scroll")
+            .id_salt("xyz_all_changes_scroll")
             .auto_shrink([false, false])
             .max_height(body_h)
             .show(ui, |ui| {
@@ -286,7 +287,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                         continue;
                     }
 
-                    // Orca Line-Numbered Diff Rows + P0-4 Granular Hunk-Level Stage / Discard / Side-Ask
+                    // XyzCode Line-Numbered Diff Rows + P0-4 Granular Hunk-Level Stage / Discard / Side-Ask
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let mut line_no: usize = 0;
                     let mut hunk_counter: usize = 0;
@@ -448,7 +449,7 @@ impl FocusDeckApp {    /// Exact mirror of Orca's Center-Right `All Changes` Spl
                             self.annotate_target = Some((f.path.clone(), idx, dl.text.clone()));
                         }
 
-                        // Orca Inline Floating Annotation Bubble directly under the clicked line (`orca_diff.jpg`!)
+                        // XyzCode Inline Floating Annotation Bubble directly under the clicked line (inline diff review)
                         if let Some((ref af, aidx, ref al)) = self.annotate_target.clone() {
                             if af == &f.path && aidx == idx {
                                 Frame::NONE

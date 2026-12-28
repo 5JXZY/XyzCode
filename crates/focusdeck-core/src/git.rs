@@ -2,7 +2,7 @@
 //! - Hidden Git Ref Checkpoints (`refs/focusdeck/checkpoints/<taskId>/t<turn>`) — never dirties `git log`!
 //! - Lossless Checkpoint Restore
 //! - Parallel Git Worktree Isolation + Auto-Merge on Approve
-//! - Workspace File Tree + Line-Level Diff Reader (supports Orca-style Line Annotations!)
+//! - Workspace File Tree + Line-Level Diff Reader (supports XyzCode Line Annotations!)
 
 use crate::types::{CheckpointGcReport, GitCheckpoint, WorktreeInfo};
 use chrono::Utc;
@@ -510,7 +510,7 @@ pub fn remove_git_worktree(repo_cwd: &Path, wt_path: &str) -> Result<String, Str
     Ok(format!("已清理隔离 Worktree: {}", wt_path))
 }
 
-/// Orca Worktree-Native Parity: creates a new named isolated Git worktree with optional setup command.
+/// XyzCode Worktree-Native Parity: creates a new named isolated Git worktree with optional setup command.
 pub fn create_named_worktree(
     repo_cwd: &Path,
     branch_name: &str,
@@ -603,7 +603,7 @@ pub fn create_named_worktree(
     ))
 }
 
-/// Orca Git Workflow Parity: stage all changes and commit in one click.
+/// XyzCode Git Workflow Parity: stage all changes and commit in one click.
 pub fn git_commit_all(cwd: &Path, message: &str) -> Result<String, String> {
     if !is_git_repo(cwd) {
         return Err("当前目录不是 Git 仓库".into());
@@ -618,7 +618,7 @@ pub fn git_commit_all(cwd: &Path, message: &str) -> Result<String, String> {
     Ok(format!("已提交 {} ({})", sha.trim(), msg.chars().take(48).collect::<String>()))
 }
 
-/// Orca Git Workflow Parity: push current branch upstream.
+/// XyzCode Git Workflow Parity: push current branch upstream.
 pub fn git_push_current(cwd: &Path) -> Result<String, String> {
     if !is_git_repo(cwd) {
         return Err("当前目录不是 Git 仓库".into());
@@ -630,7 +630,7 @@ pub fn git_push_current(cwd: &Path) -> Result<String, String> {
     Ok(format!("已推送分支 origin/{}", branch))
 }
 
-/// Orca GitHub PR Parity: create PR via local `gh` CLI (if installed and authenticated).
+/// XyzCode GitHub PR Parity: create PR via local `gh` CLI (if installed and authenticated).
 pub fn create_github_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
     if !is_git_repo(cwd) {
         return Err("当前目录不是 Git 仓库".into());

@@ -83,7 +83,7 @@ impl FocusOrchestrator {
         }
     }
 
-    /// Fast bounded workspace file list (for Orca `@` autocomplete popup).
+    /// Fast bounded workspace file list (for `@` autocomplete popup).
     pub fn list_workspace_files_flat(&self, max_files: usize) -> Vec<String> {
         let cwd = self.workspace_dir();
         let mut out = Vec::new();
@@ -203,7 +203,7 @@ impl FocusOrchestrator {
         (code, out.raw_output_for_human)
     }
 
-    /// Orca-inspired feature: Leave a review note on an exact changed Diff line and send straight to the agent!
+    /// XyzCode feature: Leave a review note on an exact changed Diff line and send straight to the agent!
     pub async fn send_diff_line_annotation(
         self: &Arc<Self>,
         file_path: &str,
@@ -350,7 +350,7 @@ impl FocusOrchestrator {
             created_at: Utc::now().to_rfc3339(),
         };
         self.store.append_message(&divider_msg)?;
-        // DS-Bot `#4676` defense: clear stale busy/heartbeat/streaming state on clean part rollover!
+        // XyzCode defense: clear stale busy/heartbeat/streaming state on clean part rollover!
         self.coordinator_cancel.store(false, Ordering::SeqCst);
         if let Ok(mut sp) = self.streaming_preview.lock() {
             sp.clear();
@@ -938,7 +938,7 @@ fn build_coordinator_system_prompt(
         format!("你是 XyzCode (纯 Rust 原生专注工作台) 常驻 AI 管家，当前职业场景：{}。", profession_name),
         format!("当前工作区：{}", cwd.to_string_lossy()),
         mode_desc.to_string(),
-        "【AGY 级输出规范】面对 3 步以上的复杂任务，优先调用 `update_steps` 向用户展示实时步骤进度清单并在推进中同步更新状态；需要输出长篇架构设计、分析汇总或验收报告时，调用 `create_artifact` 生成可阅读的文档卡片而非在聊天中刷屏；回复中善用标题、Markdown 表格、代码块、GitHub 提示框 (`> [!TIP]`) 与精准文件路径。".to_string(),
+        "【XyzCode 结构化输出规范】面对 3 步以上的复杂任务，优先调用 `update_steps` 向用户展示实时步骤进度清单并在推进中同步更新状态；需要输出长篇架构设计、分析汇总或验收报告时，调用 `create_artifact` 生成可阅读的文档卡片而非在聊天中刷屏；回复中善用标题、Markdown 表格、代码块、GitHub 提示框 (`> [!TIP]`) 与精准文件路径。".to_string(),
         format!("【职业硬约束】\n{}", hard_constraints.iter().map(|c| format!("- {}", c)).collect::<Vec<_>>().join("\n")),
     ];
     if !capability_section.trim().is_empty() {

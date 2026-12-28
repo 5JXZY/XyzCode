@@ -172,7 +172,7 @@ impl FocusDeckApp {
                     }
                 }
                 if btn_ghost(ui, p, "接入外部 Agent (MCP)")
-                    .on_hover_text("生成 Claude Code / Cursor / Codex 零 Docker 接入命令")
+                    .on_hover_text("生成标准 MCP 客户端零 Docker 接入命令")
                     .clicked()
                 {
                     if self.ep_mcp_snippet.is_some() {

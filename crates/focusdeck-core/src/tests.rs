@@ -736,7 +736,7 @@ fn test_production_e2e_byok_models_connectivity_and_sse_tool_loop() {
 fn test_production_e2e_orca_worktree_setup_and_commit_flow() {
     use crate::git::{create_named_worktree, git_commit_all, list_git_worktrees, remove_git_worktree};
 
-    let repo = std::env::temp_dir().join(format!("focusdeck-orca-wt-{}", Uuid::new_v4()));
+    let repo = std::env::temp_dir().join(format!("xyzcode-wt-{}", Uuid::new_v4()));
     fs::create_dir_all(&repo).unwrap();
     let git = |dir: &std::path::Path, args: &[&str]| {
         std::process::Command::new("git")
@@ -754,7 +754,7 @@ fn test_production_e2e_orca_worktree_setup_and_commit_flow() {
 
     let (wt, setup_msg) = create_named_worktree(
         &repo,
-        "feat/orca-prod-check",
+        "feat/xyzcode-prod-check",
         None,
         Some("echo setup_ok > setup_done.txt"),
     )
@@ -2347,7 +2347,7 @@ fn test_v21_retry_on_502_reasoning_capture_cancel_and_mcp_url_redaction() {
         Arc,
     };
 
-    // 1. Orca `#86834`: Query-string credentials redacted cleanly while preserving non-secret params
+    // 1. XyzCode `#86834`: Query-string credentials redacted cleanly while preserving non-secret params
     assert_eq!(
         sanitize_url_for_display("https://mcp.example.com/sse?api_key=sk-live-9999&mode=fast&token=abc"),
         "https://mcp.example.com/sse?api_key=***&mode=fast&token=***"
@@ -2357,7 +2357,7 @@ fn test_v21_retry_on_502_reasoning_capture_cancel_and_mcp_url_redaction() {
         "http://127.0.0.1:17830/mcp"
     );
 
-    // 2. ZCode `#1214` + DSH Purge `PR#649` + AGY Thinking capture:
+    // 2. XyzCode robustness:
     // First request fails with HTTP 502 Bad Gateway; automatic backoff retries & succeeds cleanly with `reasoning_summary`!
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2452,7 +2452,7 @@ fn test_v21_remote_snapshot_and_stale_l2_dismiss_safety() {
     let state = make_temp_dir("xyz_v21_snap");
     let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
 
-    // Orca `#86914`: dismissing a stale L2 card MUST NOT stop an actively running worker!
+    // XyzCode `#86914`: dismissing a stale L2 card MUST NOT stop an actively running worker!
     let active_task = Task {
         id: "task_active_keep".into(),
         session_id: "sess_keep".into(),
@@ -2501,7 +2501,7 @@ fn test_v21_remote_snapshot_and_stale_l2_dismiss_safety() {
     assert!(msg.contains("未受影响"));
     assert_eq!(orch.store.get_task("task_active_keep").unwrap().status, TaskStatus::Running);
 
-    // ZCode `#973`: `/remote/snapshot` full-state resync over paired remote token
+    // XyzCode robustness: `/remote/snapshot` full-state resync over paired remote token
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let addr = orch.start_gateway(Some("127.0.0.1:0")).await.unwrap();
@@ -2586,13 +2586,13 @@ fn test_v22_agy_output_update_steps_create_artifact_live_tools_and_metrics() {
                 concat!(
                     "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Decomposing into 2 steps and writing artifact.\"}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_steps_1\",\"type\":\"function\",\"function\":{\"name\":\"update_steps\",\"arguments\":\"{\\\"steps\\\":[{\\\"title\\\":\\\"分析架构\\\",\\\"status\\\":\\\"done\\\"},{\\\"title\\\":\\\"生成文档\\\",\\\"status\\\":\\\"done\\\"}]}\"}}]}}]}\n\n",
-                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_art_1\",\"type\":\"function\",\"function\":{\"name\":\"create_artifact\",\"arguments\":\"{\\\"title\\\":\\\"AGY架构报告\\\",\\\"filename\\\":\\\"agy-report.md\\\",\\\"summary\\\":\\\"全链路验收报告\\\",\\\"content\\\":\\\"# AGY 验收\\\\n> [!TIP] 全部绿灯\\\"}\"}}]}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_art_1\",\"type\":\"function\",\"function\":{\"name\":\"create_artifact\",\"arguments\":\"{\\\"title\\\":\\\"XyzCode架构报告\\\",\\\"filename\\\":\\\"xyzcode-report.md\\\",\\\"summary\\\":\\\"全链路验收报告\\\",\\\"content\\\":\\\"# XyzCode 验收\\\\n> [!TIP] 全部绿灯\\\"}\"}}]}}]}\n\n",
                     "data: {\"usage\":{\"prompt_tokens\":300,\"prompt_cache_hit_tokens\":240,\"completion_tokens\":60}}\n\n",
                     "data: [DONE]\n\n"
                 )
             } else {
                 concat!(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"已生成 AGY 架构报告并完成全部步骤。\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"已生成 XyzCode 架构报告并完成全部步骤。\"}}]}\n\n",
                     "data: {\"usage\":{\"prompt_tokens\":420,\"prompt_cache_hit_tokens\":360,\"completion_tokens\":25}}\n\n",
                     "data: [DONE]\n\n"
                 )
@@ -2615,9 +2615,9 @@ fn test_v22_agy_output_update_steps_create_artifact_live_tools_and_metrics() {
 
     orch.save_provider(
         ProviderKind::DeepSeek,
-        "AGY Mock".into(),
+        "XyzCode Mock".into(),
         format!("http://{}/v1", addr),
-        "sk-agy-mock".into(),
+        "sk-xyz-mock".into(),
         "deepseek-reasoner".into(),
         "deepseek-chat".into(),
         true,
@@ -2630,7 +2630,7 @@ fn test_v22_agy_output_update_steps_create_artifact_live_tools_and_metrics() {
         assert_eq!(reply.plan_steps.len(), 2);
         assert_eq!(reply.plan_steps[0].title, "分析架构");
         assert_eq!(reply.artifacts.len(), 1);
-        assert_eq!(reply.artifacts[0].title, "AGY架构报告");
+        assert_eq!(reply.artifacts[0].title, "XyzCode架构报告");
         assert!(ws.join(&reply.artifacts[0].path).exists());
         let metrics = reply.turn_metrics.expect("turn_metrics captured");
         assert!(metrics.cache_hit_pct() >= 70);
@@ -4459,8 +4459,8 @@ fn test_v33_github_smart_radar_7dim_triage_dedup_snooze_notify_and_mcp() {
         Some("xyzcode-org/xyzcode")
     );
     assert_eq!(
-        parse_github_repo_from_remote("https://github.com/alibaba/open-code-review.git").as_deref(),
-        Some("alibaba/open-code-review")
+        parse_github_repo_from_remote("https://github.com/xyzcode-org/xyzcode-demo.git").as_deref(),
+        Some("xyzcode-org/xyzcode-demo")
     );
     assert!(is_known_bot_login("dependabot[bot]"));
     assert!(is_known_bot_login("renovate[bot]"));

@@ -1,4 +1,4 @@
-//! Orca 4-Column Shell Orchestration (`eframe::App::update`) & View Module Tree.
+//! XyzCode 4-Column Shell Orchestration (`eframe::App::update`) & View Module Tree.
 
 mod bank;
 mod chat;
@@ -22,7 +22,7 @@ mod workflows;
 use crate::state::{FocusDeckApp, InspectorTab, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    app_rail_icon_btn, btn_ghost, btn_primary_kbd, floating_toast, hairline_divider, orca_pane_tab,
+    app_rail_icon_btn, btn_ghost, btn_primary_kbd, floating_toast, hairline_divider, chrome_pane_tab,
     NavIcon,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, Stroke, Vec2};
@@ -249,10 +249,10 @@ impl eframe::App for FocusDeckApp {
         self.render_app_rail(ctx, &p, &unread_l2, active_workers, &providers);
         self.render_sidebar(ctx, &p, is_busy, &unread_l2, active_workers, &tasks, &providers, &channels, &roi);
         // ====================================================================
-        // COLUMN 4: 244px ORCA RIGHT INSPECTOR (Changes Files List / Tree / Terminal / Memory)
+        // COLUMN 4: 244px XYZCODE RIGHT INSPECTOR (Changes Files List / Tree / Terminal / Memory)
         // ====================================================================
         if self.inspector_open {
-            egui::SidePanel::right("orca_right_inspector")
+            egui::SidePanel::right("xyz_right_inspector")
                 .resizable(true)
                 .show_separator_line(false)
                 .default_width(248.0)
@@ -264,7 +264,7 @@ impl eframe::App for FocusDeckApp {
                         .inner_margin(Margin { left: 8, right: 10, top: 6, bottom: 8 }),
                 )
                 .show(ctx, |ui| {
-                    // Top 36px Icon Tab Strip (exact Orca top-right inspector icons)
+                    // Top 36px Icon Tab Strip (top-right inspector icons)
                     ui.allocate_ui(Vec2::new(ui.available_width(), 32.0), |ui| {
                         ui.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -295,7 +295,7 @@ impl eframe::App for FocusDeckApp {
         }
 
         // ====================================================================
-        // COLUMN 3: FLOATING ROUNDED MATTE WORKSPACE CARD (Orca Shell Inset!)
+        // COLUMN 3: FLOATING ROUNDED MATTE WORKSPACE CARD (Shell Inset)
         // ====================================================================
         egui::CentralPanel::default()
             .frame(
@@ -325,7 +325,7 @@ impl eframe::App for FocusDeckApp {
                         ui.set_min_size(card_rect.size());
                         match self.tab {
                             MainTab::Chat => {
-                                self.render_orca_split_workspace(
+                                self.render_split_workspace(
                                     ui,
                                     ctx,
                                     &p,
@@ -453,7 +453,7 @@ impl FocusDeckApp {
                             self.sidebar_open = true;
                             self.save_ui_prefs();
                         }
-                        if orca_pane_tab(ui, p, "← 对话", None, false) {
+                        if chrome_pane_tab(ui, p, "← 对话", None, false) {
                             self.tab = MainTab::Chat;
                         }
 
@@ -471,28 +471,28 @@ impl FocusDeckApp {
                                 } else {
                                     format!("拍板与预言机 ({})", unread_l2.len())
                                 };
-                                if orca_pane_tab(ui, p, &l2_lbl, if unread_l2.is_empty() { None } else { Some(p.orange) }, self.tab == MainTab::Cockpit) {
+                                if chrome_pane_tab(ui, p, &l2_lbl, if unread_l2.is_empty() { None } else { Some(p.orange) }, self.tab == MainTab::Cockpit) {
                                     self.tab = MainTab::Cockpit;
                                 }
                                 let active_w = tasks.iter().filter(|t| t.status.is_active()).count();
                                 let wk_lbl = if active_w > 0 { format!("后台任务池 ({})", active_w) } else { "后台任务池".into() };
-                                if orca_pane_tab(ui, p, &wk_lbl, if active_w > 0 { Some(p.warning) } else { None }, self.tab == MainTab::Workers) {
+                                if chrome_pane_tab(ui, p, &wk_lbl, if active_w > 0 { Some(p.warning) } else { None }, self.tab == MainTab::Workers) {
                                     self.tab = MainTab::Workers;
                                 }
-                                if orca_pane_tab(ui, p, "质量与体检", None, self.tab == MainTab::Goldmines) {
+                                if chrome_pane_tab(ui, p, "质量与体检", None, self.tab == MainTab::Goldmines) {
                                     self.tab = MainTab::Goldmines;
                                 }
                             }
                             MainTab::Bank | MainTab::Workflows => {
-                                if orca_pane_tab(ui, p, "快捷上下文", None, self.tab == MainTab::Bank && !self.bank_show_epistemic) {
+                                if chrome_pane_tab(ui, p, "快捷上下文", None, self.tab == MainTab::Bank && !self.bank_show_epistemic) {
                                     self.tab = MainTab::Bank;
                                     self.bank_show_epistemic = false;
                                 }
-                                if orca_pane_tab(ui, p, "长期记忆大脑", None, self.tab == MainTab::Bank && self.bank_show_epistemic) {
+                                if chrome_pane_tab(ui, p, "长期记忆大脑", None, self.tab == MainTab::Bank && self.bank_show_epistemic) {
                                     self.tab = MainTab::Bank;
                                     self.bank_show_epistemic = true;
                                 }
-                                if orca_pane_tab(ui, p, "职业与工作流", None, self.tab == MainTab::Workflows) {
+                                if chrome_pane_tab(ui, p, "职业与工作流", None, self.tab == MainTab::Workflows) {
                                     self.tab = MainTab::Workflows;
                                 }
                             }
@@ -500,19 +500,19 @@ impl FocusDeckApp {
                                 let unread_n = self.orch.unread_notification_count();
                                 let gh_n = self.orch.github_actionable_count();
                                 let ntf_lbl = if unread_n > 0 { format!("通知箱与渠道 ({})", unread_n) } else { "通知箱与渠道".into() };
-                                if orca_pane_tab(ui, p, &ntf_lbl, if unread_n > 0 { Some(p.orange) } else { None }, !self.notify_show_github) {
+                                if chrome_pane_tab(ui, p, &ntf_lbl, if unread_n > 0 { Some(p.orange) } else { None }, !self.notify_show_github) {
                                     self.notify_show_github = false;
                                 }
                                 let gh_lbl = if gh_n > 0 { format!("GitHub 防漏雷达 ({})", gh_n) } else { "GitHub 防漏雷达".into() };
-                                if orca_pane_tab(ui, p, &gh_lbl, if gh_n > 0 { Some(p.danger) } else { None }, self.notify_show_github) {
+                                if chrome_pane_tab(ui, p, &gh_lbl, if gh_n > 0 { Some(p.danger) } else { None }, self.notify_show_github) {
                                     self.notify_show_github = true;
                                 }
                             }
                             MainTab::Providers | MainTab::Gateway => {
-                                if orca_pane_tab(ui, p, "模型与本机 CLI", None, self.tab == MainTab::Providers) {
+                                if chrome_pane_tab(ui, p, "模型与本机 CLI", None, self.tab == MainTab::Providers) {
                                     self.tab = MainTab::Providers;
                                 }
-                                if orca_pane_tab(ui, p, "安全、MCP 与规则", None, self.tab == MainTab::Gateway) {
+                                if chrome_pane_tab(ui, p, "安全、MCP 与规则", None, self.tab == MainTab::Gateway) {
                                     self.tab = MainTab::Gateway;
                                 }
                             }

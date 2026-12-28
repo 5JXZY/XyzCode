@@ -91,7 +91,7 @@ impl FocusDeckApp {
                                 egui::TextEdit::multiline(&mut self.mcp_import_json)
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text("粘贴 Cursor / Claude Code 的 {\"mcpServers\": {...}} JSON..."),
+                                    .hint_text("粘贴标准 {\"mcpServers\": {...}} JSON..."),
                             );
                             ui.add_space(4.0);
                             if btn_primary(ui, p, "一键导入全部 MCP Server").clicked() {
@@ -167,7 +167,7 @@ impl FocusDeckApp {
 
                         ui.add_space(6.0);
                         if mcp_list.is_empty() {
-                            ui.label(RichText::new("暂无外部 MCP Server；可直接粘贴 Cursor / Claude 的 mcp.json 一键迁入。").color(p.fg_subtle).size(11.0));
+                            ui.label(RichText::new("暂无外部 MCP Server；可直接粘贴标准 mcp.json 一键导入。").color(p.fg_subtle).size(11.0));
                         } else {
                             for srv in mcp_list {
                                 Frame::NONE
@@ -309,7 +309,7 @@ impl FocusDeckApp {
                         ui.add_space(8.0);
 
                         ui.horizontal(|ui| {
-                            studio_text_input(ui, p, &mut self.gw_token_label, "令牌备注 (Cursor MCP)", false, (ui.available_width() - 176.0).max(76.0));
+                            studio_text_input(ui, p, &mut self.gw_token_label, "令牌备注 (MCP 客户端)", false, (ui.available_width() - 176.0).max(76.0));
                             if btn_accent(ui, p, "+ 令牌").clicked() {
                                 let label = std::mem::take(&mut self.gw_token_label);
                                 let scopes = vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()];
@@ -580,7 +580,7 @@ impl FocusDeckApp {
                             });
                         });
                         ui.label(
-                            RichText::new("存储隐私护栏常驻：AI 文件/Shell 硬拦截 secrets.vault、api-tokens.json、focusdeck.sqlite。")
+                            RichText::new("存储隐私护栏常驻：AI 文件/Shell 硬拦截 secrets.vault、api-tokens.json 与本地核心数据库。")
                                 .color(p.fg_subtle)
                                 .size(10.6),
                         );
