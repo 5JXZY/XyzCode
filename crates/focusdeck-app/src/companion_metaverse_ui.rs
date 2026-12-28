@@ -192,14 +192,24 @@ impl FocusDeckApp {
             pnt.rect_filled(
                 pill_rect,
                 CornerRadius::same(7),
-                Color32::from_rgba_unmultiplied(15, 23, 42, if hovered { 215 } else { 155 }),
+                if p.is_dark {
+                    Color32::from_rgba_unmultiplied(46, 38, 34, if hovered { 235 } else { 195 })
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 250, 240, if hovered { 245 } else { 218 })
+                },
+            );
+            pnt.rect_stroke(
+                pill_rect,
+                CornerRadius::same(7),
+                Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(88, 68, 56, 130)),
+                egui::StrokeKind::Inside,
             );
             pnt.text(
                 pill_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 truncate_chars(&tag, 16),
                 egui::FontId::proportional(9.4),
-                Color32::WHITE,
+                if p.is_dark { Color32::from_rgb(248, 240, 228) } else { Color32::from_rgb(66, 49, 43) },
             );
             if hovered {
                 let bubble_txt = format!("「{}」· 点我打招呼 +3★", truncate_chars(&peer.motto, 26));
@@ -259,16 +269,16 @@ impl FocusDeckApp {
         } else {
             0.0
         };
-        // Radiant player ring
+        // Warm player stepping halo (storybook cream-mint ring)
         pnt.circle_stroke(
             Pos2::new(my_x, my_y + 15.0),
-            16.0,
-            Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(45, 212, 191, 210)),
+            16.5,
+            Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(248, 220, 146, 220)),
         );
         pnt.circle_filled(
             Pos2::new(my_x, my_y + 15.0),
             14.0,
-            Color32::from_rgba_unmultiplied(13, 148, 136, 55),
+            Color32::from_rgba_unmultiplied(116, 178, 136, 65),
         );
         paint_species_creature(
             &pnt,
@@ -286,7 +296,13 @@ impl FocusDeckApp {
         let my_tag = format!("● {} ({})", st.nickname, st.stage().label());
         let my_pw = (my_tag.chars().count() as f32 * 7.2 + 16.0).clamp(76.0, 160.0);
         let my_prect = Rect::from_center_size(Pos2::new(my_x, my_y + 26.0), Vec2::new(my_pw, 16.0));
-        pnt.rect_filled(my_prect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(13, 148, 136, 225));
+        pnt.rect_filled(my_prect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(68, 128, 98, 232));
+        pnt.rect_stroke(
+            my_prect,
+            CornerRadius::same(8),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 248, 234, 165)),
+            egui::StrokeKind::Inside,
+        );
         pnt.text(
             my_prect.center(),
             egui::Align2::CENTER_CENTER,
@@ -295,15 +311,29 @@ impl FocusDeckApp {
             Color32::WHITE,
         );
 
-        // Subtle biome caption overlay at top-left of canvas
-        let cap_rect = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top() + 8.0), Vec2::new(265.0, 22.0));
-        pnt.rect_filled(cap_rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(15, 23, 42, 145));
+        // Cozy parchment biome caption overlay at top-left of canvas
+        let cap_rect = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top() + 8.0), Vec2::new(268.0, 22.0));
+        pnt.rect_filled(
+            cap_rect,
+            CornerRadius::same(8),
+            if p.is_dark {
+                Color32::from_rgba_unmultiplied(44, 38, 34, 200)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 250, 240, 215)
+            },
+        );
+        pnt.rect_stroke(
+            cap_rect,
+            CornerRadius::same(8),
+            Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(88, 68, 56, 110)),
+            egui::StrokeKind::Inside,
+        );
         pnt.text(
             Pos2::new(cap_rect.left() + 8.0, cap_rect.center().y),
             egui::Align2::LEFT_CENTER,
             format!("{} · 点击空地/WASD漫游 · 点伙伴打招呼", ms.current_biome.label_zh()),
             egui::FontId::proportional(9.8),
-            Color32::WHITE,
+            if p.is_dark { Color32::from_rgb(248, 240, 228) } else { Color32::from_rgb(66, 49, 43) },
         );
         pnt.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0_f32, p.border_strong), egui::StrokeKind::Inside);
 
@@ -476,7 +506,7 @@ impl FocusDeckApp {
     }
 }
 
-/// Procedural 60fps biome sky, ground & ambient weather particles (100% Pure Rust, zero images).
+/// Procedural 60fps Storybook Cozy Indie Diorama Backdrop for all 5 Biomes (100% Pure Rust).
 fn paint_metaverse_biome_backdrop(
     pnt: &egui::Painter,
     rect: Rect,
@@ -484,137 +514,318 @@ fn paint_metaverse_biome_backdrop(
     is_dark: bool,
     t: f64,
 ) {
-    let (sky_top, sky_bot, ground_a, ground_b, particle_col) = match biome {
-        MetaverseBiome::MeadowHub => if is_dark {
-            (
-                Color32::from_rgb(16, 36, 48),
-                Color32::from_rgb(28, 66, 62),
-                Color32::from_rgb(30, 82, 62),
-                Color32::from_rgb(22, 62, 48),
-                Color32::from_rgba_unmultiplied(167, 243, 208, 140),
-            )
-        } else {
-            (
-                Color32::from_rgb(138, 206, 224),
-                Color32::from_rgb(198, 236, 224),
-                Color32::from_rgb(112, 184, 134),
-                Color32::from_rgb(86, 158, 114),
-                Color32::from_rgba_unmultiplied(255, 255, 235, 175),
-            )
-        },
+    use std::f32::consts::PI;
+    let tf = t as f32;
+    let w = rect.width();
+    let h = rect.height();
+    let horizon = rect.top() + h * 0.42;
+
+    let (sky_top, sky_mid, sky_hor, hill_far, hill_near, meadow, stone_col, tree_fol, particle_col) = match biome {
+        MetaverseBiome::MeadowHub => {
+            if is_dark {
+                (
+                    Color32::from_rgb(24, 38, 46),
+                    Color32::from_rgb(36, 54, 60),
+                    Color32::from_rgb(48, 70, 68),
+                    Color32::from_rgb(44, 72, 60),
+                    Color32::from_rgb(36, 62, 52),
+                    Color32::from_rgb(30, 52, 44),
+                    Color32::from_rgb(76, 88, 80),
+                    Color32::from_rgb(56, 90, 74),
+                    Color32::from_rgba_unmultiplied(248, 232, 178, 175),
+                )
+            } else {
+                (
+                    Color32::from_rgb(186, 220, 226), // Crisp pastel morning sky blue
+                    Color32::from_rgb(218, 236, 232), // Soft mint mid-sky
+                    Color32::from_rgb(250, 242, 220), // Warm cream horizon glow
+                    Color32::from_rgb(182, 208, 174), // Far pastel sage hill
+                    Color32::from_rgb(154, 188, 146), // Near matcha rolling hill
+                    Color32::from_rgb(138, 176, 130), // Cozy meadow lawn
+                    Color32::from_rgb(242, 232, 212), // Warm sandstone cobblestone
+                    Color32::from_rgb(122, 162, 118), // Storybook distant trees
+                    Color32::from_rgba_unmultiplied(255, 250, 232, 205),
+                )
+            }
+        }
         MetaverseBiome::GlacierObservatory => (
-            Color32::from_rgb(12, 24, 52),
-            Color32::from_rgb(28, 72, 102),
-            Color32::from_rgb(165, 212, 234),
-            Color32::from_rgb(126, 182, 214),
-            Color32::from_rgba_unmultiplied(186, 230, 253, 180),
+            Color32::from_rgb(28, 46, 74),
+            Color32::from_rgb(54, 88, 122),
+            Color32::from_rgb(122, 176, 192),
+            Color32::from_rgb(168, 196, 214),
+            Color32::from_rgb(198, 220, 232),
+            Color32::from_rgb(218, 234, 242),
+            Color32::from_rgb(174, 214, 232),
+            Color32::from_rgb(112, 152, 176),
+            Color32::from_rgba_unmultiplied(238, 250, 255, 205),
         ),
         MetaverseBiome::ForgeBazaar => (
-            Color32::from_rgb(54, 28, 24),
-            Color32::from_rgb(126, 64, 34),
-            Color32::from_rgb(92, 68, 54),
-            Color32::from_rgb(68, 48, 38),
-            Color32::from_rgba_unmultiplied(253, 186, 116, 180),
+            Color32::from_rgb(68, 44, 44),
+            Color32::from_rgb(136, 82, 62),
+            Color32::from_rgb(214, 146, 98),
+            Color32::from_rgb(146, 98, 76),
+            Color32::from_rgb(122, 82, 64),
+            Color32::from_rgb(108, 78, 64),
+            Color32::from_rgb(184, 148, 120),
+            Color32::from_rgb(98, 68, 56),
+            Color32::from_rgba_unmultiplied(255, 212, 148, 185),
         ),
         MetaverseBiome::NeonArcade => (
-            Color32::from_rgb(18, 12, 42),
-            Color32::from_rgb(44, 24, 84),
-            Color32::from_rgb(26, 24, 56),
-            Color32::from_rgb(18, 18, 40),
-            Color32::from_rgba_unmultiplied(94, 234, 212, 180),
+            Color32::from_rgb(44, 34, 72),
+            Color32::from_rgb(82, 58, 112),
+            Color32::from_rgb(142, 98, 152),
+            Color32::from_rgb(74, 58, 102),
+            Color32::from_rgb(60, 48, 88),
+            Color32::from_rgb(52, 46, 78),
+            Color32::from_rgb(112, 96, 146),
+            Color32::from_rgb(92, 74, 128),
+            Color32::from_rgba_unmultiplied(248, 196, 222, 185),
         ),
         MetaverseBiome::SkySanctuary => (
-            Color32::from_rgb(52, 88, 152),
-            Color32::from_rgb(164, 204, 242),
-            Color32::from_rgb(228, 238, 248),
-            Color32::from_rgb(198, 218, 238),
-            Color32::from_rgba_unmultiplied(254, 240, 138, 190),
+            Color32::from_rgb(132, 170, 216),
+            Color32::from_rgb(196, 218, 238),
+            Color32::from_rgb(252, 238, 214),
+            Color32::from_rgb(246, 244, 248),
+            Color32::from_rgb(236, 240, 248),
+            Color32::from_rgb(228, 236, 246),
+            Color32::from_rgb(248, 240, 218),
+            Color32::from_rgb(214, 226, 240),
+            Color32::from_rgba_unmultiplied(254, 238, 166, 205),
         ),
     };
 
-    // Sky gradient bands
-    let sky_h = rect.height() * 0.42;
+    // 1. Crisp 3-step Storybook Sky Gradient + Warm Morning Sun!
     pnt.rect_filled(rect, CornerRadius::same(12), sky_top);
     pnt.rect_filled(
-        Rect::from_min_size(Pos2::new(rect.left(), rect.top() + sky_h * 0.45), Vec2::new(rect.width(), sky_h * 0.65)),
+        Rect::from_min_max(Pos2::new(rect.left(), rect.top() + h * 0.16), Pos2::new(rect.right(), horizon + 4.0)),
         CornerRadius::ZERO,
-        sky_bot,
+        sky_mid,
     );
-
-    // Horizon ground plaza
-    let ground_top = rect.top() + sky_h;
     pnt.rect_filled(
-        Rect::from_min_size(Pos2::new(rect.left(), ground_top), Vec2::new(rect.width(), rect.bottom() - ground_top)),
+        Rect::from_min_max(Pos2::new(rect.left(), rect.top() + h * 0.30), Pos2::new(rect.right(), horizon + 12.0)),
+        CornerRadius::ZERO,
+        sky_hor,
+    );
+    let sun_pos = Pos2::new(rect.right() - w * 0.14, rect.top() + h * 0.17);
+    pnt.circle_filled(sun_pos, 24.0, Color32::from_rgba_unmultiplied(255, 240, 188, 55));
+    pnt.circle_filled(sun_pos, 11.0, Color32::from_rgba_unmultiplied(255, 242, 192, 215));
+
+    // 2. Puffy Storybook Clouds (or Aurora Ribbons in Glacier!)
+    if biome == MetaverseBiome::GlacierObservatory {
+        let aurora: Vec<Pos2> = (0..=18)
+            .map(|i| {
+                let u = i as f32 / 18.0;
+                Pos2::new(
+                    rect.left() + u * w,
+                    rect.top() + h * 0.16 + (u * PI * 2.2 + tf * 0.6).sin() * 10.0,
+                )
+            })
+            .collect();
+        pnt.add(egui::Shape::line(
+            aurora,
+            Stroke::new(7.5_f32, Color32::from_rgba_unmultiplied(142, 234, 204, 95)),
+        ));
+    } else {
+        let cloud_col = if is_dark && biome == MetaverseBiome::MeadowHub {
+            Color32::from_rgba_unmultiplied(226, 236, 232, 42)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 253, 246, 235)
+        };
+        for c_idx in 0..3 {
+            let cx = rect.left() + (((c_idx as f32 * 0.34 + 0.08) * w + tf * (3.5 + c_idx as f32)) % (w + 90.0)) - 45.0;
+            let cy = rect.top() + h * (0.14 + (c_idx % 2) as f32 * 0.08);
+            pnt.circle_filled(Pos2::new(cx, cy), 11.0, cloud_col);
+            pnt.circle_filled(Pos2::new(cx + 12.0, cy - 4.0), 14.5, cloud_col);
+            pnt.circle_filled(Pos2::new(cx + 25.0, cy), 10.5, cloud_col);
+        }
+    }
+
+    // 3. Silky Mathematically-Convex Rolling Hills (zero polygon flatten artifacts!)
+    let mut far_arch = Vec::with_capacity(24);
+    far_arch.push(Pos2::new(rect.left(), rect.bottom()));
+    for i in 0..=20 {
+        let u = i as f32 / 20.0;
+        let d = (u - 0.24) / 0.72;
+        let lift = (1.0 - d * d).max(0.0) * 32.0;
+        far_arch.push(Pos2::new(rect.left() + u * w, horizon + 2.0 - lift));
+    }
+    far_arch.push(Pos2::new(rect.right(), rect.bottom()));
+    pnt.add(egui::Shape::convex_polygon(far_arch, hill_far, Stroke::NONE));
+
+    // Cozy miniature storybook trees dotted along the distant ridge
+    for (tx, ty_off, sc) in [(0.11_f32, -16.0_f32, 1.0_f32), (0.15, -13.0, 0.78), (0.84, -10.0, 0.92), (0.88, -14.0, 1.12)] {
+        let base = Pos2::new(rect.left() + w * tx, horizon + ty_off);
+        pnt.rect_filled(
+            Rect::from_center_size(Pos2::new(base.x, base.y + 4.0 * sc), Vec2::new(3.2 * sc, 8.0 * sc)),
+            CornerRadius::same(1),
+            Color32::from_rgb(122, 92, 72),
+        );
+        pnt.circle_filled(Pos2::new(base.x, base.y - 3.0 * sc), 7.5 * sc, tree_fol);
+        pnt.circle_filled(Pos2::new(base.x - 4.0 * sc, base.y), 5.2 * sc, tree_fol);
+        pnt.circle_filled(Pos2::new(base.x + 4.0 * sc, base.y), 5.2 * sc, tree_fol);
+    }
+
+    let mut near_arch = Vec::with_capacity(24);
+    near_arch.push(Pos2::new(rect.left(), rect.bottom()));
+    for i in 0..=20 {
+        let u = i as f32 / 20.0;
+        let d = (u - 0.76) / 0.78;
+        let lift = (1.0 - d * d).max(0.0) * 24.0;
+        near_arch.push(Pos2::new(rect.left() + u * w, horizon + 12.0 - lift));
+    }
+    near_arch.push(Pos2::new(rect.right(), rect.bottom()));
+    pnt.add(egui::Shape::convex_polygon(near_arch, hill_near, Stroke::NONE));
+
+    // 4. Cozy Plaza Lawn Floor
+    let floor_top = horizon + 16.0;
+    pnt.rect_filled(
+        Rect::from_min_max(Pos2::new(rect.left(), floor_top), rect.max),
         CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 },
-        ground_a,
-    );
-    // Soft central plaza stone circle
-    let plaza_center = Pos2::new(rect.center().x, ground_top + (rect.bottom() - ground_top) * 0.50);
-    pnt.circle_filled(
-        plaza_center,
-        rect.height() * 0.34,
-        ground_b.gamma_multiply(0.85),
-    );
-    pnt.circle_stroke(
-        plaza_center,
-        rect.height() * 0.34,
-        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+        meadow,
     );
 
-    // Subtle floating ambient particles (pollen / snow / sparks / stars)
-    for idx in 0..16 {
+    // 5. Refined Warm Sandstone Cobblestone Courtyard + Stepping Stones!
+    let pc = Pos2::new(rect.center().x, floor_top + (rect.bottom() - floor_top) * 0.50);
+    let prx = w * 0.19;
+    let pry = (rect.bottom() - floor_top) * 0.34;
+    let plaza_pts: Vec<Pos2> = (0..28)
+        .map(|i| {
+            let a = (i as f32 / 28.0) * std::f32::consts::TAU;
+            Pos2::new(pc.x + a.cos() * prx, pc.y + a.sin() * pry)
+        })
+        .collect();
+    pnt.add(egui::Shape::convex_polygon(
+        plaza_pts,
+        Color32::from_rgba_unmultiplied(stone_col.r(), stone_col.g(), stone_col.b(), 175),
+        Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(88, 68, 56, 95)),
+    ));
+    let inner_pts: Vec<Pos2> = (0..24)
+        .map(|i| {
+            let a = (i as f32 / 24.0) * std::f32::consts::TAU;
+            Pos2::new(pc.x + a.cos() * prx * 0.76, pc.y + a.sin() * pry * 0.76)
+        })
+        .collect();
+    pnt.add(egui::Shape::closed_line(
+        inner_pts,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 250, 238, 120)),
+    ));
+    for sign in [-1.0_f32, 1.0_f32] {
+        for step in 1..=3 {
+            let sx = pc.x + sign * (prx + step as f32 * 26.0);
+            let sy = pc.y + (step as f32 * 5.0) * if sign > 0.0 { 1.0 } else { -0.5 };
+            let sr = 7.2 - step as f32 * 0.8;
+            pnt.circle_filled(
+                Pos2::new(sx, sy),
+                sr,
+                Color32::from_rgba_unmultiplied(stone_col.r(), stone_col.g(), stone_col.b(), 168),
+            );
+            pnt.circle_stroke(
+                Pos2::new(sx, sy),
+                sr,
+                Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(88, 68, 56, 65)),
+            );
+        }
+    }
+
+    // 6. Tiny Illustrated Wildflower Clusters along the meadow margins
+    for (fx, fy, c_i) in [
+        (0.08_f32, 0.56_f32, 0usize),
+        (0.16, 0.86, 1),
+        (0.28, 0.62, 0),
+        (0.74, 0.58, 1),
+        (0.86, 0.84, 0),
+        (0.92, 0.64, 1),
+    ] {
+        let fp = Pos2::new(rect.left() + w * fx, rect.top() + h * fy);
+        let pcol = if c_i == 0 {
+            Color32::from_rgba_unmultiplied(255, 250, 236, 225)
+        } else {
+            Color32::from_rgba_unmultiplied(248, 198, 200, 215)
+        };
+        pnt.circle_filled(fp, 3.0, pcol);
+        pnt.circle_filled(fp, 1.3, Color32::from_rgb(246, 208, 108));
+    }
+
+    // 7. Gentle Floating Ambient Motes (pollen / snowflakes / lantern bokeh / stars)
+    for idx in 0..12 {
         let seed = idx as f64 * 1.37;
-        let fx = ((seed * 0.61 + t * 0.045) % 1.0) as f32;
-        let fy = ((seed * 0.39 + (t * 0.03 + seed).sin() * 0.04).abs() % 0.92) as f32;
-        let pos = Pos2::new(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
-        let r = if idx % 3 == 0 { 2.4 } else { 1.5 };
+        let fx = ((seed * 0.61 + t * 0.032) % 1.0) as f32;
+        let fy = ((seed * 0.39 + (t * 0.025 + seed).sin() * 0.035).abs() % 0.90) as f32;
+        let pos = Pos2::new(rect.left() + fx * w, rect.top() + fy * h);
+        let r = if idx % 3 == 0 { 2.3 } else { 1.4 };
         pnt.circle_filled(pos, r, particle_col);
     }
 }
 
-/// Custom vector art renderer for each of the 8 craftable Homestead Landmarks.
+/// Hand-outlined storybook vector renderer for all 8 craftable Homestead Landmarks.
 fn paint_metaverse_landmark(pnt: &egui::Painter, pos: Pos2, kind: LandmarkKind, t: f64) {
-    let pulse = ((t * 4.5).sin() as f32) * 0.5 + 0.5;
-    pnt.circle_filled(Pos2::new(pos.x, pos.y + 10.0), 14.0, Color32::from_rgba_unmultiplied(0, 0, 0, 42));
+    let pulse = ((t * 4.0).sin() as f32) * 0.5 + 0.5;
+    let ink = Stroke::new(1.2_f32, Color32::from_rgb(66, 49, 43));
+    pnt.circle_filled(
+        Pos2::new(pos.x, pos.y + 11.0),
+        13.5,
+        Color32::from_rgba_unmultiplied(64, 52, 42, 44),
+    );
     match kind {
         LandmarkKind::Campfire => {
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y + 8.0), Vec2::new(18.0, 5.0)), CornerRadius::same(2), Color32::from_rgb(120, 72, 42));
-            pnt.circle_filled(Pos2::new(pos.x, pos.y + 1.0), 9.0 + pulse * 3.0, Color32::from_rgba_unmultiplied(251, 146, 60, 70));
-            pnt.circle_filled(Pos2::new(pos.x, pos.y + 2.0), 6.0 + pulse * 1.5, Color32::from_rgb(249, 115, 22));
-            pnt.circle_filled(Pos2::new(pos.x, pos.y + 3.0), 3.2, Color32::from_rgb(254, 240, 138));
+            let log = Rect::from_center_size(Pos2::new(pos.x, pos.y + 8.0), Vec2::new(20.0, 6.0));
+            pnt.rect_filled(log, CornerRadius::same(3), Color32::from_rgb(154, 104, 72));
+            pnt.rect_stroke(log, CornerRadius::same(3), ink, egui::StrokeKind::Outside);
+            pnt.circle_filled(Pos2::new(pos.x, pos.y + 1.0), 10.0 + pulse * 2.5, Color32::from_rgba_unmultiplied(252, 186, 112, 75));
+            pnt.circle_filled(Pos2::new(pos.x, pos.y + 2.0), 6.5 + pulse * 1.2, Color32::from_rgb(245, 146, 86));
+            pnt.circle_filled(Pos2::new(pos.x, pos.y + 3.0), 3.4, Color32::from_rgb(254, 236, 162));
         }
         LandmarkKind::CoffeeCart => {
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y + 2.0), Vec2::new(22.0, 14.0)), CornerRadius::same(3), Color32::from_rgb(180, 122, 74));
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y - 7.0), Vec2::new(26.0, 6.0)), CornerRadius::same(3), Color32::from_rgb(13, 148, 136));
+            let body = Rect::from_center_size(Pos2::new(pos.x, pos.y + 3.0), Vec2::new(22.0, 14.0));
+            pnt.rect_filled(body, CornerRadius::same(4), Color32::from_rgb(232, 198, 158));
+            pnt.rect_stroke(body, CornerRadius::same(4), ink, egui::StrokeKind::Outside);
+            let roof = Rect::from_center_size(Pos2::new(pos.x, pos.y - 6.0), Vec2::new(26.0, 7.0));
+            pnt.rect_filled(roof, CornerRadius::same(4), Color32::from_rgb(122, 178, 148));
+            pnt.rect_stroke(roof, CornerRadius::same(4), ink, egui::StrokeKind::Outside);
         }
         LandmarkKind::StarTelescope => {
-            pnt.line_segment([Pos2::new(pos.x - 6.0, pos.y + 11.0), Pos2::new(pos.x, pos.y + 1.0)], Stroke::new(2.0_f32, Color32::from_rgb(203, 213, 225)));
-            pnt.line_segment([Pos2::new(pos.x + 6.0, pos.y + 11.0), Pos2::new(pos.x, pos.y + 1.0)], Stroke::new(2.0_f32, Color32::from_rgb(203, 213, 225)));
-            pnt.line_segment([Pos2::new(pos.x - 9.0, pos.y + 2.0), Pos2::new(pos.x + 11.0, pos.y - 8.0)], Stroke::new(4.5_f32, Color32::from_rgb(148, 163, 184)));
+            pnt.line_segment([Pos2::new(pos.x - 6.0, pos.y + 11.0), Pos2::new(pos.x, pos.y + 1.0)], Stroke::new(2.0_f32, Color32::from_rgb(138, 110, 88)));
+            pnt.line_segment([Pos2::new(pos.x + 6.0, pos.y + 11.0), Pos2::new(pos.x, pos.y + 1.0)], Stroke::new(2.0_f32, Color32::from_rgb(138, 110, 88)));
+            pnt.line_segment([Pos2::new(pos.x - 9.0, pos.y + 2.0), Pos2::new(pos.x + 11.0, pos.y - 8.0)], Stroke::new(5.5_f32, Color32::from_rgb(66, 49, 43)));
+            pnt.line_segment([Pos2::new(pos.x - 8.5, pos.y + 1.8), Pos2::new(pos.x + 10.5, pos.y - 7.8)], Stroke::new(3.6_f32, Color32::from_rgb(236, 206, 134)));
         }
         LandmarkKind::WishingFountain => {
-            pnt.circle_filled(Pos2::new(pos.x, pos.y + 5.0), 13.0, Color32::from_rgb(148, 163, 184));
-            pnt.circle_filled(Pos2::new(pos.x, pos.y + 4.0), 9.5, Color32::from_rgb(56, 189, 248));
-            pnt.circle_stroke(Pos2::new(pos.x, pos.y + 4.0), 4.0 + pulse * 4.0, Stroke::new(1.2_f32, Color32::WHITE));
+            pnt.circle_filled(Pos2::new(pos.x, pos.y + 5.0), 13.0, Color32::from_rgb(228, 218, 204));
+            pnt.circle_stroke(Pos2::new(pos.x, pos.y + 5.0), 13.0, ink);
+            pnt.circle_filled(Pos2::new(pos.x, pos.y + 4.0), 9.2, Color32::from_rgb(154, 212, 224));
+            pnt.circle_stroke(Pos2::new(pos.x, pos.y + 4.0), 3.5 + pulse * 3.8, Stroke::new(1.2_f32, Color32::WHITE));
         }
         LandmarkKind::RetroArcade => {
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y + 1.0), Vec2::new(16.0, 22.0)), CornerRadius::same(3), Color32::from_rgb(76, 29, 149));
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y - 3.0), Vec2::new(11.0, 8.0)), CornerRadius::same(2), Color32::from_rgb(45, 212, 191));
+            let cab = Rect::from_center_size(Pos2::new(pos.x, pos.y + 1.0), Vec2::new(16.0, 21.0));
+            pnt.rect_filled(cab, CornerRadius::same(4), Color32::from_rgb(162, 138, 198));
+            pnt.rect_stroke(cab, CornerRadius::same(4), ink, egui::StrokeKind::Outside);
+            let scr = Rect::from_center_size(Pos2::new(pos.x, pos.y - 3.0), Vec2::new(11.0, 8.0));
+            pnt.rect_filled(scr, CornerRadius::same(2), Color32::from_rgb(156, 226, 206));
         }
         LandmarkKind::SakuraTree => {
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y + 6.0), Vec2::new(5.0, 13.0)), CornerRadius::same(2), Color32::from_rgb(120, 72, 54));
-            pnt.circle_filled(Pos2::new(pos.x, pos.y - 5.0), 12.0, Color32::from_rgb(249, 168, 212));
-            pnt.circle_filled(Pos2::new(pos.x - 8.0, pos.y - 1.0), 8.0, Color32::from_rgb(244, 114, 182));
-            pnt.circle_filled(Pos2::new(pos.x + 8.0, pos.y - 1.0), 8.0, Color32::from_rgb(251, 207, 232));
+            let trunk = Rect::from_center_size(Pos2::new(pos.x, pos.y + 6.0), Vec2::new(6.0, 14.0));
+            pnt.rect_filled(trunk, CornerRadius::same(2), Color32::from_rgb(144, 102, 78));
+            pnt.rect_stroke(trunk, CornerRadius::same(2), ink, egui::StrokeKind::Outside);
+            pnt.circle_filled(Pos2::new(pos.x - 8.0, pos.y - 1.0), 8.5, Color32::from_rgb(246, 178, 196));
+            pnt.circle_stroke(Pos2::new(pos.x - 8.0, pos.y - 1.0), 8.5, ink);
+            pnt.circle_filled(Pos2::new(pos.x + 8.0, pos.y - 1.0), 8.5, Color32::from_rgb(252, 206, 218));
+            pnt.circle_stroke(Pos2::new(pos.x + 8.0, pos.y - 1.0), 8.5, ink);
+            pnt.circle_filled(Pos2::new(pos.x, pos.y - 6.0), 11.5, Color32::from_rgb(250, 192, 208));
+            pnt.circle_stroke(Pos2::new(pos.x, pos.y - 6.0), 11.5, ink);
         }
         LandmarkKind::CrystalCluster => {
-            pnt.circle_filled(Pos2::new(pos.x, pos.y), 11.0 + pulse * 3.0, Color32::from_rgba_unmultiplied(168, 85, 247, 65));
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x, pos.y), Vec2::new(8.0, 18.0)), CornerRadius::same(2), Color32::from_rgb(192, 132, 252));
-            pnt.rect_filled(Rect::from_center_size(Pos2::new(pos.x + 7.0, pos.y + 3.0), Vec2::new(6.0, 12.0)), CornerRadius::same(2), Color32::from_rgb(147, 197, 253));
+            pnt.circle_filled(Pos2::new(pos.x, pos.y), 11.0 + pulse * 2.5, Color32::from_rgba_unmultiplied(196, 166, 232, 65));
+            let c1 = Rect::from_center_size(Pos2::new(pos.x, pos.y), Vec2::new(8.0, 18.0));
+            pnt.rect_filled(c1, CornerRadius::same(3), Color32::from_rgb(206, 176, 238));
+            pnt.rect_stroke(c1, CornerRadius::same(3), ink, egui::StrokeKind::Outside);
+            let c2 = Rect::from_center_size(Pos2::new(pos.x + 7.0, pos.y + 3.0), Vec2::new(6.0, 12.0));
+            pnt.rect_filled(c2, CornerRadius::same(2), Color32::from_rgb(176, 212, 238));
+            pnt.rect_stroke(c2, CornerRadius::same(2), ink, egui::StrokeKind::Outside);
         }
         LandmarkKind::PortalBeacon => {
-            pnt.circle_stroke(Pos2::new(pos.x, pos.y), 12.0 + pulse * 2.0, Stroke::new(2.0_f32, Color32::from_rgb(45, 212, 191)));
-            pnt.circle_filled(Pos2::new(pos.x, pos.y), 7.5, Color32::from_rgba_unmultiplied(56, 189, 248, 170));
+            pnt.circle_stroke(Pos2::new(pos.x, pos.y), 12.0 + pulse * 2.0, Stroke::new(2.0_f32, Color32::from_rgb(244, 208, 122)));
+            pnt.circle_filled(Pos2::new(pos.x, pos.y), 8.0, Color32::from_rgba_unmultiplied(154, 216, 210, 195));
+            pnt.circle_stroke(Pos2::new(pos.x, pos.y), 8.0, ink);
         }
     }
 }

@@ -275,7 +275,7 @@ impl FocusDeckApp {
         });
         ui.add_space(6.0);
 
-        // 2. 12 Secret Recipes Grid (Spirit City fuzzy clues -> Shiny unlock!)
+        // 2. 12 Secret Recipes Grid (fuzzy discovery clues -> Shiny unlock!)
         egui::ScrollArea::vertical().id_salt("pet_recipes_scroll").max_height(310.0).show(ui, |ui| {
             for row in all_secret_recipes().chunks(2) {
                 ui.columns(2, |cols| {

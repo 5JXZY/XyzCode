@@ -1,9 +1,9 @@
-//! High-Retention Virtual Pet Systems (100% Pure Rust, Zero External Assets, Zero Guilt):
-//! 1. 12 Secret Discovery Recipes & Shiny Variants (Spirit City / Digimon inspired)
-//! 2. Code-World Passive Adventures, Keepsake Souvenirs & Postcards (Finch inspired)
-//! 3. Workshop Stardust, Mystery Chests & 6 Habitat Decors + 6 Pet Accessories (Bongo Cat / Spirit City)
-//! 4. Pet Personality Natures (Pokemon Sleep inspired)
-//! 5. Zero-Token 25-Minute Focus Companion Timer (Focus Friend / Rusty's Retirement)
+//! XyzCode High-Retention Digital Pet Systems (100% Pure Rust, Zero External Assets, Zero Guilt):
+//! 1. 12 Secret Discovery Recipes & Shiny Variants
+//! 2. Code-World Passive Adventures, Keepsake Souvenirs & Postcards
+//! 3. Workshop Stardust, Mystery Chests & 6 Habitat Decors + 6 Pet Accessories
+//! 4. Pet Personality Natures
+//! 5. Zero-Token 25-Minute Focus Companion Timer
 //! 6. Offline 16-Char Cross-Family Jogress Resonance Code + Shareable Markdown & SVG Profile Card
 //! 7. Non-Punitive Warm Return (48h+ away -> cozy blanket + reunion chest, never dies!)
 
@@ -181,7 +181,7 @@ impl PetAccessory {
 }
 
 // ============================================================================
-// 3. 12 Secret Discovery Recipes (Spirit City / Digimon Clues -> Shiny Unlock!)
+// 3. 12 Secret Discovery Recipes (Fuzzy Clues -> Shiny Unlock!)
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -371,7 +371,7 @@ pub fn advance_adventure(st: &mut CompanionState, step: u8) -> Option<String> {
 }
 
 // ============================================================================
-// 5. Mystery Chest Opening (Bongo Cat / Spirit City reward sink)
+// 5. Mystery Chest Opening (workshop reward sink)
 // ============================================================================
 
 pub fn open_mystery_chest(st: &mut CompanionState) -> Result<String, String> {

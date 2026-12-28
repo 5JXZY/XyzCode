@@ -429,11 +429,29 @@ impl FocusDeckApp {
                                         .inner_margin(Margin::same(8))
                                         .show(&mut cols[ci], |ui| {
                                             ui.vertical_centered(|ui| {
-                                                let (rect, r) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::click());
+                                                let (rect, r) = ui.allocate_exact_size(Vec2::splat(66.0), Sense::click());
+                                                let (item_p, _) = species_colors(item);
+                                                ui.painter().circle_filled(
+                                                    rect.center(),
+                                                    28.5,
+                                                    if p.is_dark {
+                                                        egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 44)
+                                                    } else {
+                                                        egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 58)
+                                                    },
+                                                );
+                                                ui.painter().circle_stroke(
+                                                    rect.center(),
+                                                    28.5,
+                                                    Stroke::new(
+                                                        1.0_f32,
+                                                        egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 95),
+                                                    ),
+                                                );
                                                 paint_species_creature(
                                                     ui.painter(),
                                                     rect.center(),
-                                                    22.0,
+                                                    23.5,
                                                     item,
                                                     0.65,
                                                     if is_sel { CompanionAction::Celebrating } else { CompanionAction::Idle },

@@ -1533,7 +1533,7 @@ fn test_pet_ecosystem_visitors_pasture_breeding_git_feast_duck_skills_and_dailie
     assert!(rpt2.message.contains("删屎山盛宴"));
     assert_eq!(orch.companion_state().git_commits_fed, 2);
 
-    // 2. Neko Atsume Snack Bowl -> 3 visits -> Memento + Permanent 240-Dex unlock!
+    // 2. Meadow Snack Bowl -> 3 visits -> Memento + Permanent 240-Dex unlock!
     let _ = orch.place_companion_snack(SnackItem::ColdBrewBeans).unwrap();
     let v1 = orch.check_companion_visitor().unwrap();
     assert!(v1.contains("星尘小费"));

@@ -723,9 +723,13 @@ impl FocusOrchestrator {
                     reaction.action,
                     Some(bubble),
                     reaction.xp_bonus,
-                    reaction.heart_pop,
+                    false,
                     12,
                 );
+                if reaction.heart_pop {
+                    rt.heart_pop_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+                }
             }
         }
         let mut hub = self.pet_retention_hub();
@@ -765,9 +769,11 @@ impl FocusOrchestrator {
                 CompanionAction::Celebrating,
                 Some("嘿嘿，主人回应我啦！状态直接拉满~".into()),
                 5,
-                true,
+                false,
                 8,
             );
+            rt.heart_pop_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
         }
         if let Some(qn) = quest_note {
             format!("已回应「{}」（+5 XP · 心情 {}%）· {}", nick, st.mood, qn)

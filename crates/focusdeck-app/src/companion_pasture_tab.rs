@@ -1,5 +1,5 @@
 //! Modular Tab 5: Tiny Pasture 3-Pet Arena, 60fps Physics Ball Toy, Git Commit Feast,
-//! Neko Atsume Snack Bowl & Visitors, Zero-Token Rubber Duck Debugger, 4 Workshop Skills & Daily 3 Cozies.
+//! Snack Bowl & Rare Visitors, Zero-Token Rubber Duck Debugger, 4 Workshop Skills & Daily 3 Cozies.
 
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
@@ -137,7 +137,7 @@ impl FocusDeckApp {
                         );
                     }
 
-                    // Render active visiting pet (Neko Atsume!) if present
+                    // Render active visiting pet if present
                     if let Some(vid) = st.current_visitor_id {
                         let vsp = get_species_by_id(vid);
                         let vc = Pos2::new(arena.right() - 44.0, floor_y - 15.0);
@@ -238,7 +238,7 @@ impl FocusDeckApp {
             ui.add_space(5.0);
 
             // ================================================================
-            // 2. Neko Atsume Snack Bowl & Rare Visitors (2 columns with Daily 3)
+            // 2. Meadow Snack Bowl & Rare Visitors (2 columns with Daily 3)
             // ================================================================
             ui.columns(2, |cols| {
                 cols[0].allocate_ui(Vec2::new((cols[0].available_width() - 10.0).max(160.0), 18.0), |ui| {

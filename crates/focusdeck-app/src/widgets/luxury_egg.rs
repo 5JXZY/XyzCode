@@ -196,26 +196,40 @@ pub fn paint_luxury_collectible_egg(
         Color32::from_rgba_unmultiplied(crack_glow.r(), crack_glow.g(), crack_glow.b(), aura_alpha),
     );
 
-    // 2. Grounded Ambient Contact Shadow (soft oval beneath egg base)
-    let sh_y = center.y + ry * 0.96;
+    // 2. Grounded Ambient Contact Shadow + Cozy Woven Storybook Nest cradling the egg base!
+    let sh_y = center.y + ry * 0.94;
     let sh_pts: Vec<Pos2> = (0..18)
         .map(|i| {
             let a = (i as f32 / 18.0) * TAU;
-            Pos2::new(center.x + a.cos() * rx * 0.94, sh_y + a.sin() * radius * 0.16)
+            Pos2::new(center.x + a.cos() * rx * 1.12, sh_y + a.sin() * radius * 0.22)
         })
         .collect();
     painter.add(Shape::convex_polygon(
         sh_pts,
-        Color32::from_rgba_unmultiplied(12, 22, 18, 56),
+        Color32::from_rgba_unmultiplied(64, 50, 38, 48),
         Stroke::NONE,
     ));
 
-    // 3. Sculpted 3-Layer Ceramic Volume (Outer Shade -> Mid Glaze -> Upper-Left Studio Core)
+    // Back rim of warm woven straw/twigs nest behind egg bottom
+    let nest_y = center.y + ry * 0.72;
+    let nest_back: Vec<Pos2> = (0..18)
+        .map(|i| {
+            let a = (i as f32 / 18.0) * TAU;
+            Pos2::new(center.x + a.cos() * rx * 1.06, nest_y + a.sin() * radius * 0.25)
+        })
+        .collect();
+    painter.add(Shape::convex_polygon(
+        nest_back,
+        Color32::from_rgb(176, 144, 106),
+        Stroke::new((radius * 0.045).clamp(0.9, 1.5), Color32::from_rgb(76, 57, 46)),
+    ));
+
+    // 3. Sculpted 3-Layer Ceramic Volume (Outer Shade -> Mid Glaze -> Upper-Left Studio Core + Warm Ink Rim)
     let outer_pts = egg_ovoid_points(c, rx, ry, tilt);
     painter.add(Shape::convex_polygon(
         outer_pts.clone(),
         shade,
-        Stroke::new((radius * 0.032).clamp(0.7, 1.4), Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
+        Stroke::new((radius * 0.052).clamp(1.0, 1.9), Color32::from_rgb(66, 49, 43)),
     ));
 
     let mid_c = rot_pt(c, -rx * 0.06, -ry * 0.05, tilt);
@@ -405,6 +419,30 @@ pub fn paint_luxury_collectible_egg(
             crack_pts,
             Stroke::new((radius * 0.036).clamp(0.8, 1.5), Color32::from_rgb(255, 248, 224)),
         ));
+    }
+
+    // 6b. Front Woven Nest Lip + Tiny Sprout Leaf (hugs the egg warmly into the scene!)
+    if radius >= 14.0 {
+        let front_lip: Vec<Pos2> = (0..=10)
+            .map(|i| {
+                let a = (i as f32 / 10.0) * PI; // 0..PI = lower front crescent
+                Pos2::new(center.x + a.cos() * rx * 1.04, nest_y + a.sin() * radius * 0.28)
+            })
+            .collect();
+        painter.add(Shape::line(
+            front_lip.clone(),
+            Stroke::new((radius * 0.14).clamp(2.2, 4.8), Color32::from_rgb(208, 178, 134)),
+        ));
+        painter.add(Shape::line(
+            front_lip,
+            Stroke::new((radius * 0.042).clamp(0.9, 1.5), Color32::from_rgb(76, 57, 46)),
+        ));
+        // Tiny cozy moss sprout tucked into left nest rim
+        painter.circle_filled(
+            Pos2::new(center.x - rx * 0.88, nest_y + radius * 0.08),
+            (radius * 0.11).clamp(1.8, 3.6),
+            Color32::from_rgb(154, 198, 138),
+        );
     }
 
     // 7. Floating Anticipation Sparkles when Ready-to-Hatch or Selected!

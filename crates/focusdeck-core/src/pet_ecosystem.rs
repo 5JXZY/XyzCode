@@ -1,5 +1,5 @@
 //! Advanced Pet Ecosystem & Long-Term Retention Engine (100% Pure Rust, Zero External Assets):
-//! 1. Neko Atsume Snack Bowl & Rare Visiting Pets (Inversion of Absence + 3-Visit Memento Unlock)
+//! 1. Meadow Snack Bowl & Rare Visiting Pets (Inversion of Absence + 3-Visit Memento Unlock)
 //! 2. Tiny Pasture 3-Pet Roster & Chao Garden Chroma Cross-Breeding (10% Gene Inheritance + Dual-Tone)
 //! 3. Real Git Commit Feeding & "Delete-Spaghetti Feast" (Net-Negative LOC Double Reward!)
 //! 4. Zero-Token Socratic Rubber Duck Debugger (Tailored to Pet Nature + 1-Click Bank/Chat Export)
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::Command;
 
 // ============================================================================
-// 1. Neko Atsume Snack Bowl & Visiting Pets from Other Families
+// 1. Meadow Snack Bowl & Visiting Pets from Other Families
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -103,7 +103,7 @@ pub fn place_snack_in_bowl(st: &mut CompanionState, snack: SnackItem) -> Result<
     Ok(msg)
 }
 
-/// Checks or invites a visiting pet to the snack bowl (Inversion of Absence / Neko Atsume loop).
+/// Checks or invites a visiting pet to the snack bowl (Inversion of Absence visiting loop).
 pub fn check_or_invite_visitor(st: &mut CompanionState) -> Result<String, String> {
     let Some(snack) = st.active_snack else {
         return Err("食盆里还没有零食，先用星尘摆一样小零食吸引访客来串门吧".into());
