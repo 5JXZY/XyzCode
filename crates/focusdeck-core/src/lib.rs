@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod arena;
 pub mod capabilities;
+pub mod cognitive_lens;
 pub mod compaction;
 pub mod companion;
 pub mod context_bank;

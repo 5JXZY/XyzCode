@@ -4717,3 +4717,78 @@ fn test_v34_full_coordination_benchmark_and_synergy_matrix() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v34_cognitive_lens_l0_guidance_and_compound_handbook() {
+    use crate::cognitive_lens::{
+        analyze_lens_guidance, builtin_cognitive_lenses, find_lens_by_id, lenses_by_stage,
+        LensStage,
+    };
+
+    // 1. 9 principles strictly organized into 3 stages (3 + 3 + 3)
+    assert_eq!(builtin_cognitive_lenses().len(), 9);
+    for st in LensStage::all() {
+        assert_eq!(lenses_by_stage(*st).len(), 3);
+    }
+    assert_eq!(find_lens_by_id("/奥卡姆").map(|l| l.id), Some("occams_razor"));
+    assert_eq!(find_lens_by_id("/费曼").map(|l| l.id), Some("feynman"));
+    assert_eq!(find_lens_by_id("/盲审").map(|l| l.id), Some("cross_validation"));
+
+    // 2. L0 zero-token intent suggestions (strictly capped at <= 2)
+    let g_dbg = analyze_lens_guidance("这个模块启动时报错 panic 失败了，帮我排查", 0, 0, &[]);
+    assert_eq!(g_dbg.suggestions.len(), 2);
+    assert_eq!(g_dbg.suggestions[0].lens_id, "first_principles");
+    assert_eq!(g_dbg.suggestions[1].lens_id, "feynman");
+
+    let g_learn = analyze_lens_guidance("这个状态机原理我看不懂，帮我解释一下怎么理解", 0, 0, &[]);
+    assert_eq!(g_learn.suggestions[0].lens_id, "feynman");
+
+    let g_batch = analyze_lens_guidance("请批量重构全部接口并精简冗余代码", 0, 0, &[]);
+    assert_eq!(g_batch.suggestions[0].lens_id, "mvp");
+    assert_eq!(g_batch.suggestions[1].lens_id, "occams_razor");
+
+    let g_diff = analyze_lens_guidance("", 4, 180, &[]);
+    assert_eq!(g_diff.suggestions[0].lens_id, "cross_validation");
+    assert_eq!(g_diff.suggestions[1].lens_id, "occams_razor");
+
+    // 3. Repeated correction detection (>= 2) -> Compound Handbook candidate
+    let prev = vec![
+        "别再改我的既有测试了".to_string(),
+        "又忘了先复现再修".to_string(),
+    ];
+    let g_cmp = analyze_lens_guidance("还是错的，不要再瞎猜", 0, 0, &prev);
+    let cand = g_cmp.compound_candidate.expect("should detect compound moment");
+    assert!(cand.trigger_count >= 2);
+
+    // 4. Orchestrator persistence, Occam's Razor 2-lens prompt injection & workspace sync
+    let state = std::env::temp_dir().join(format!("xyzcode-lens-st-{}", Uuid::new_v4()));
+    let ws = std::env::temp_dir().join(format!("xyzcode-lens-ws-{}", Uuid::new_v4()));
+    let _ = fs::create_dir_all(&ws);
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // Idle -> 0 extra prompt tokens
+    assert!(orch.cognitive_lens_prompt_section().is_empty());
+
+    orch.set_base_cognitive_lens(Some("pyramid")).unwrap();
+    orch.set_turn_cognitive_lens(Some("occams_razor")).unwrap();
+    let rule = orch
+        .add_compound_rule("先复现再修改", "first_principles", "修 Bug 必须先给最小复现命令再动手")
+        .unwrap();
+    let prompt_sec = orch.cognitive_lens_prompt_section();
+    assert!(prompt_sec.contains("金字塔原理"));
+    assert!(prompt_sec.contains("奥卡姆剃刀"));
+    assert!(prompt_sec.contains("先复现再修改"));
+
+    let synced = orch.sync_compound_handbook_to_workspace().unwrap();
+    let md = fs::read_to_string(&synced).unwrap();
+    assert!(md.contains("XyzCode 个人复利手册"));
+    assert!(md.contains("先复现再修改"));
+
+    // Toggle off & delete cleanly
+    assert!(!orch.toggle_compound_rule(&rule.id).unwrap());
+    orch.delete_compound_rule(&rule.id).unwrap();
+    assert!(orch.list_compound_rules().is_empty());
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

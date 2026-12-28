@@ -4,8 +4,9 @@
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, middle_ellipsis,
-    page_header, pill_badge, studio_text_input, surface_card, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, collapsible_section, hairline_divider,
+    middle_ellipsis, page_header, pill_badge, set_collapsible_sections_open, studio_text_input,
+    Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
 use focusdeck_core::capabilities::PackMode;
@@ -28,12 +29,26 @@ impl FocusDeckApp {
         let vault_unlocked = self.orch.vault_is_unlocked();
         let tombstones = self.orch.list_memory_tombstones_14d();
 
+        let sec_ids: &[&str] = &[
+            "xyz_sec_mcp",
+            "xyz_sec_packs",
+            "xyz_sec_gateway",
+            "xyz_sec_rules",
+            "xyz_sec_vault",
+            "xyz_sec_remote",
+        ];
         page_header(
             ui,
             p,
             "安全 · 外部 MCP · 项目规则与网关",
-            "出站 MCP Client · 仓库原生规则引擎 · 三态能力包 · 加密保险箱 · 统一 API/MCP 网关与远端配对",
+            "出站 MCP Client · 仓库原生规则 · 三态能力包 · 加密保险箱 · 统一网关（按类折叠）",
             |ui| {
+                if btn_ghost(ui, p, "全部收起").clicked() {
+                    set_collapsible_sections_open(ui.ctx(), sec_ids, false);
+                }
+                if btn_ghost(ui, p, "全部展开").clicked() {
+                    set_collapsible_sections_open(ui.ctx(), sec_ids, true);
+                }
                 pill_badge(
                     ui,
                     p,
@@ -66,24 +81,30 @@ impl FocusDeckApp {
                     cols[1].set_max_width(col_w);
 
                     // ================================================================
-                    // LEFT COLUMN: P0-1 Outbound MCP Client -> Capability Packs -> Local API/MCP Gateway
+                    // LEFT COLUMN: Outbound MCP Client (Open) -> Capability Packs (Folded) -> Local Gateway (Folded)
                     // ================================================================
-                    surface_card(&mut cols[0], p, |ui| {
-                        let mcp_list = self.orch.list_external_mcp_servers();
+                    let mcp_list = self.orch.list_external_mcp_servers();
+                    collapsible_section(
+                        &mut cols[0],
+                        p,
+                        sec_ids[0],
+                        "一、外部 MCP Client 连接器",
+                        &format!("已连 {} 服", mcp_list.len()),
+                        Tone::Brand,
+                        true,
+                        |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("外部 MCP Client 连接器").color(p.fg).strong().size(13.6));
+                            ui.label(
+                                RichText::new("纯 Rust 出站直连外部 MCP，默认清单 1 行索引省 95% Token")
+                                    .color(p.fg_muted)
+                                    .size(11.0),
+                            );
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, &format!("已连 {} 服", mcp_list.len()), Tone::Brand);
                                 if btn_ghost(ui, p, if self.show_mcp_import { "收起导入" } else { "导入 mcp.json" }).clicked() {
                                     self.show_mcp_import = !self.show_mcp_import;
                                 }
                             });
                         });
-                        ui.label(
-                            RichText::new("纯 Rust 出站直连外部 MCP（GitHub / Postgres / Context7 / Figma）；默认「清单」1 行索引省 95% Token，支持 $XYZ_SECRET_* 零明文密钥注入。")
-                                .color(p.fg_muted)
-                                .size(11.0),
-                        );
                         ui.add_space(6.0);
 
                         if self.show_mcp_import {
@@ -212,13 +233,15 @@ impl FocusDeckApp {
 
                     cols[0].add_space(10.0);
 
-                    surface_card(&mut cols[0], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("能力包三态按需加载").color(p.fg).strong().size(13.4));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "清单 1 行", Tone::Brand);
-                            });
-                        });
+                    collapsible_section(
+                        &mut cols[0],
+                        p,
+                        sec_ids[1],
+                        "二、能力包三态按需加载",
+                        "清单 1 行",
+                        Tone::Brand,
+                        false,
+                        |ui| {
                         ui.label(
                             RichText::new("将低频工具设为「清单」可节省约 60% 系统提示词 Token，需要时由 AI 自动 use_pack 挂载。")
                                 .color(p.fg_muted)
@@ -269,9 +292,18 @@ impl FocusDeckApp {
 
                     cols[0].add_space(10.0);
 
-                    surface_card(&mut cols[0], p, |ui| {
+                    let gw_badge = gw_addr.clone().unwrap_or_else(|| "默认关".into());
+                    collapsible_section(
+                        &mut cols[0],
+                        p,
+                        sec_ids[2],
+                        "三、本地统一 API & MCP 网关",
+                        &gw_badge,
+                        if gw_addr.is_some() { Tone::Success } else { Tone::Neutral },
+                        gw_addr.is_some(),
+                        |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("本地统一 API & MCP 网关").color(p.fg).strong().size(13.4));
+                            ui.label(RichText::new("仅监听 127.0.0.1，支持 /v1/* 与 /mcp").color(p.fg_muted).size(11.2));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if let Some(ref addr) = gw_addr {
                                     if btn_secondary(ui, p, "停止").clicked() {
@@ -383,31 +415,32 @@ impl FocusDeckApp {
                     });
 
                     // ================================================================
-                    // RIGHT COLUMN: P0-2/3 Project Rules & Worktree -> Encrypted Vault -> Remote Pairing
+                    // RIGHT COLUMN: Project Rules (Open) -> Encrypted Vault (Folded) -> Remote Pairing (Folded)
                     // ================================================================
-                    surface_card(&mut cols[1], p, |ui| {
-                        let rep = self.rules_report.clone();
+                    let rep = self.rules_report.clone();
+                    collapsible_section(
+                        &mut cols[1],
+                        p,
+                        sec_ids[3],
+                        "四、仓库原生规则引擎",
+                        &format!("~{} tok", rep.estimated_tokens),
+                        if rep.over_budget { Tone::Danger } else { Tone::Success },
+                        true,
+                        |ui| {
                         let port_alloc = self.orch.current_worktree_port_allocation();
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("仓库原生规则引擎").color(p.fg).strong().size(13.6));
+                            ui.label(
+                                RichText::new("自动识别 AGENTS.md / .xyzcode/rules/*.md，按 Glob 触发")
+                                    .color(p.fg_muted)
+                                    .size(11.0),
+                            );
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if btn_ghost(ui, p, "↻ 重扫").clicked() {
                                     self.rules_report = self.orch.evaluate_workspace_rules(&[]);
                                     self.set_toast(format!("已扫描仓库规则：命中 {} / {}", self.rules_report.active_count, self.rules_report.discovered.len()));
                                 }
-                                pill_badge(
-                                    ui,
-                                    p,
-                                    &format!("~{} tok", rep.estimated_tokens),
-                                    if rep.over_budget { Tone::Danger } else { Tone::Success },
-                                );
                             });
                         });
-                        ui.label(
-                            RichText::new("自动识别 AGENTS.md / CLAUDE.md / .cursorrules / .cursor/rules/*.mdc / .xyzcode/rules/*.md，按文件 Glob 精准触发并严控预算。")
-                                .color(p.fg_muted)
-                                .size(11.0),
-                        );
                         ui.add_space(6.0);
 
                         if rep.discovered.is_empty() {
@@ -438,7 +471,7 @@ impl FocusDeckApp {
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            studio_text_input(ui, p, &mut self.rule_new_body, "规则正文内容（留空将使用推荐工程规范模板）", false, (ui.available_width() - 92.0).max(100.0));
+                            studio_text_input(ui, p, &mut self.rule_new_body, "规则正文内容（留空使用工程模板）", false, (ui.available_width() - 120.0).max(90.0));
                             if btn_accent(ui, p, "+ 新建规则").clicked() && !self.rule_new_name.trim().is_empty() {
                                 let globs: Vec<String> = self
                                     .rule_new_globs
@@ -480,14 +513,16 @@ impl FocusDeckApp {
 
                     cols[1].add_space(10.0);
 
-                    // Encrypted Secrets Vault
-                    surface_card(&mut cols[1], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("加密秘密保险箱 (secrets.vault)").color(p.fg).strong().size(13.2));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "$XYZ_SECRET_*", Tone::Success);
-                            });
-                        });
+                    // Encrypted Secrets Vault (Folded by default)
+                    collapsible_section(
+                        &mut cols[1],
+                        p,
+                        sec_ids[4],
+                        "五、加密秘密保险箱与隐私护栏",
+                        if vault_unlocked { "已解锁" } else { "$XYZ_SECRET_*" },
+                        if vault_unlocked { Tone::Success } else { Tone::Neutral },
+                        false,
+                        |ui| {
                         ui.label(
                             RichText::new("PBKDF2-HMAC-SHA256 + Encrypt-then-MAC 落盘加密；Shell 仅静态注入命令中显式引用的密钥，绝不泄露给模型或日志。")
                                 .color(p.fg_muted)
@@ -588,13 +623,15 @@ impl FocusDeckApp {
 
                     cols[1].add_space(10.0);
 
-                    surface_card(&mut cols[1], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("远端加密配对审批桥").color(p.fg).strong().size(13.6));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "HMAC 签名", Tone::Brand);
-                            });
-                        });
+                    collapsible_section(
+                        &mut cols[1],
+                        p,
+                        sec_ids[5],
+                        "六、远端加密配对审批桥",
+                        "HMAC 签名",
+                        Tone::Brand,
+                        false,
+                        |ui| {
                         ui.label(
                             RichText::new("通过 6 位一次性配对码绑定手机/副机，实现离桌审批 L2 交付卡、查看状态与轻抚桌宠。")
                                 .color(p.fg_muted)

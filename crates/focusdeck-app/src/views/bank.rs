@@ -4,9 +4,9 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    accent_card, btn_accent, btn_ghost, btn_primary, btn_secondary, hairline_divider, kpi_tile,
-    page_header, pill_badge, studio_multiline_input, studio_text_input, surface_card,
-    truncate_chars, Tone,
+    accent_card, btn_accent, btn_ghost, btn_primary, btn_secondary, collapsible_section,
+    hairline_divider, kpi_tile, page_header, pill_badge, set_collapsible_sections_open,
+    studio_multiline_input, studio_text_input, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, RichText};
 use focusdeck_core::context_bank::{
@@ -19,16 +19,38 @@ impl FocusDeckApp {
         let stats = self.orch.bank_stats();
         let habits = self.orch.list_habit_candidates();
 
+        let bank_sections: &[&str] = &["xyz_bank_workshop", "xyz_bank_packs", "xyz_bank_assets"];
+        let header_title = if self.bank_show_lenses {
+            "思维法与复利手册"
+        } else if self.bank_show_epistemic {
+            "长期记忆大脑"
+        } else {
+            "上下文银行"
+        };
+        let header_sub = if self.bank_show_lenses {
+            "9 大经典认知与排查原理（3 阶段折叠）· 个人跨模型复利手册 · 对话中 L0 零成本智能提醒".to_string()
+        } else {
+            format!(
+                "{} 条资产 · 累计复用 {} 次 · 约节省 {} Token · 支持 #快捷词 与 {{{{变量}}}} 插槽",
+                stats.total_entries, stats.total_uses, stats.estimated_tokens_saved
+            )
+        };
+
         page_header(
             ui,
             p,
-            "上下文银行",
-            &format!(
-                "{} 条资产 · 累计复用 {} 次 · 约节省 {} Token · 支持 #快捷词 与 {{{{变量}}}} 插槽",
-                stats.total_entries, stats.total_uses, stats.estimated_tokens_saved
-            ),
+            header_title,
+            &header_sub,
             |ui| {
-                if btn_secondary(ui, p, "导出 JSON")
+                if !self.bank_show_lenses && !self.bank_show_epistemic {
+                    if btn_ghost(ui, p, "全部收起").clicked() {
+                        set_collapsible_sections_open(ui.ctx(), bank_sections, false);
+                    }
+                    if btn_ghost(ui, p, "全部展开").clicked() {
+                        set_collapsible_sections_open(ui.ctx(), bank_sections, true);
+                    }
+                }
+                if !self.bank_show_lenses && btn_secondary(ui, p, "导出 JSON")
                     .on_hover_text("选择路径导出上下文银行供团队共享")
                     .clicked()
                 {
@@ -42,7 +64,7 @@ impl FocusDeckApp {
                         Err(e) => self.set_toast(format!("导出失败: {}", e)),
                     }
                 }
-                if btn_ghost(ui, p, "导入 JSON").clicked() {
+                if !self.bank_show_lenses && btn_ghost(ui, p, "导入 JSON").clicked() {
                     let picked = rfd::FileDialog::new()
                         .add_filter("JSON", &["json"])
                         .pick_file();
@@ -57,6 +79,10 @@ impl FocusDeckApp {
         );
 
         egui::ScrollArea::vertical().id_salt("amber_bank_scroll").show(ui, |ui| {
+            if self.bank_show_lenses {
+                self.render_cognitive_lenses_panel(ui, p);
+                return;
+            }
             if self.bank_show_epistemic {
                 self.render_epistemic_brain_panel(ui, p);
                 return;
@@ -140,15 +166,16 @@ impl FocusDeckApp {
                 ui.add_space(10.0);
             }
 
-            // 2. Deposit & L0 "抽丝剥茧" Surgical Distill Workshop
-            surface_card(ui, p, |ui| {
+            // 2. Deposit & L0 "抽丝剥茧" Surgical Distill Workshop (Collapsible — folded unless editing!)
+            let workshop_title = if self.bank_editing_id.is_some() {
+                "编辑上下文资产"
+            } else {
+                "一、新建与抽丝剥茧提纯工坊"
+            };
+            let workshop_open = self.bank_editing_id.is_some();
+            collapsible_section(ui, p, bank_sections[0], workshop_title, "L0 零 Token 提纯", Tone::Brand, workshop_open, |ui| {
                 ui.horizontal(|ui| {
-                    let head = if self.bank_editing_id.is_some() {
-                        "编辑上下文资产"
-                    } else {
-                        "存入新上下文 · 抽丝剥茧提纯工坊"
-                    };
-                    ui.label(RichText::new(head).color(p.fg).strong().size(13.6));
+                    ui.label(RichText::new("粘贴常用调试指令或抽取主会话精华，一键提纯入库").color(p.fg_muted).size(11.4));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if self.bank_editing_id.is_some() && btn_ghost(ui, p, "取消编辑").clicked() {
                             self.bank_editing_id = None;
@@ -274,11 +301,24 @@ impl FocusDeckApp {
 
             ui.add_space(10.0);
 
-            // 2.5 v2.3: Built-in 4 Domain Asset Packs + 0-Token Duplicate Detection Banner
-            surface_card(ui, p, |ui| {
+            // 2.5 Built-in 4 Domain Asset Packs + 0-Token Duplicate Detection Banner (Collapsible)
+            let dup_pairs = self.orch.find_bank_duplicates();
+            let pack_badge = if dup_pairs.is_empty() {
+                "4 套行业包".into()
+            } else {
+                format!("4 套包 · {} 组相似可合并", dup_pairs.len())
+            };
+            collapsible_section(
+                ui,
+                p,
+                bank_sections[1],
+                "二、精选行业资产包与去重体检",
+                &pack_badge,
+                if dup_pairs.is_empty() { Tone::Neutral } else { Tone::Warning },
+                !dup_pairs.is_empty(),
+                |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("精选行业资产包 · 一键入库").color(p.fg).strong().size(12.6));
-                    ui.label(RichText::new("自动跳过已有触发词，零门槛开箱复用").color(p.fg_subtle).size(11.0));
+                    ui.label(RichText::new("自动跳过已有触发词，零门槛开箱复用").color(p.fg_subtle).size(11.2));
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -296,7 +336,6 @@ impl FocusDeckApp {
                     }
                 });
 
-                let dup_pairs = self.orch.find_bank_duplicates();
                 if !dup_pairs.is_empty() {
                     ui.add_space(6.0);
                     hairline_divider(ui, p);
@@ -324,8 +363,16 @@ impl FocusDeckApp {
 
             ui.add_space(10.0);
 
-            // 3. Search + Category Filter + Multi-Select Bundle Bar + Reusable Asset Cards
-            surface_card(ui, p, |ui| {
+            // 3. Search + Category Filter + Multi-Select Bundle Bar + Reusable Asset Cards (Open by default)
+            collapsible_section(
+                ui,
+                p,
+                bank_sections[2],
+                "三、可复用资产清单（支持 #快捷词 与多选套餐）",
+                &format!("{} 条", stats.total_entries),
+                Tone::Success,
+                true,
+                |ui| {
                 ui.horizontal_wrapped(|ui| {
                     studio_text_input(ui, p, &mut self.bank_search, "检索 #触发码 / 标题 / 调试内容...", false, 230.0);
                     ui.add_space(6.0);

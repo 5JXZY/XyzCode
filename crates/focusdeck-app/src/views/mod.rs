@@ -6,6 +6,7 @@ mod chat_composer;
 mod chat_messages;
 mod chat_terminal;
 mod cockpit;
+mod cognitive_lenses_ui;
 mod diff;
 mod epistemic_brain;
 mod github_radar_ui;
@@ -484,13 +485,26 @@ impl FocusDeckApp {
                                 }
                             }
                             MainTab::Bank | MainTab::Workflows => {
-                                if chrome_pane_tab(ui, p, "快捷上下文", None, self.tab == MainTab::Bank && !self.bank_show_epistemic) {
+                                if chrome_pane_tab(ui, p, "快捷上下文", None, self.tab == MainTab::Bank && !self.bank_show_epistemic && !self.bank_show_lenses) {
                                     self.tab = MainTab::Bank;
+                                    self.bank_show_epistemic = false;
+                                    self.bank_show_lenses = false;
+                                }
+                                let active_lenses = self.orch.active_cognitive_lenses();
+                                let lens_dot = if active_lenses.base_lens.is_some() || active_lenses.turn_lens.is_some() {
+                                    Some(p.accent)
+                                } else {
+                                    None
+                                };
+                                if chrome_pane_tab(ui, p, "思维法与复利", lens_dot, self.tab == MainTab::Bank && self.bank_show_lenses) {
+                                    self.tab = MainTab::Bank;
+                                    self.bank_show_lenses = true;
                                     self.bank_show_epistemic = false;
                                 }
                                 if chrome_pane_tab(ui, p, "长期记忆大脑", None, self.tab == MainTab::Bank && self.bank_show_epistemic) {
                                     self.tab = MainTab::Bank;
                                     self.bank_show_epistemic = true;
+                                    self.bank_show_lenses = false;
                                 }
                                 if chrome_pane_tab(ui, p, "职业与工作流", None, self.tab == MainTab::Workflows) {
                                     self.tab = MainTab::Workflows;

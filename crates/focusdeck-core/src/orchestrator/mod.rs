@@ -1205,4 +1205,126 @@ impl FocusOrchestrator {
             .find(|m| m.role == "user")
             .map(|m| m.content)
     }
+
+    // =========================================================================
+    // XyzCode Cognitive Lens (9 Timeless Principles) & Personal Compound Handbook
+    // =========================================================================
+
+    pub fn active_cognitive_lenses(&self) -> crate::cognitive_lens::ActiveLensState {
+        self.store
+            .get_meta("xyz_active_lenses_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_cognitive_lenses(&self, state: &crate::cognitive_lens::ActiveLensState) -> Result<()> {
+        let json = serde_json::to_string(state)?;
+        self.store.set_meta("xyz_active_lenses_json", &json)
+    }
+
+    pub fn set_base_cognitive_lens(&self, lens_id: Option<&str>) -> Result<crate::cognitive_lens::ActiveLensState> {
+        let mut st = self.active_cognitive_lenses();
+        st.base_lens = lens_id
+            .and_then(crate::cognitive_lens::find_lens_by_id)
+            .map(|l| l.id.to_string());
+        self.save_cognitive_lenses(&st)?;
+        Ok(st)
+    }
+
+    pub fn set_turn_cognitive_lens(&self, lens_id: Option<&str>) -> Result<crate::cognitive_lens::ActiveLensState> {
+        let mut st = self.active_cognitive_lenses();
+        st.turn_lens = lens_id
+            .and_then(crate::cognitive_lens::find_lens_by_id)
+            .map(|l| l.id.to_string());
+        self.save_cognitive_lenses(&st)?;
+        Ok(st)
+    }
+
+    pub fn set_lens_auto_suggest(&self, enabled: bool) -> Result<crate::cognitive_lens::ActiveLensState> {
+        let mut st = self.active_cognitive_lenses();
+        st.auto_suggest = enabled;
+        self.save_cognitive_lenses(&st)?;
+        Ok(st)
+    }
+
+    pub fn list_compound_rules(&self) -> Vec<crate::cognitive_lens::CompoundRule> {
+        self.store
+            .get_meta("xyz_compound_rules_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_compound_rules(&self, rules: &[crate::cognitive_lens::CompoundRule]) -> Result<()> {
+        let json = serde_json::to_string(rules)?;
+        self.store.set_meta("xyz_compound_rules_json", &json)
+    }
+
+    pub fn add_compound_rule(
+        &self,
+        title: impl Into<String>,
+        lens_id: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Result<crate::cognitive_lens::CompoundRule> {
+        let mut rules = self.list_compound_rules();
+        let rule = crate::cognitive_lens::new_compound_rule(title, lens_id, content);
+        rules.insert(0, rule.clone());
+        self.save_compound_rules(&rules)?;
+        Ok(rule)
+    }
+
+    pub fn toggle_compound_rule(&self, id: &str) -> Result<bool> {
+        let mut rules = self.list_compound_rules();
+        let mut next = false;
+        for r in &mut rules {
+            if r.id == id {
+                r.enabled = !r.enabled;
+                next = r.enabled;
+                break;
+            }
+        }
+        self.save_compound_rules(&rules)?;
+        Ok(next)
+    }
+
+    pub fn delete_compound_rule(&self, id: &str) -> Result<()> {
+        let mut rules = self.list_compound_rules();
+        rules.retain(|r| r.id != id);
+        self.save_compound_rules(&rules)
+    }
+
+    pub fn sync_compound_handbook_to_workspace(&self) -> Result<PathBuf> {
+        let rules = self.list_compound_rules();
+        let md = crate::cognitive_lens::render_compound_handbook_markdown(&rules);
+        let dir = self.workspace_dir().join(".xyzcode").join("rules");
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join("compound-handbook.md");
+        std::fs::write(&out, md)?;
+        Ok(out)
+    }
+
+    pub fn cognitive_lens_prompt_section(&self) -> String {
+        let st = self.active_cognitive_lenses();
+        let rules = self.list_compound_rules();
+        crate::cognitive_lens::format_cognitive_prompt_section(&st, &rules)
+    }
+
+    pub fn suggest_cognitive_lenses(
+        &self,
+        draft: &str,
+        changed_files: usize,
+        changed_lines: usize,
+    ) -> crate::cognitive_lens::LensGuidance {
+        let st = self.active_cognitive_lenses();
+        if !st.auto_suggest {
+            return crate::cognitive_lens::LensGuidance::default();
+        }
+        let recent_user: Vec<String> = self
+            .store
+            .list_messages(COORDINATOR_SESSION_ID, true, 16)
+            .into_iter()
+            .filter(|m| m.role == "user")
+            .map(|m| m.content)
+            .collect();
+        crate::cognitive_lens::analyze_lens_guidance(draft, changed_files, changed_lines, &recent_user)
+    }
 }

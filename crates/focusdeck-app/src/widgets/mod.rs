@@ -325,6 +325,93 @@ pub fn tinted_card(ui: &mut egui::Ui, p: &Palette, tone: Tone, add_contents: imp
         });
 }
 
+/// Restrained Occam's-Razor collapsible accordion section card (`▸ / ▾` header + right badge + smooth toggle).
+pub fn collapsible_section(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: &str,
+    title: &str,
+    badge: &str,
+    tone: Tone,
+    default_open: bool,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let id = egui::Id::new(id_salt);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        default_open,
+    );
+    let is_open = state.is_open();
+
+    Frame::NONE
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(11))
+        .stroke(Stroke::new(1.0_f32, if is_open { p.border_strong } else { p.border }))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                let header_rect = ui.available_rect_before_wrap();
+                let header_h = 26.0;
+                let row_rect = egui::Rect::from_min_size(
+                    header_rect.min,
+                    Vec2::new(header_rect.width(), header_h),
+                );
+                let resp = ui.allocate_rect(row_rect, Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    ui.painter().rect_filled(
+                        row_rect.expand2(Vec2::new(6.0, 2.0)),
+                        CornerRadius::same(7),
+                        p.hover_bg,
+                    );
+                }
+                if resp.clicked() {
+                    state.toggle(ui);
+                }
+                let chevron = if state.is_open() { "▾" } else { "▸" };
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row_rect), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        ui.label(
+                            RichText::new(chevron)
+                                .color(if state.is_open() { p.accent_fg } else { p.fg_subtle })
+                                .strong()
+                                .size(13.0),
+                        );
+                        ui.label(RichText::new(title).color(p.fg).strong().size(13.0));
+                        if !badge.is_empty() {
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                pill_badge(ui, p, badge, tone);
+                            });
+                        }
+                    });
+                });
+
+                if state.is_open() {
+                    ui.add_space(6.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(8.0);
+                    add_contents(ui);
+                }
+            });
+        });
+
+    state.store(ui.ctx());
+    state.is_open()
+}
+
+/// Bulk-expands or collapses a group of `collapsible_section` cards cleanly in 1 click.
+pub fn set_collapsible_sections_open(ctx: &egui::Context, id_salts: &[&str], open: bool) {
+    for salt in id_salts {
+        let id = egui::Id::new(*salt);
+        let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
+        st.set_open(open);
+        st.store(ctx);
+    }
+}
+
 /// XyzCode Monochrome Primary CTA (`#E6E6E6` fill + `#141414` text in dark; `#171717` + `#FAFAFA` in light).
 pub fn btn_primary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     btn_primary_kbd(ui, p, label, None, true)

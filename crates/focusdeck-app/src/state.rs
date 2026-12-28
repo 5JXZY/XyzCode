@@ -233,8 +233,13 @@ pub(crate) struct FocusDeckApp {
     pub(crate) bank_var_values: HashMap<String, String>,
     pub(crate) bank_selected_bundle: Vec<String>,
     pub(crate) bank_rev_open_id: Option<String>,
-    // v3.1 Bank 3.0 Epistemic Brain UI state
+    // v3.1 Bank 3.0 Epistemic Brain & v3.4 Cognitive Lens UI state
     pub(crate) bank_show_epistemic: bool,
+    pub(crate) bank_show_lenses: bool,
+    pub(crate) lens_hint_dismissed_key: String,
+    pub(crate) compound_title_input: String,
+    pub(crate) compound_content_input: String,
+    pub(crate) compound_lens_id: String,
     pub(crate) ep_retain_input: String,
     pub(crate) ep_retain_type_idx: usize,
     pub(crate) ep_directive_title: String,
@@ -382,7 +387,7 @@ impl FocusDeckApp {
                 Some("goldmines") => MainTab::Goldmines,
                 Some("workflows") => MainTab::Workflows,
                 Some("notify") => MainTab::Notify,
-                Some("brain") => MainTab::Bank,
+                Some("brain") | Some("lenses") => MainTab::Bank,
                 Some("providers") => MainTab::Providers,
                 Some("bank") => MainTab::Bank,
                 Some("gateway") => MainTab::Gateway,
@@ -716,6 +721,11 @@ impl FocusDeckApp {
             bank_selected_bundle: Vec::new(),
             bank_rev_open_id: None,
             bank_show_epistemic: snap_brain,
+            bank_show_lenses: std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() == Some("lenses"),
+            lens_hint_dismissed_key: String::new(),
+            compound_title_input: String::new(),
+            compound_content_input: String::new(),
+            compound_lens_id: "compound".into(),
             ep_retain_input: String::new(),
             ep_retain_type_idx: 2,
             ep_directive_title: String::new(),
@@ -894,6 +904,32 @@ impl FocusDeckApp {
             "/brain" => {
                 self.tab = MainTab::Bank;
                 self.bank_show_epistemic = true;
+                self.bank_show_lenses = false;
+                true
+            }
+            "/lens" | "/lenses" | "/思维" => {
+                let arg = parts.collect::<Vec<_>>().join(" ");
+                let trimmed = arg.trim();
+                if trimmed.is_empty() {
+                    self.tab = MainTab::Bank;
+                    self.bank_show_lenses = true;
+                    self.bank_show_epistemic = false;
+                } else if matches!(trimmed, "off" | "clear" | "关" | "清除") {
+                    let _ = self.orch.set_turn_cognitive_lens(None);
+                    self.set_toast("已清除本轮思维透镜");
+                } else if let Some(l) = focusdeck_core::cognitive_lens::find_lens_by_id(trimmed) {
+                    let _ = self.orch.set_turn_cognitive_lens(Some(l.id));
+                    self.set_toast(format!("已启用本轮思维透镜：{}（{}）", l.name, l.motto));
+                } else {
+                    self.set_toast(format!("未识别思维透镜「{}」，可输入 /lens 打开图鉴", trimmed));
+                }
+                true
+            }
+            "/第一性" | "/费曼" | "/奥卡姆" | "/金字塔" | "/二八" | "/mvp" | "/盲审" | "/消融" | "/复利" => {
+                if let Some(l) = focusdeck_core::cognitive_lens::find_lens_by_id(cmd) {
+                    let _ = self.orch.set_turn_cognitive_lens(Some(l.id));
+                    self.set_toast(format!("已启用本轮思维透镜：{} — {}", l.name, l.motto));
+                }
                 true
             }
             "/archeology" => {

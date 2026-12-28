@@ -624,6 +624,14 @@ impl FocusOrchestrator {
                 }
                 cap_section.push_str(&epistemic_block);
             }
+            // XyzCode Cognitive Lens (max 2 principles) + Personal Compound Handbook
+            let lens_block = self.cognitive_lens_prompt_section();
+            if !lens_block.is_empty() {
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&lens_block);
+            }
             let hc_refs: Vec<&str> = prof.hard_constraints.iter().map(String::as_str).collect();
             let sys_prompt = build_coordinator_system_prompt(mode, &cwd, &prof.name, &hc_refs, &cap_section, &ledger, &dead_ends, &recall_hits);
 

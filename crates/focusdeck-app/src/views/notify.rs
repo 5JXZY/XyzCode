@@ -4,9 +4,9 @@
 use crate::state::FocusDeckApp;
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_secondary, btn_tone, hairline_divider, kpi_tile,
-    page_header, pill_badge, studio_text_input, studio_toggle_row, surface_card, truncate_chars,
-    Tone,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, btn_tone, collapsible_section,
+    hairline_divider, kpi_tile, page_header, pill_badge, set_collapsible_sections_open,
+    studio_text_input, studio_toggle_row, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
 use focusdeck_core::notify::{all_channel_specs, send_channel_message, NotifyEventKind};
@@ -25,12 +25,26 @@ impl FocusDeckApp {
         let channels = self.orch.store.list_notify_channels();
         let enabled_chs = channels.iter().filter(|c| c.enabled).count();
 
+        let notify_sections: &[&str] = &[
+            "xyz_ntf_inbox",
+            "xyz_ntf_policy",
+            "xyz_ntf_active_chs",
+            "xyz_ntf_add_ch",
+        ];
         page_header(
             ui,
             p,
             "消息提醒中心",
-            "站内实时通知箱 · GitHub PR/Issue 智能防漏雷达 · 免打扰时段 · 14 开放渠道双向推送",
+            "站内实时通知箱 · GitHub PR/Issue 防漏雷达 · 免打扰策略 · 14 开放渠道（按类折叠）",
             |ui| {
+                if !self.notify_show_github {
+                    if btn_ghost(ui, p, "全部收起").clicked() {
+                        set_collapsible_sections_open(ui.ctx(), notify_sections, false);
+                    }
+                    if btn_ghost(ui, p, "全部展开").clicked() {
+                        set_collapsible_sections_open(ui.ctx(), notify_sections, true);
+                    }
+                }
                 if btn_primary(ui, p, "全链路自测").clicked() {
                     let rec = self.orch.dispatch_notification(
                         NotifyEventKind::SystemTest,
@@ -111,16 +125,10 @@ impl FocusDeckApp {
 
                 ui.columns(2, |cols| {
                     // ================================================================
-                    // LEFT COLUMN: Event Routing & Quiet Hours + In-App Inbox
+                    // LEFT COLUMN: In-App Inbox (Open) + Event Routing & Quiet Hours (Folded)
                     // ================================================================
-                    surface_card(&mut cols[0], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("提醒路由与免打扰策略").color(p.fg).strong().size(13.6));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "即时落盘生效", Tone::Success);
-                            });
-                        });
-                        ui.add_space(6.0);
+                    let policy_badge = if pol.quiet_hours_enabled { "含免打扰" } else { "即时生效" };
+                    collapsible_section(&mut cols[0], p, notify_sections[1], "一、提醒路由与免打扰策略", policy_badge, Tone::Success, false, |ui| {
 
                         let mut dirty = false;
                         if studio_toggle_row(ui, p, "系统原生桌面弹窗", "任务待拍板或高危拦截时弹出 Windows Toast 通知", &mut pol.desktop_popup_enabled) {
@@ -166,12 +174,22 @@ impl FocusDeckApp {
 
                     cols[0].add_space(10.0);
 
-                    surface_card(&mut cols[0], p, |ui| {
+                    let inbox_badge = if unread_n > 0 {
+                        format!("{} 未读 / 共 {}", unread_n, inbox.len())
+                    } else {
+                        format!("共 {} 条", inbox.len())
+                    };
+                    collapsible_section(
+                        &mut cols[0],
+                        p,
+                        notify_sections[0],
+                        "二、站内通知收件箱",
+                        &inbox_badge,
+                        if unread_n > 0 { Tone::Orange } else { Tone::Neutral },
+                        true,
+                        |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("站内通知收件箱").color(p.fg).strong().size(13.6));
-                            if unread_n > 0 {
-                                pill_badge(ui, p, &format!("{} 未读", unread_n), Tone::Orange);
-                            }
+                            ui.label(RichText::new("站内实时提醒与派发回执").color(p.fg_muted).size(11.4));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if !inbox.is_empty() && btn_ghost(ui, p, "清空").clicked() {
                                     let _ = self.orch.clear_notifications();
@@ -238,17 +256,10 @@ impl FocusDeckApp {
                     });
 
                     // ================================================================
-                    // RIGHT COLUMN: 14 Open-API Channel Builder + Active Channels List
+                    // RIGHT COLUMN: 14 Open-API Channel Builder (Folded) + Active Channels (Open)
                     // ================================================================
                     let specs = all_channel_specs();
-                    surface_card(&mut cols[1], p, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("接入外部提醒渠道 (14 个开放接口)").color(p.fg).strong().size(13.6));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                pill_badge(ui, p, "HMAC 签名", Tone::Brand);
-                            });
-                        });
-                        ui.add_space(6.0);
+                    collapsible_section(&mut cols[1], p, notify_sections[3], "三、接入外部提醒渠道 (14 开放接口)", "HMAC 签名", Tone::Brand, false, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for (i, sp) in specs.iter().enumerate() {
                                 let label = if sp.supports_two_way {
@@ -296,9 +307,17 @@ impl FocusDeckApp {
 
                     cols[1].add_space(10.0);
 
-                    surface_card(&mut cols[1], p, |ui| {
+                    collapsible_section(
+                        &mut cols[1],
+                        p,
+                        notify_sections[2],
+                        "四、已接入外部渠道",
+                        &format!("{} 启用 / 共 {}", enabled_chs, channels.len()),
+                        if enabled_chs > 0 { Tone::Success } else { Tone::Neutral },
+                        true,
+                        |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("已接入渠道 ({})", channels.len())).color(p.fg).strong().size(13.6));
+                            ui.label(RichText::new("支持单渠道测试、暂停或全渠道广播").color(p.fg_muted).size(11.4));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 if enabled_chs > 0 && btn_secondary(ui, p, "广播测试全部渠道").clicked() {
                                     let active_list: Vec<_> = channels.iter().filter(|c| c.enabled).cloned().collect();

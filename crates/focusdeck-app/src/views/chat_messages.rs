@@ -413,6 +413,39 @@ impl FocusDeckApp {
                             self.send_chat_async(prev_q, ctx);
                         }
                     }
+                    if !is_busy && btn_ghost(ui, p, "费曼重讲")
+                        .on_hover_text("用大白话不堆术语重新讲清上方逻辑，揪出隐藏坑")
+                        .clicked()
+                    {
+                        let _ = self.orch.set_turn_cognitive_lens(Some("feynman"));
+                        if let Some(l) = focusdeck_core::cognitive_lens::find_lens_by_id("feynman") {
+                            self.chat_input = l.quick_action_prompt.to_string();
+                            self.set_toast("已开启「费曼学习法」并填入大白话检验指令");
+                        }
+                    }
+                    if !is_busy && btn_ghost(ui, p, "奥卡姆瘦身")
+                        .on_hover_text("检查是否有冗余抽象、可复用现成实现或可删减的改动")
+                        .clicked()
+                    {
+                        let _ = self.orch.set_turn_cognitive_lens(Some("occams_razor"));
+                        if let Some(l) = focusdeck_core::cognitive_lens::find_lens_by_id("occams_razor") {
+                            self.chat_input = l.quick_action_prompt.to_string();
+                            self.set_toast("已开启「奥卡姆剃刀」并填入精简自检指令");
+                        }
+                    }
+                    if !is_busy && btn_ghost(ui, p, "隔离盲审")
+                        .on_hover_text("在 /side 零污染独立窗口不看原结论做交叉验证盲审")
+                        .clicked()
+                    {
+                        let _ = self.orch.set_turn_cognitive_lens(Some("cross_validation"));
+                        self.show_side_drawer = true;
+                        let snippet: String = m.content.chars().take(1200).collect();
+                        let q = format!(
+                            "【交叉验证·独立盲审】请完全独立地审查以下结论与改动，不要顺着原结论附和，重点挑出隐藏缺陷、边界遗漏和冗余抽象：\n\n{}",
+                            snippet
+                        );
+                        self.ask_side_async(q, ctx);
+                    }
                     let hit_limit = m.turn_metrics.as_ref().map(|tm| tm.hit_step_limit).unwrap_or(false)
                         || m.content.contains("手动停止生成")
                         || m.content.contains("步数上限");
