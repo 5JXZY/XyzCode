@@ -3463,9 +3463,9 @@ fn test_v30_universal_mindread_workbench_e2e() {
     let ws = make_temp_dir("xyz_v30_mindread_ws");
     let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
 
-    // 1. All 26 curated professions have unique IDs & complete adaptive schemas
+    // 1. All 27 curated professions (including flagship `ai_video`) have unique IDs & complete adaptive schemas
     let profs = all_professions();
-    assert_eq!(profs.len(), 26);
+    assert_eq!(profs.len(), 27);
     let mut ids = HashSet::new();
     for pr in profs {
         assert!(ids.insert(pr.id), "duplicate profession id: {}", pr.id);
@@ -5396,6 +5396,92 @@ fn test_v35_domain_vocab_all_professions_wireframe_compose_and_vernacular_upgrad
     assert!(saved.shortcut.starts_with("pro-"));
     assert!(saved.content.contains("Bento Grid"));
     assert!(orch.search_bank_entries("Bento", 5).iter().any(|e| e.id == saved.id));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}
+
+
+#[test]
+fn test_v35_ai_video_and_universal_deliverable_engine() {
+    use crate::domain_deliverable::{
+        compile_shot_prompt, export_batch_prompts_markdown, export_storyboard_srt, export_table_csv,
+        lint_domain_output, LintSeverity,
+    };
+    use crate::domain_vocab::{compose_pro_prompt_spec_with_target, resolve_domain_vocab};
+    use crate::professions::ProfessionDomain;
+
+    let state = make_temp_dir("xyz_v35_deliv_state");
+    let ws = make_temp_dir("xyz_v35_deliv_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Flagship `ai_video` profession + Target Dialects + Anchor Bible persistence
+    let _ = orch.set_profession_id("ai_video");
+    let kit = orch.active_domain_vocab();
+    assert_eq!(kit.kit_id, "ai_video_studio");
+    assert_eq!(kit.button_label, "AI视频积木");
+    assert!(kit.targets.len() >= 4);
+
+    let spec = compose_pro_prompt_spec_with_target(&kit, &["aiv_5s".into(), "aiv_dna".into()], Some("kling_i2v"));
+    assert!(spec.contains("目标方言 · 可灵/即梦 I2V"));
+    assert!(spec.contains("DNA"));
+
+    orch.set_anchor_bible("24yo Asian woman, beige trench coat, 35mm Kodak film look").unwrap();
+    assert!(orch.get_anchor_bible().contains("beige trench coat"));
+
+    // 2. 0-Token Cross-Industry Linter across AI Video, Legal, Growth & Frontend
+    let vid_hits = orch.lint_active_domain_output("| S01 | 14s | 环绕镜头 | 提示词：雨夜霓虹 |");
+    assert!(vid_hits.iter().any(|h| h.code == "VIDEO_SHOT_TOO_LONG" && h.severity == LintSeverity::High));
+    assert!(vid_hits.iter().any(|h| h.code == "AI_VIDEO_MISSING_NEGATIVE"));
+
+    let law_hits = lint_domain_output("lawyer", ProfessionDomain::LegalCompliance, "乙方应尽快交付并承担甲方全部间接损失。");
+    assert!(law_hits.iter().any(|h| h.code == "LEGAL_VAGUE_TERM"));
+    assert!(law_hits.iter().any(|h| h.code == "LEGAL_UNCAPPED_LIABILITY"));
+
+    let gr_hits = lint_domain_output("growth", ProfessionDomain::GrowthOps, "全网第一神器，100%有效立竿见影！");
+    assert!(gr_hits.iter().any(|h| h.code == "GROWTH_AD_LAW_SUPERLATIVE"));
+
+    let ui_hits = lint_domain_output("frontend", ProfessionDomain::Engineering, "帮我生成一个列表页面组件 tsx 代码");
+    assert!(ui_hits.iter().any(|h| h.code == "UI_MISSING_STATES"));
+
+    // 3. Deterministic Shot Prompt Compiler + .srt + UTF-8 BOM .csv + Batch Markdown Export
+    let headers = vec!["镜号".into(), "时长".into(), "画面".into(), "台词".into()];
+    let rows = vec![
+        vec!["S01".into(), "5s".into(), "雨滴滑落伞檐".into(), "信号终于接通".into()],
+        vec!["S02".into(), "4s".into(), "主角回头微笑".into(), "欢迎回来".into()],
+    ];
+    let compiled = compile_shot_prompt(&headers, &rows[0], Some("mj_keyframe"), &orch.get_anchor_bible());
+    assert!(compiled.contains("beige trench coat"));
+    assert!(compiled.contains("--ar 16:9"));
+
+    let srt = export_storyboard_srt(&headers, &rows);
+    assert!(srt.contains("00:00:00,000 --> 00:00:05,000"));
+    assert!(srt.contains("00:00:05,000 --> 00:00:09,000"));
+    assert!(srt.contains("信号终于接通"));
+
+    let csv = export_table_csv(&headers, &rows);
+    assert!(csv.starts_with('\u{FEFF}'));
+    assert!(csv.contains("镜号,时长,画面,台词"));
+
+    let batch = export_batch_prompts_markdown(&headers, &rows, Some("kling_i2v"), &orch.get_anchor_bible());
+    assert!(batch.contains("## Shot #01") && batch.contains("## Shot #02"));
+
+    let exported_path = orch.export_deliverable_file("subtitles.srt", &srt).unwrap();
+    assert!(exported_path.is_file());
+
+    // 4. Every profession domain has at least 2 target dialects
+    for (pid, dom) in [
+        ("ai_video", ProfessionDomain::VideoCreative),
+        ("frontend", ProfessionDomain::Engineering),
+        ("fullstack", ProfessionDomain::Engineering),
+        ("lawyer", ProfessionDomain::LegalCompliance),
+        ("finance", ProfessionDomain::FinanceAnalysis),
+        ("growth", ProfessionDomain::GrowthOps),
+        ("pm", ProfessionDomain::WritingProduct),
+    ] {
+        let dk = resolve_domain_vocab(pid, dom);
+        assert!(dk.targets.len() >= 2, "kit {} should have target dialects", dk.kit_id);
+    }
 
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);

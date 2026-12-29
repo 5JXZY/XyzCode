@@ -290,9 +290,11 @@ impl FocusDeckApp {
                 + (if self.lens_popover_ablation_line.is_some() { 26.0 } else { 0.0 });
             416.0 + extra
         } else if self.show_composer_vocab {
-            let slot_cnt = self.orch.active_domain_vocab().items_in_slot(self.vocab_active_slot).len();
+            let kit = self.orch.active_domain_vocab();
+            let slot_cnt = kit.items_in_slot(self.vocab_active_slot).len();
             let rows = slot_cnt.div_ceil(2).max(1) as f32;
-            204.0 + rows * 60.0
+            let target_h = if kit.targets.is_empty() { 0.0 } else { 38.0 };
+            212.0 + target_h + rows * 60.0
         } else if self.show_composer_attach {
             38.0
         } else {

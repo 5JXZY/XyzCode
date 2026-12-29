@@ -11,7 +11,9 @@ use crate::widgets::{
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
-use focusdeck_core::domain_vocab::{compose_pro_prompt_spec, VocabSlot, WireframeGlyph};
+use focusdeck_core::domain_vocab::{
+    compose_pro_prompt_spec_with_target, VocabSlot, WireframeGlyph,
+};
 
 /// Paints a crisp 30×22 miniature architectural/UI wireframe thumbnail so beginners SEE every concept!
 pub fn paint_wireframe_glyph(
@@ -273,8 +275,13 @@ impl FocusDeckApp {
             return;
         }
         let kit = self.orch.active_domain_vocab();
-        // Self-sanitize stale IDs whenever user switches profession so badge count & insert never drift!
+        // Self-sanitize stale IDs & target dialect whenever user switches profession!
         self.vocab_selected_ids.retain(|id| kit.find_item(id).is_some());
+        if let Some(ref tid) = self.vocab_target_id {
+            if kit.find_target(tid).is_none() {
+                self.vocab_target_id = None;
+            }
+        }
         let active_slot = self.vocab_active_slot;
         let slot_items = kit.items_in_slot(active_slot);
 
@@ -336,7 +343,40 @@ impl FocusDeckApp {
                             }
                         });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(5.0);
+
+                    // Row 1.5: Target Dialect / Output Engine Pill Strip (e.g. 可灵/即梦 I2V · Veo/Sora · MJ 首帧 | React · Vue3 | 商业平衡 · 红圈防卫)
+                    if !kit.targets.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                            ui.label(RichText::new("目标输出:").color(p.fg_subtle).size(10.5));
+                            for td in kit.targets {
+                                let is_t = self.vocab_target_id.as_deref() == Some(td.id);
+                                let btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new(td.label)
+                                            .color(if is_t { p.accent_fg } else { p.fg_muted })
+                                            .size(10.4),
+                                    )
+                                    .fill(if is_t { p.accent_surface } else { p.tab_strip })
+                                    .stroke(if is_t {
+                                        Stroke::new(1.0_f32, p.accent_border)
+                                    } else {
+                                        Stroke::NONE
+                                    })
+                                    .corner_radius(CornerRadius::same(6)),
+                                );
+                                if btn
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(td.directive)
+                                    .clicked()
+                                {
+                                    self.vocab_target_id = if is_t { None } else { Some(td.id.to_string()) };
+                                }
+                            }
+                        });
+                        ui.add_space(5.0);
+                    }
 
                     // Row 2: 2-Column Visual Wireframe Selectable Grid (renders all 2–6 cards cleanly without scroll clipping!)
                     let mut hovered_id: Option<String> = None;
@@ -374,10 +414,13 @@ impl FocusDeckApp {
                                                         });
                                                     }
                                                 });
-                                                ui.label(
-                                                    RichText::new(truncate_chars(it.plain_zh, 26))
-                                                        .color(p.fg_muted)
-                                                        .size(10.3),
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(it.plain_zh)
+                                                            .color(p.fg_muted)
+                                                            .size(10.3),
+                                                    )
+                                                    .truncate(),
                                                 );
                                             });
                                         });
@@ -433,19 +476,23 @@ impl FocusDeckApp {
                     ui.add_space(6.0);
 
                     // Row 4: Action Footer (Insert to Composer / Save to Context Bank / Clear)
-                    let sel_cnt = self.vocab_selected_ids.len();
+                    let sel_cnt = self.vocab_selected_ids.len() + usize::from(self.vocab_target_id.is_some());
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(if sel_cnt == 0 {
-                                "像点菜一样多选上方积木，自动拼成专业规格句"
+                                "选目标方言或点选积木，自动拼成可直接出活的行家规格"
                             } else {
-                                "已选积木可一键插入输入框，或存入上下文银行永久复用"
+                                "已选积木与方言可一键插入输入框，或存入上下文银行复用"
                             })
                             .color(p.fg_subtle)
                             .size(10.6),
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            let spec_block = compose_pro_prompt_spec(&kit, &self.vocab_selected_ids);
+                            let spec_block = compose_pro_prompt_spec_with_target(
+                                &kit,
+                                &self.vocab_selected_ids,
+                                self.vocab_target_id.as_deref(),
+                            );
                             if sel_cnt > 0 && !spec_block.is_empty() {
                                 if btn_accent(ui, p, &format!("插入输入框 ({})", sel_cnt)).clicked() {
                                     self.vocab_undo_backup = Some(self.chat_input.clone());
@@ -455,7 +502,7 @@ impl FocusDeckApp {
                                         self.chat_input.push_str(&spec_block);
                                     }
                                     self.show_composer_vocab = false;
-                                    self.set_toast(format!("已插入 {} 块「{}」专业规格！", sel_cnt, kit.button_label));
+                                    self.set_toast(format!("已插入 {} 项「{}」行家规格！", sel_cnt, kit.button_label));
                                 }
                                 if btn_secondary(ui, p, "存为快捷词")
                                     .on_hover_text("保存到上下文银行，以后任意会话敲 #快捷词 即可秒调出")
@@ -468,6 +515,7 @@ impl FocusDeckApp {
                                 }
                                 if btn_ghost(ui, p, "清空").clicked() {
                                     self.vocab_selected_ids.clear();
+                                    self.vocab_target_id = None;
                                 }
                             }
                         });

@@ -285,9 +285,13 @@ pub(crate) struct FocusDeckApp {
     pub(crate) show_composer_vocab: bool,
     pub(crate) vocab_active_slot: focusdeck_core::domain_vocab::VocabSlot,
     pub(crate) vocab_selected_ids: Vec<String>,
+    pub(crate) vocab_target_id: Option<String>,
     pub(crate) vocab_hover_id: Option<String>,
     pub(crate) vocab_undo_backup: Option<String>,
     pub(crate) vocab_hint_dismissed_key: String,
+    pub(crate) anchor_bible_draft: String,
+    pub(crate) anchor_bible_editing: bool,
+    pub(crate) anchor_bible_prof_id: String,
     pub(crate) lens_popover_scenario: Option<String>,
     pub(crate) lens_popover_hover_id: Option<String>,
     pub(crate) lens_popover_quick_compound: bool,
@@ -378,9 +382,10 @@ impl FocusDeckApp {
         let snap_review_env = std::env::var("FOCUSDECK_SNAPSHOT_REVIEW").ok().as_deref() == Some("1");
         let snap_redline_env = std::env::var("FOCUSDECK_SNAPSHOT_REDLINE").ok().as_deref() == Some("1");
         let snap_story_env = std::env::var("FOCUSDECK_SNAPSHOT_STORYBOARD").ok().as_deref() == Some("1");
+        let snap_ai_video = std::env::var("FOCUSDECK_SNAPSHOT_AI_VIDEO").ok().as_deref() == Some("1");
         let snap_insp_env = std::env::var("FOCUSDECK_SNAPSHOT_INSP").ok().as_deref() == Some("1")
             || std::env::var("FOCUSDECK_SNAPSHOT_INSP").ok().as_deref() == Some("memory");
-        let default_open_diff = demo_agy || snap_review_env || snap_redline_env || snap_story_env;
+        let default_open_diff = demo_agy || snap_review_env || snap_redline_env || snap_story_env || snap_ai_video;
         let saved_diff = orch
             .store
             .get_meta("ui_split_diff_open")
@@ -664,17 +669,57 @@ impl FocusDeckApp {
         if snap_redline {
             let _ = orch.switch_profession_with_mind_graph("legal");
             orch.set_pii_shield_enabled(true);
+        } else if snap_ai_video {
+            let _ = orch.switch_profession_with_mind_graph("ai_video");
+            let _ = orch.set_anchor_bible("24yo Asian woman, shoulder-length black wavy hair, beige trench coat, rain-slick neon alley, 35mm Kodak film look");
+            use focusdeck_core::types::ChatMessage;
+            let _ = orch.store.append_message(&ChatMessage {
+                id: "msg_aiv_demo_u".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 10,
+                role: "user".into(),
+                content: "帮我拆一套雨夜独行科幻短片的 4 镜 AI 视频分镜，适配可灵 I2V".into(),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: None,
+                reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
+                compacted: false,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            });
+            let _ = orch.store.append_message(&ChatMessage {
+                id: "msg_aiv_demo_a".into(),
+                session_id: COORDINATOR_SESSION_ID.into(),
+                turn: 11,
+                role: "assistant".into(),
+                content: "已结合角色 DNA 锁定圣经生成 4 镜可灵/即梦 I2V 分镜表：\n\n| 镜号 | 时长 | 景别与运镜 | 画面动作与光影 | 台词与音效 |\n| --- | --- | --- | --- | --- |\n| S01 | 5s | 特写 · 缓推 Dolly-in | 雨滴滑落透明伞檐，青橙霓虹映在主角眼眸 | 旁白：雨夜第三分钟，信号终于接通 |\n| S02 | 5s | 中景 · 侧跟拍 Tracking | 主角拉紧米白风衣穿过湿润反光巷道，水花飞溅 | 环境音：远处列车低鸣与密集雨声 |\n| S03 | 12s | 全景 · 环绕 Orbit | 全息投影路牌亮起，主角缓缓抬头凝视空中光柱 | 旁白：欢迎回到 2049 记忆终端 |\n| S04 | 4s | 极特写 · 定格 | 指尖轻触悬空微光晶体，暖金色光芒照亮发丝 | 音效：清脆晶体共鸣声收尾 |\n".into(),
+                mode: InteractionMode::Steward,
+                tool_calls: vec![],
+                dispatched_task_ids: vec![],
+                model_label: Some("XyzCode Studio".into()),
+                reasoning_summary: None,
+                plan_steps: vec![],
+                artifacts: vec![],
+                turn_metrics: None,
+                compacted: false,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            });
         } else if snap_storyboard {
             let _ = orch.switch_profession_with_mind_graph("director");
         }
         let init_prof = orch.resolved_profession();
         let init_canvas = if snap_redline {
             WorkspaceCanvasKind::RedlineDoc
-        } else if snap_storyboard {
+        } else if snap_storyboard || snap_ai_video {
             WorkspaceCanvasKind::Storyboard
         } else {
             init_prof.canvas_kind
         };
+        let init_anchor_bible = orch.get_anchor_bible();
+        let init_anchor_prof = init_prof.id.clone();
         let (init_redline_old, init_redline_new) = if snap_redline {
             (
                 "第8.2条 违约金：乙方违约须赔付合同总额50%违约金，并承担甲方全部间接损失。\n第11.1条 管辖：争议由甲方所在地法院管辖。".into(),
@@ -899,16 +944,22 @@ impl FocusDeckApp {
             show_expert_strip: false,
             show_composer_attach: false,
             show_composer_lenses: std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1"),
-            show_composer_vocab: snap_vocab,
+            show_composer_vocab: snap_vocab || snap_ai_video,
             vocab_active_slot: focusdeck_core::domain_vocab::VocabSlot::Component,
-            vocab_selected_ids: if snap_vocab {
+            vocab_selected_ids: if snap_ai_video {
+                vec!["aiv_5s".into(), "aiv_dna".into(), "aiv_i2v".into(), "aiv_neg".into()]
+            } else if snap_vocab {
                 vec!["fe_bento".into(), "fe_cmdk".into(), "fe_seg".into(), "fe_ref_apple".into()]
             } else {
                 Vec::new()
             },
+            vocab_target_id: if snap_ai_video { Some("kling_i2v".into()) } else { None },
             vocab_hover_id: None,
             vocab_undo_backup: None,
             vocab_hint_dismissed_key: String::new(),
+            anchor_bible_draft: init_anchor_bible,
+            anchor_bible_editing: false,
+            anchor_bible_prof_id: init_anchor_prof,
             lens_popover_scenario: if std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1") {
                 Some("debug".into())
             } else {

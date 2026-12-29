@@ -410,8 +410,43 @@ pub fn handle_vocab_cmd(orch: &FocusOrchestrator, args: &[String]) {
                 None => println!("当前草稿未命中口语模糊词（或已包含行家规格），当前职业词典：{}", kit.title),
             }
         }
+        "lint" => {
+            let sample = args[2..].join(" ");
+            let hits = orch.lint_active_domain_output(&sample);
+            if hits.is_empty() {
+                println!("✓ 0-Token 行业质检通过（0 条告警）");
+            } else {
+                println!("⚠ 命中 {} 条行业红线提醒：", hits.len());
+                for h in hits {
+                    println!("  - [{}] {} → {}", h.code, h.title, h.fix_hint);
+                }
+            }
+        }
+        "bible" => {
+            let act = args.get(2).map(String::as_str).unwrap_or("get");
+            let meta = orch.active_anchor_bible_meta();
+            match act {
+                "set" => {
+                    let val = args[3..].join(" ");
+                    let _ = orch.set_anchor_bible(&val);
+                    println!("✓ 已锁定「{}」：{}", meta.title, val);
+                }
+                "clear" => {
+                    let _ = orch.set_anchor_bible("");
+                    println!("✓ 已清空当前职业的锁定圣经");
+                }
+                _ => {
+                    let cur = orch.get_anchor_bible();
+                    println!("=== {} ===\n{}", meta.title, if cur.is_empty() { "（未锁定，可用 `xyzcode vocab bible set <内容>` 锁定）" } else { &cur });
+                }
+            }
+        }
         _ => {
-            println!("{}（共 {} 块行家积木）", kit.title, kit.items.len());
+            println!("{}（共 {} 块积木 · {} 种目标方言）", kit.title, kit.items.len(), kit.targets.len());
+            if !kit.targets.is_empty() {
+                let ts: Vec<&str> = kit.targets.iter().map(|t| t.label).collect();
+                println!("目标输出方言: {}", ts.join(" | "));
+            }
             for slot in focusdeck_core::domain_vocab::VocabSlot::ALL {
                 println!("\n[{}]", kit.slot_labels[slot.index()]);
                 for it in kit.items_in_slot(slot) {

@@ -15,7 +15,7 @@ use focusdeck_core::mind_read::{compute_redline_lines, extract_markdown_table, R
 use focusdeck_core::oracle::MoveCondition;
 use focusdeck_core::professions::{all_professions, ProfessionDomain, WorkspaceCanvasKind};
 use focusdeck_core::tools::{
-    desktop::{paste_clipboard_image_attachment, reveal_in_file_manager},
+    desktop::reveal_in_file_manager,
     load_image_attachment,
 };
 use focusdeck_core::types::COORDINATOR_SESSION_ID;
@@ -422,7 +422,7 @@ impl FocusDeckApp {
         ui.add_space(4.0);
     }
 
-    /// 3. Adaptive Profession Right-Pane Canvas (Redline 红蓝对照 · Storyboard 分镜 & Moodboard · Decision Matrix)
+    /// 3. Adaptive Profession Right-Pane Canvas — cleanly decomposed into Anchor Bible + Linter + 3 Focused Canvases!
     pub(super) fn render_adaptive_right_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -432,374 +432,543 @@ impl FocusDeckApp {
         pane_h: f32,
     ) {
         let prof = self.orch.resolved_profession();
-        let scroll_h = (pane_h - 90.0).max(160.0);
+        let latest_ai = self
+            .orch
+            .store
+            .list_messages(COORDINATOR_SESSION_ID, true, 30)
+            .into_iter()
+            .rev()
+            .find(|m| m.role == "assistant" && m.id != "msg_welcome_0");
+        let latest_text = latest_ai.as_ref().map(|m| m.content.as_str()).unwrap_or("");
+
         Frame::NONE
             .inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 10 })
             .show(ui, |ui| {
                 ui.set_width((pane_w - 28.0).max(180.0));
+                // Unified Top Bar across ALL non-code canvases: Pinned Anchor Bible + 0-Token Domain Quality Linter!
+                let top_used = self.render_canvas_anchor_bible_and_lint(ui, p, &prof.id, latest_text);
+                let scroll_h = (pane_h - 104.0 - top_used).max(140.0);
+
                 match self.right_canvas_mode {
-                    WorkspaceCanvasKind::RedlineDoc => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            pill_badge(ui, p, "Redline 红蓝修订对照", Tone::Brand);
-                            if btn_secondary(ui, p, "载入最新 AI 稿为新版").clicked() {
-                                if let Some(last_ai) = self
-                                    .orch
-                                    .store
-                                    .list_messages(COORDINATOR_SESSION_ID, true, 40)
-                                    .into_iter()
-                                    .rev()
-                                    .find(|m| m.role == "assistant" && m.id != "msg_welcome_0")
-                                {
-                                    if self.redline_old_text.trim().is_empty() {
-                                        self.redline_old_text = self.redline_new_text.clone();
-                                    }
-                                    self.redline_new_text = last_ai.content;
-                                    self.set_toast("已将最新 AI 输出载入 Redline 新版区");
-                                } else {
-                                    self.set_toast("暂无可载入的 AI 回复");
-                                }
-                            }
-                            if btn_ghost(ui, p, "设新版为底稿").clicked() {
-                                self.redline_old_text = self.redline_new_text.clone();
-                                self.set_toast("已将当前新版锁定为对比底稿 (V1)");
-                            }
-                            if btn_accent(ui, p, "导出 HTML/PDF")
-                                .on_hover_text("生成带精美排版的独立 HTML5 文档，浏览器按 Ctrl+P 即可存高清 PDF")
-                                .clicked()
-                            {
-                                let body = if self.redline_new_text.trim().is_empty() {
-                                    &self.redline_old_text
-                                } else {
-                                    &self.redline_new_text
-                                };
-                                match self.orch.export_artifact_as_html(&format!("{}-交付稿", prof.name), body) {
-                                    Ok(path) => {
-                                        let _ = reveal_in_file_manager(std::path::Path::new(&path));
-                                        self.set_toast(format!("已导出排版交付稿：{}", path));
-                                    }
-                                    Err(e) => self.set_toast(e.to_string()),
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("v3_redline_scroll")
-                            .max_height(scroll_h)
-                            .show(ui, |ui| {
-                                ui.columns(2, |cols| {
-                                    cols[0].label(RichText::new("旧版底稿 (V1)").color(p.fg_muted).strong().size(11.0));
-                                    cols[0].add_space(3.0);
-                                    Frame::NONE
-                                        .fill(p.input_bg)
-                                        .corner_radius(CornerRadius::same(8))
-                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                        .inner_margin(Margin::symmetric(8, 6))
-                                        .show(&mut cols[0], |ui| {
-                                            ui.add(
-                                                egui::TextEdit::multiline(&mut self.redline_old_text)
-                                                    .frame(false)
-                                                    .desired_rows(4)
-                                                    .desired_width(f32::INFINITY)
-                                                    .font(egui::FontId::proportional(11.4))
-                                                    .hint_text("粘贴或拖入 .docx 原始合同 / 剧本初稿..."),
-                                            );
-                                        });
-                                    cols[1].label(RichText::new("AI 修订版 (V2)").color(p.fg_muted).strong().size(11.0));
-                                    cols[1].add_space(3.0);
-                                    Frame::NONE
-                                        .fill(p.input_bg)
-                                        .corner_radius(CornerRadius::same(8))
-                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                        .inner_margin(Margin::symmetric(8, 6))
-                                        .show(&mut cols[1], |ui| {
-                                            ui.add(
-                                                egui::TextEdit::multiline(&mut self.redline_new_text)
-                                                    .frame(false)
-                                                    .desired_rows(4)
-                                                    .desired_width(f32::INFINITY)
-                                                    .font(egui::FontId::proportional(11.4))
-                                                    .hint_text("点击上方「载入最新 AI 稿」自动比对增删红蓝线..."),
-                                            );
-                                        });
-                                });
-                                ui.add_space(8.0);
-                                hairline_divider(ui, p);
-                                ui.add_space(6.0);
-                                let lines = compute_redline_lines(&self.redline_old_text, &self.redline_new_text);
-                                if lines.is_empty() {
-                                    ui.label(
-                                        RichText::new("拖入 .docx / 粘贴原文并载入 AI 修订稿，此处自动渲染逐段红蓝增删对照，支持点选某行一键发批注精修。")
-                                            .color(p.fg_subtle)
-                                            .size(11.6),
-                                    );
-                                } else {
-                                    for (idx, rl) in lines.iter().enumerate() {
-                                        let (bg, fg, prefix) = match rl.kind {
-                                            RedlineKind::Keep => (Color32::TRANSPARENT, p.fg_muted, "  "),
-                                            RedlineKind::Del => (p.diff_del_bg, p.diff_del_fg, "- "),
-                                            RedlineKind::Add => (p.diff_add_bg, p.diff_add_fg, "+ "),
-                                        };
-                                        Frame::NONE
-                                            .fill(bg)
-                                            .corner_radius(CornerRadius::same(6))
-                                            .inner_margin(Margin::symmetric(8, 5))
-                                            .show(ui, |ui| {
-                                                let row_w = ui.available_width();
-                                                ui.horizontal_top(|ui| {
-                                                    let txt_w = if rl.kind != RedlineKind::Keep {
-                                                        (row_w - 52.0).max(120.0)
-                                                    } else {
-                                                        row_w
-                                                    };
-                                                    ui.allocate_ui_with_layout(
-                                                        Vec2::new(txt_w, 16.0),
-                                                        egui::Layout::top_down(Align::Min),
-                                                        |ui| {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(format!("{}{}", prefix, rl.text))
-                                                                        .color(fg)
-                                                                        .size(11.3),
-                                                                )
-                                                                .wrap(),
-                                                            );
-                                                        },
-                                                    );
-                                                    if rl.kind != RedlineKind::Keep {
-                                                        ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                                                            if btn_ghost(ui, p, "批注").clicked() {
-                                                                self.chat_input = format!(
-                                                                    "[Redline 第{}行批注] 针对「{}」：",
-                                                                    idx + 1,
-                                                                    truncate_chars(&rl.text, 36)
-                                                                );
-                                                                self.set_toast("已带入主输入框，补充意见按 Enter 精修");
-                                                            }
-                                                        });
-                                                    }
-                                                });
-                                            });
-                                        ui.add_space(4.0);
-                                    }
-                                }
-                            });
-                    }
-                    WorkspaceCanvasKind::Storyboard => {
-                        let mb = self.orch.list_moodboard_images();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            pill_badge(ui, p, "分镜表 & 视觉参考墙 (Moodboard)", Tone::Brand);
-                            if btn_secondary(ui, p, "+ 贴参考图").clicked() {
-                                if let Some(file) = rfd::FileDialog::new()
-                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                                    .pick_file()
-                                {
-                                    match load_image_attachment(&file, None) {
-                                        Ok(att) => {
-                                            let n = self.orch.add_moodboard_image(att);
-                                            self.set_toast(format!("已钉入视觉参考墙（共 {} 张，输入 @moodboard 一键引用）", n));
-                                        }
-                                        Err(e) => self.set_toast(e.to_string()),
-                                    }
-                                }
-                            }
-                            if btn_ghost(ui, p, "剪贴板钉图").clicked() {
-                                match paste_clipboard_image_attachment(&self.orch.workspace_dir()) {
-                                    Ok(att) => {
-                                        let n = self.orch.add_moodboard_image(att);
-                                        self.set_toast(format!("已从剪贴板钉入参考墙（共 {} 张）", n));
-                                    }
-                                    Err(e) => self.set_toast(e.to_string()),
-                                }
-                            }
-                            if !mb.is_empty() && btn_accent(ui, p, "插入 @moodboard").clicked() {
-                                if !self.chat_input.contains("@moodboard") {
-                                    self.chat_input.push_str(" @moodboard ");
-                                }
-                                self.set_toast("已插入 @moodboard，发送时将自动携带全部视觉参考图！");
-                            }
-                        });
-                        ui.add_space(6.0);
-                        if !mb.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                let mut rm = None;
-                                for (idx, img) in mb.iter().enumerate() {
-                                    pill_badge(
-                                        ui,
-                                        p,
-                                        &format!("参考#{} {} ({}x{})", idx + 1, truncate_chars(&img.label, 12), img.width, img.height),
-                                        Tone::Purple,
-                                    );
-                                    if btn_ghost(ui, p, "×").clicked() {
-                                        rm = Some(idx);
-                                    }
-                                }
-                                if let Some(i) = rm {
-                                    self.orch.remove_moodboard_image(i);
-                                }
-                            });
-                            ui.add_space(6.0);
-                        }
-                        hairline_divider(ui, p);
-                        ui.add_space(6.0);
-                        let latest_ai = self
-                            .orch
-                            .store
-                            .list_messages(COORDINATOR_SESSION_ID, true, 30)
-                            .into_iter()
-                            .rev()
-                            .find(|m| m.role == "assistant" && m.id != "msg_welcome_0");
-                        egui::ScrollArea::vertical()
-                            .id_salt("v3_storyboard_scroll")
-                            .max_height((scroll_h - 48.0).max(120.0))
-                            .show(ui, |ui| {
-                                if let Some(msg) = latest_ai {
-                                    if let Some((headers, rows)) = extract_markdown_table(&msg.content) {
-                                        for (r_idx, row) in rows.iter().enumerate() {
-                                            Frame::NONE
-                                                .fill(p.card)
-                                                .corner_radius(CornerRadius::same(10))
-                                                .stroke(Stroke::new(1.0_f32, p.border))
-                                                .inner_margin(Margin::symmetric(10, 7))
-                                                .show(ui, |ui| {
-                                                    ui.vertical(|ui| {
-                                                        ui.set_width(ui.available_width());
-                                                        ui.horizontal(|ui| {
-                                                            pill_badge(ui, p, &format!("#{}", r_idx + 1), Tone::Brand);
-                                                            ui.label(
-                                                                RichText::new(row.first().map(String::as_str).unwrap_or(""))
-                                                                    .color(p.fg)
-                                                                    .strong()
-                                                                    .size(12.0),
-                                                            );
-                                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                                if btn_ghost(ui, p, "改此镜").clicked() {
-                                                                    self.chat_input = format!(
-                                                                        "请仅优化分镜表第 {} 项（{}）：",
-                                                                        r_idx + 1,
-                                                                        truncate_chars(row.get(1).or(row.first()).map(String::as_str).unwrap_or(""), 24)
-                                                                    );
-                                                                }
-                                                            });
-                                                        });
-                                                        for (ci, cell) in row.iter().enumerate().skip(1) {
-                                                            if !cell.is_empty() {
-                                                                let hk = headers.get(ci).map(String::as_str).unwrap_or("");
-                                                                ui.label(
-                                                                    RichText::new(format!("· {}：{}", hk, cell))
-                                                                        .color(p.fg_muted)
-                                                                        .size(11.0),
-                                                                );
-                                                            }
-                                                        }
-                                                    });
-                                                });
-                                            ui.add_space(5.0);
-                                        }
-                                    } else {
-                                        ui.label(
-                                            RichText::new("当 AI 输出含 Markdown 分镜表（如 镜号 | 景别 | 画面 | 台词 | 时长）时，此处自动渲染为逐镜卡片并支持一键单镜精修。")
-                                                .color(p.fg_subtle)
-                                                .size(11.6),
-                                        );
-                                    }
-                                } else {
-                                    ui.label(
-                                        RichText::new("分镜与视觉参考墙已就绪：可先钉入参考剧照，或在左侧输入视频/创意主题生成结构化分镜卡片。")
-                                            .color(p.fg_subtle)
-                                            .size(11.6),
-                                    );
-                                }
-                            });
-                    }
+                    WorkspaceCanvasKind::RedlineDoc => self.render_redline_canvas(ui, p, &prof.name, scroll_h),
+                    WorkspaceCanvasKind::Storyboard => self.render_storyboard_canvas(ui, ctx, p, latest_text, scroll_h),
                     WorkspaceCanvasKind::DecisionMatrix | WorkspaceCanvasKind::ChecklistBoard => {
-                        let (ra, _, rb, _) = &prof.adversarial_pair;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            pill_badge(ui, p, prof.canvas_kind.label(), Tone::Brand);
-                            if btn_accent(ui, p, &format!("⚔ 启动红蓝圆桌 ({} vs {})", truncate_chars(ra, 5), truncate_chars(rb, 5))).clicked() {
-                                let topic = if self.chat_input.trim().is_empty() {
-                                    format!("针对当前「{}」议题展开双视角深度对抗评审", prof.name)
-                                } else {
-                                    std::mem::take(&mut self.chat_input)
-                                };
-                                match self.orch.launch_adversarial_roundtable(&topic) {
-                                    Ok(_) => self.set_toast(format!("已启动红蓝对抗圆桌：{} vs {}（可在受管会话池查看）", ra, rb)),
-                                    Err(e) => self.set_toast(format!("启动失败: {}", e)),
-                                }
-                                ctx.request_repaint();
-                            }
-                        });
-                        ui.add_space(6.0);
-                        hairline_divider(ui, p);
-                        ui.add_space(6.0);
-                        let latest_ai = self
-                            .orch
-                            .store
-                            .list_messages(COORDINATOR_SESSION_ID, true, 30)
-                            .into_iter()
-                            .rev()
-                            .find(|m| m.role == "assistant" && m.id != "msg_welcome_0");
-                        egui::ScrollArea::vertical()
-                            .id_salt("v3_matrix_scroll")
-                            .max_height((scroll_h - 16.0).max(120.0))
-                            .show(ui, |ui| {
-                                if let Some(msg) = latest_ai {
-                                    if let Some((headers, rows)) = extract_markdown_table(&msg.content) {
-                                        for (r_idx, row) in rows.iter().enumerate() {
-                                            let joined = row.join(" ");
-                                            let tone = if joined.contains("高危") || joined.contains("高风险") || joined.contains("P0") || joined.contains("红线") {
-                                                Tone::Danger
-                                            } else if joined.contains("中危") || joined.contains("留意") || joined.contains("P1") || joined.contains("待核") {
-                                                Tone::Warning
-                                            } else {
-                                                Tone::Success
-                                            };
-                                            let border_c = match tone {
-                                                Tone::Danger => p.danger,
-                                                Tone::Warning => p.warning,
-                                                _ => p.border,
-                                            };
-                                            Frame::NONE
-                                                .fill(p.card)
-                                                .corner_radius(CornerRadius::same(10))
-                                                .stroke(Stroke::new(1.0_f32, border_c))
-                                                .inner_margin(Margin::symmetric(10, 7))
-                                                .show(ui, |ui| {
-                                                    ui.vertical(|ui| {
-                                                        ui.set_width(ui.available_width());
-                                                        ui.horizontal(|ui| {
-                                                            pill_badge(ui, p, &format!("#{}", r_idx + 1), tone);
-                                                            ui.label(RichText::new(row.first().map(String::as_str).unwrap_or("")).color(p.fg).strong().size(11.8));
-                                                        });
-                                                        for (ci, cell) in row.iter().enumerate().skip(1) {
-                                                            if !cell.is_empty() {
-                                                                let hk = headers.get(ci).map(String::as_str).unwrap_or("");
-                                                                ui.label(RichText::new(format!("· {}：{}", hk, cell)).color(p.fg_muted).size(11.0));
-                                                            }
-                                                        }
-                                                    });
-                                                });
-                                            ui.add_space(5.0);
-                                        }
-                                    } else {
-                                        ui.label(
-                                            RichText::new("决策矩阵与交付看板已就绪：AI 输出表格或红蓝对抗评审结果后，将自动按高危/中危/稳健分级卡片呈现。")
-                                                .color(p.fg_subtle)
-                                                .size(11.6),
-                                        );
-                                    }
-                                } else {
-                                    ui.label(
-                                        RichText::new("点击上方「⚔ 启动红蓝圆桌」或在左侧输入分析议题，此处实时渲染风险评级矩阵与检查清单。")
-                                            .color(p.fg_subtle)
-                                            .size(11.6),
-                                    );
-                                }
-                            });
+                        self.render_matrix_canvas(ui, ctx, p, &prof, latest_text, scroll_h);
                     }
                     WorkspaceCanvasKind::CodeDiff => {}
+                }
+            });
+    }
+
+    /// Universal Collapsible Pinned Anchor Bible (DNA Lock / Design Tokens / Party Stance) + 0-Token Domain Linter.
+    fn render_canvas_anchor_bible_and_lint(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        prof_id: &str,
+        latest_ai_text: &str,
+    ) -> f32 {
+        if self.anchor_bible_prof_id != prof_id {
+            self.anchor_bible_prof_id = prof_id.to_string();
+            self.anchor_bible_draft = self.orch.get_anchor_bible();
+            self.anchor_bible_editing = false;
+        }
+        let bmeta = self.orch.active_anchor_bible_meta();
+        let saved_bible = self.orch.get_anchor_bible();
+        let has_bible = !saved_bible.trim().is_empty();
+        let lint_hits = self.orch.lint_active_domain_output(latest_ai_text);
+        let mut used_h = 40.0_f32;
+
+        Frame::NONE
+            .fill(if has_bible { p.accent_surface } else { p.card })
+            .corner_radius(CornerRadius::same(9))
+            .stroke(Stroke::new(1.0_f32, if has_bible { p.accent_border } else { p.border }))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        pill_badge(
+                            ui,
+                            p,
+                            if has_bible { "● 已锁定圣经" } else { "○ 锁定圣经" },
+                            if has_bible { Tone::Success } else { Tone::Neutral },
+                        );
+                        let summary = if has_bible {
+                            truncate_chars(&saved_bible, 38)
+                        } else {
+                            format!("{}（每轮自动携带，防漂移）", bmeta.title)
+                        };
+                        ui.add(egui::Label::new(RichText::new(summary).color(p.fg_muted).size(10.8)).truncate());
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_ghost(ui, p, if self.anchor_bible_editing { "收起" } else if has_bible { "编辑" } else { "设置" }).clicked() {
+                                self.anchor_bible_editing = !self.anchor_bible_editing;
+                            }
+                        });
+                    });
+                    if self.anchor_bible_editing {
+                        used_h += 62.0;
+                        ui.add_space(5.0);
+                        ui.horizontal(|ui| {
+                            studio_text_input(
+                                ui,
+                                p,
+                                &mut self.anchor_bible_draft,
+                                bmeta.placeholder,
+                                false,
+                                (ui.available_width() - 122.0).max(120.0),
+                            );
+                            if btn_accent(ui, p, "锁定").clicked() {
+                                let _ = self.orch.set_anchor_bible(&self.anchor_bible_draft);
+                                self.anchor_bible_editing = false;
+                                self.set_toast(format!("已锁定「{}」，每轮生成与单镜编译自动携带！", bmeta.title));
+                            }
+                            if btn_ghost(ui, p, "示例").clicked() {
+                                self.anchor_bible_draft = bmeta.example.to_string();
+                            }
+                        });
+                    }
+                });
+            });
+        ui.add_space(5.0);
+
+        if !lint_hits.is_empty() {
+            used_h += 36.0;
+            let has_high = lint_hits.iter().any(|h| h.severity == focusdeck_core::domain_deliverable::LintSeverity::High);
+            let first = &lint_hits[0];
+            Frame::NONE
+                .fill(if has_high { p.danger_surface } else { p.warning_surface })
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, if has_high { p.danger } else { p.warning }))
+                .inner_margin(Margin::symmetric(9, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("质检 {}", lint_hits.len()),
+                            if has_high { Tone::Danger } else { Tone::Warning },
+                        );
+                        let tip = lint_hits
+                            .iter()
+                            .map(|h| format!("· {} → {}", h.title, h.fix_hint))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.add(
+                            egui::Label::new(RichText::new(truncate_chars(&first.title, 34)).color(p.fg).size(10.8))
+                                .truncate(),
+                        )
+                        .on_hover_text(tip);
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_secondary(ui, p, "一键修复").clicked() {
+                                let fixes: Vec<String> = lint_hits
+                                    .iter()
+                                    .map(|h| format!("- {}（{}）", h.title, h.fix_hint))
+                                    .collect();
+                                self.chat_input = format!("请针对以下行业质检提醒做最小精修，保留其余优质内容：\n{}", fixes.join("\n"));
+                                self.set_toast("已将行业质检修复指令填入输入框，按 Enter 立即精修");
+                            }
+                        });
+                    });
+                });
+            ui.add_space(5.0);
+        }
+        used_h
+    }
+
+    fn render_redline_canvas(&mut self, ui: &mut egui::Ui, p: &Palette, prof_name: &str, scroll_h: f32) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            pill_badge(ui, p, "Redline 红蓝修订对照", Tone::Brand);
+            if btn_secondary(ui, p, "载入最新 AI 稿为新版").clicked() {
+                if let Some(last_ai) = self
+                    .orch
+                    .store
+                    .list_messages(COORDINATOR_SESSION_ID, true, 40)
+                    .into_iter()
+                    .rev()
+                    .find(|m| m.role == "assistant" && m.id != "msg_welcome_0")
+                {
+                    if self.redline_old_text.trim().is_empty() {
+                        self.redline_old_text = self.redline_new_text.clone();
+                    }
+                    self.redline_new_text = last_ai.content;
+                    self.set_toast("已将最新 AI 输出载入 Redline 新版区");
+                } else {
+                    self.set_toast("暂无可载入的 AI 回复");
+                }
+            }
+            if btn_ghost(ui, p, "设新版为底稿").clicked() {
+                self.redline_old_text = self.redline_new_text.clone();
+                self.set_toast("已将当前新版锁定为对比底稿 (V1)");
+            }
+            if btn_accent(ui, p, "导出 HTML/PDF")
+                .on_hover_text("生成带精美排版的独立 HTML5 文档，浏览器按 Ctrl+P 即可存高清 PDF")
+                .clicked()
+            {
+                let body = if self.redline_new_text.trim().is_empty() {
+                    &self.redline_old_text
+                } else {
+                    &self.redline_new_text
+                };
+                match self.orch.export_artifact_as_html(&format!("{}-交付稿", prof_name), body) {
+                    Ok(path) => {
+                        let _ = reveal_in_file_manager(std::path::Path::new(&path));
+                        self.set_toast(format!("已导出排版交付稿：{}", path));
+                    }
+                    Err(e) => self.set_toast(e.to_string()),
+                }
+            }
+        });
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical()
+            .id_salt("v3_redline_scroll")
+            .max_height(scroll_h)
+            .show(ui, |ui| {
+                ui.columns(2, |cols| {
+                    cols[0].label(RichText::new("旧版底稿 (V1)").color(p.fg_muted).strong().size(11.0));
+                    cols[0].add_space(3.0);
+                    Frame::NONE
+                        .fill(p.input_bg)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(&mut cols[0], |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.redline_old_text)
+                                    .frame(false)
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY)
+                                    .font(egui::FontId::proportional(11.4))
+                                    .hint_text("粘贴或拖入 .docx 原始合同 / 剧本初稿..."),
+                            );
+                        });
+                    cols[1].label(RichText::new("AI 修订版 (V2)").color(p.fg_muted).strong().size(11.0));
+                    cols[1].add_space(3.0);
+                    Frame::NONE
+                        .fill(p.input_bg)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(&mut cols[1], |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.redline_new_text)
+                                    .frame(false)
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY)
+                                    .font(egui::FontId::proportional(11.4))
+                                    .hint_text("点击上方「载入最新 AI 稿」自动比对增删红蓝线..."),
+                            );
+                        });
+                });
+                ui.add_space(8.0);
+                hairline_divider(ui, p);
+                ui.add_space(6.0);
+                let lines = compute_redline_lines(&self.redline_old_text, &self.redline_new_text);
+                if lines.is_empty() {
+                    ui.label(
+                        RichText::new("拖入 .docx / 粘贴原文并载入 AI 修订稿，此处自动渲染逐段红蓝增删对照，支持点选某行一键发批注精修。")
+                            .color(p.fg_subtle)
+                            .size(11.6),
+                    );
+                } else {
+                    for (idx, rl) in lines.iter().enumerate() {
+                        let (bg, fg, prefix) = match rl.kind {
+                            RedlineKind::Keep => (Color32::TRANSPARENT, p.fg_muted, "  "),
+                            RedlineKind::Del => (p.diff_del_bg, p.diff_del_fg, "- "),
+                            RedlineKind::Add => (p.diff_add_bg, p.diff_add_fg, "+ "),
+                        };
+                        Frame::NONE
+                            .fill(bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                let row_w = ui.available_width();
+                                ui.horizontal_top(|ui| {
+                                    let txt_w = if rl.kind != RedlineKind::Keep { (row_w - 52.0).max(120.0) } else { row_w };
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(txt_w, 16.0),
+                                        egui::Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.add(egui::Label::new(RichText::new(format!("{}{}", prefix, rl.text)).color(fg).size(11.3)).wrap());
+                                        },
+                                    );
+                                    if rl.kind != RedlineKind::Keep {
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                                            if btn_ghost(ui, p, "批注").clicked() {
+                                                self.chat_input = format!("[Redline 第{}行批注] 针对「{}」：", idx + 1, truncate_chars(&rl.text, 36));
+                                                self.set_toast("已带入主输入框，补充意见按 Enter 精修");
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                }
+            });
+    }
+
+    fn render_storyboard_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        latest_ai_text: &str,
+        scroll_h: f32,
+    ) {
+        use focusdeck_core::domain_deliverable::{
+            compile_shot_prompt, export_batch_prompts_markdown, export_storyboard_srt, export_table_csv,
+        };
+        let mb = self.orch.list_moodboard_images();
+        let parsed_table = extract_markdown_table(latest_ai_text);
+        let anchor_bible = self.orch.get_anchor_bible();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+            pill_badge(ui, p, "分镜与参考墙", Tone::Brand);
+            if btn_secondary(ui, p, "+ 参考图").clicked() {
+                if let Some(file) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                    match load_image_attachment(&file, None) {
+                        Ok(att) => {
+                            let n = self.orch.add_moodboard_image(att);
+                            self.set_toast(format!("已钉入视觉参考墙（共 {} 张，输入 @moodboard 一键引用）", n));
+                        }
+                        Err(e) => self.set_toast(e.to_string()),
+                    }
+                }
+            }
+            if !mb.is_empty() && btn_ghost(ui, p, "@moodboard").clicked() {
+                if !self.chat_input.contains("@moodboard") {
+                    self.chat_input.push_str(" @moodboard ");
+                }
+                self.set_toast("已插入 @moodboard，发送时自动携带参考图！");
+            }
+            if let Some((ref headers, ref rows)) = parsed_table {
+                if btn_secondary(ui, p, "导出 .srt")
+                    .on_hover_text("导出标准 SRT 字幕时间轴（直接拖入剪映 / Premiere）")
+                    .clicked()
+                {
+                    let srt = export_storyboard_srt(headers, rows);
+                    match self.orch.export_deliverable_file("storyboard_subtitles.srt", &srt) {
+                        Ok(path) => {
+                            ctx.copy_text(srt);
+                            self.set_toast(format!("已导出 .srt 并复制剪贴板：{}", path.display()));
+                        }
+                        Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                    }
+                }
+                if btn_secondary(ui, p, "导出 .csv")
+                    .on_hover_text("导出 UTF-8 BOM 分镜制作表（Excel 中文不乱码）")
+                    .clicked()
+                {
+                    let csv = export_table_csv(headers, rows);
+                    match self.orch.export_deliverable_file("storyboard_sheet.csv", &csv) {
+                        Ok(path) => self.set_toast(format!("已导出分镜表 CSV：{}", path.display())),
+                        Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                    }
+                }
+                if btn_ghost(ui, p, "批量词")
+                    .on_hover_text("自动拼接锁定圣经，批量编译全部镜头的引擎成品提示词")
+                    .clicked()
+                {
+                    let md = export_batch_prompts_markdown(headers, rows, self.vocab_target_id.as_deref(), &anchor_bible);
+                    match self.orch.export_deliverable_file("ai_video_prompts.md", &md) {
+                        Ok(path) => {
+                            ctx.copy_text(md);
+                            self.set_toast(format!("已编译全片提示词包并复制：{}", path.display()));
+                        }
+                        Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                    }
+                }
+            }
+        });
+        ui.add_space(5.0);
+
+        if !mb.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let mut rm = None;
+                for (idx, img) in mb.iter().enumerate() {
+                    pill_badge(ui, p, &format!("参考#{} {}", idx + 1, truncate_chars(&img.label, 12)), Tone::Purple);
+                    if btn_ghost(ui, p, "×").clicked() {
+                        rm = Some(idx);
+                    }
+                }
+                if let Some(i) = rm {
+                    self.orch.remove_moodboard_image(i);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        hairline_divider(ui, p);
+        ui.add_space(6.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("v3_storyboard_scroll")
+            .max_height((scroll_h - 32.0).max(120.0))
+            .show(ui, |ui| {
+                if let Some((headers, rows)) = parsed_table {
+                    for (r_idx, row) in rows.iter().enumerate() {
+                        Frame::NONE
+                            .fill(p.card)
+                            .corner_radius(CornerRadius::same(10))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        pill_badge(ui, p, &format!("#{}", r_idx + 1), Tone::Brand);
+                                        ui.label(
+                                            RichText::new(row.first().map(String::as_str).unwrap_or(""))
+                                                .color(p.fg)
+                                                .strong()
+                                                .size(11.8),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "改此镜").clicked() {
+                                                self.chat_input = format!(
+                                                    "请仅优化分镜表第 {} 镜（{}），严格保留其余镜头与锁定圣经：",
+                                                    r_idx + 1,
+                                                    truncate_chars(row.get(1).or(row.first()).map(String::as_str).unwrap_or(""), 20)
+                                                );
+                                            }
+                                            if btn_ghost(ui, p, "首尾帧")
+                                                .on_hover_text("将本镜拆解为起始静帧 + 结束静帧 + 5s I2V 过渡运动词")
+                                                .clicked()
+                                            {
+                                                let kf = compile_shot_prompt(&headers, row, Some("keyframe_pair"), &anchor_bible);
+                                                ctx.copy_text(kf);
+                                                self.set_toast(format!("已生成第 {} 镜「首尾帧衔接双词」并复制！", r_idx + 1));
+                                            }
+                                            if btn_secondary(ui, p, "复制词")
+                                                .on_hover_text("按当前目标引擎编译本镜成品提示词（自动带上锁定圣经 + 防畸变负面词）")
+                                                .clicked()
+                                            {
+                                                let compiled = compile_shot_prompt(&headers, row, self.vocab_target_id.as_deref(), &anchor_bible);
+                                                ctx.copy_text(compiled);
+                                                self.set_toast(format!("已复制第 {} 镜成品引擎提示词（含角色 DNA 锁）", r_idx + 1));
+                                            }
+                                        });
+                                    });
+                                    for (ci, cell) in row.iter().enumerate().skip(1) {
+                                        if !cell.is_empty() {
+                                            let hk = headers.get(ci).map(String::as_str).unwrap_or("");
+                                            ui.label(RichText::new(format!("· {}：{}", hk, cell)).color(p.fg_muted).size(11.0));
+                                        }
+                                    }
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("分镜与视觉参考墙已就绪：在上方锁定「角色/画风 DNA 圣经」，左侧生成分镜表后此处自动呈现逐镜卡片，支持一键复制引擎词、拆首尾帧与导出 .srt / .csv。")
+                            .color(p.fg_subtle)
+                            .size(11.4),
+                    );
+                }
+            });
+    }
+
+    fn render_matrix_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        prof: &focusdeck_core::professions::ResolvedProfession,
+        latest_ai_text: &str,
+        scroll_h: f32,
+    ) {
+        let (ra, _, rb, _) = &prof.adversarial_pair;
+        let parsed_table = extract_markdown_table(latest_ai_text);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            pill_badge(ui, p, prof.canvas_kind.label(), Tone::Brand);
+            if btn_accent(ui, p, &format!("⚔ 红蓝圆桌 ({} vs {})", truncate_chars(ra, 4), truncate_chars(rb, 4))).clicked() {
+                let topic = if self.chat_input.trim().is_empty() {
+                    format!("针对当前「{}」议题展开双视角深度对抗评审", prof.name)
+                } else {
+                    std::mem::take(&mut self.chat_input)
+                };
+                match self.orch.launch_adversarial_roundtable(&topic) {
+                    Ok(_) => self.set_toast(format!("已启动红蓝对抗圆桌：{} vs {}", ra, rb)),
+                    Err(e) => self.set_toast(format!("启动失败: {}", e)),
+                }
+                ctx.request_repaint();
+            }
+            if let Some((ref headers, ref rows)) = parsed_table {
+                if btn_secondary(ui, p, "导出 .csv").clicked() {
+                    let csv = focusdeck_core::domain_deliverable::export_table_csv(headers, rows);
+                    match self.orch.export_deliverable_file(&format!("{}_matrix.csv", prof.id), &csv) {
+                        Ok(path) => self.set_toast(format!("已导出结构化表格 CSV：{}", path.display())),
+                        Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                    }
+                }
+            }
+        });
+        ui.add_space(6.0);
+        hairline_divider(ui, p);
+        ui.add_space(6.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("v3_matrix_scroll")
+            .max_height((scroll_h - 16.0).max(120.0))
+            .show(ui, |ui| {
+                if let Some((headers, rows)) = parsed_table {
+                    for (r_idx, row) in rows.iter().enumerate() {
+                        let joined = row.join(" ");
+                        let tone = if joined.contains("高危") || joined.contains("高风险") || joined.contains("P0") || joined.contains("红线") {
+                            Tone::Danger
+                        } else if joined.contains("中危") || joined.contains("留意") || joined.contains("P1") || joined.contains("待核") {
+                            Tone::Warning
+                        } else {
+                            Tone::Success
+                        };
+                        let border_c = match tone {
+                            Tone::Danger => p.danger,
+                            Tone::Warning => p.warning,
+                            _ => p.border,
+                        };
+                        Frame::NONE
+                            .fill(p.card)
+                            .corner_radius(CornerRadius::same(10))
+                            .stroke(Stroke::new(1.0_f32, border_c))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        pill_badge(ui, p, &format!("#{}", r_idx + 1), tone);
+                                        ui.label(RichText::new(row.first().map(String::as_str).unwrap_or("")).color(p.fg).strong().size(11.8));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "精修此项").clicked() {
+                                                self.chat_input = format!(
+                                                    "请仅深化/修订第 {} 项（{}）：",
+                                                    r_idx + 1,
+                                                    truncate_chars(row.first().map(String::as_str).unwrap_or(""), 24)
+                                                );
+                                            }
+                                        });
+                                    });
+                                    for (ci, cell) in row.iter().enumerate().skip(1) {
+                                        if !cell.is_empty() {
+                                            let hk = headers.get(ci).map(String::as_str).unwrap_or("");
+                                            ui.label(RichText::new(format!("· {}：{}", hk, cell)).color(p.fg_muted).size(11.0));
+                                        }
+                                    }
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("点击上方「⚔ 红蓝圆桌」或在左侧输入分析议题，此处实时渲染分级矩阵、行业质检并支持一键导出 .csv。")
+                            .color(p.fg_subtle)
+                            .size(11.4),
+                    );
                 }
             });
     }

@@ -81,12 +81,20 @@ pub struct VocabItem {
     pub glyph: WireframeGlyph,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TargetDialect {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub directive: &'static str,
+}
+
 #[derive(Debug, Clone)]
 pub struct DomainVocabKit {
     pub kit_id: &'static str,
     pub button_label: &'static str,
     pub title: &'static str,
     pub slot_labels: [&'static str; 4],
+    pub targets: &'static [TargetDialect],
     pub items: &'static [VocabItem],
 }
 
@@ -97,6 +105,10 @@ impl DomainVocabKit {
 
     pub fn find_item(&self, id: &str) -> Option<&'static VocabItem> {
         self.items.iter().find(|it| it.id == id)
+    }
+
+    pub fn find_target(&self, id: &str) -> Option<&'static TargetDialect> {
+        self.targets.iter().find(|t| t.id == id)
     }
 }
 
@@ -235,8 +247,77 @@ const GROWTH_ITEMS: &[VocabItem] = &[
     item("gr_b_comp", VocabSlot::Boundary, "合规去极限词 + 单一 CTA", "避开绝对化违禁词，全篇聚焦一个行动引导", "投放与平台审核红线", "严格避开「第一/最/绝对」等平台限流极限词，整篇聚焦唯一明确转化动作（CTA）并附效果追踪指标", WireframeGlyph::Check),
 ];
 
+// ============================================================================
+// 8. Dedicated AI Video / AI Short-Drama Kit (Kling · Veo · Sora · MJ)
+// ============================================================================
+
+const AI_VIDEO_ITEMS: &[VocabItem] = &[
+    item("aiv_5s", VocabSlot::Structure, "5s 切片连续分镜", "每镜严格 4–6 秒，彻底杜绝 AI 视频抽卡崩坏", "可灵 / 即梦 / Veo 黄金节奏", "按 4–6 秒单镜切片输出 8–10 镜连续分镜表（镜号|时长|景别运镜|画面动作|台词音效|引擎提示词），绝不超过 10 秒单镜", WireframeGlyph::Timeline),
+    item("aiv_kf", VocabSlot::Structure, "首尾帧转场链", "上一镜尾帧当下一镜首帧，长镜头零跳切", "AI 短剧 / 商业片防闪烁技法", "采用首尾帧衔接设计：为每镜明确写出「起始静帧构图 + 结束静帧定格 + 5s 过渡物理运动」，实现丝滑转场", WireframeGlyph::Split),
+    item("aiv_hook", VocabSlot::Structure, "3 秒视觉奇观开场", "首帧高对比动态瞬间，留住划屏观众", "爆款 AI 短片 / 漫剧开篇", "开篇前 3 秒用强反差特写或超现实动态奇观抓眼球，紧接核心悬念切入主线", WireframeGlyph::Hero),
+    item("aiv_dna", VocabSlot::Component, "角色/服装 DNA 锚点", "固定脸型、发型、服饰与色温，全片不换脸", "防崩脸核心圣经", "先建立不可变的「角色与场景 DNA 锚点英文词」，在每一镜提示词开头强制复用，确保全片人物服饰零漂移", WireframeGlyph::Shield),
+    item("aiv_i2v", VocabSlot::Component, "I2V 物理动作 + 运镜", "只写单一清晰动作与镜头轨迹，拒绝动作打架", "可灵 / Runway / Veo I2V", "每镜仅安排 1 个核心物理动作（如发丝被雨风吹动、缓慢回头），配单一明确运镜（Slow Dolly-in / Orbit）与真实光影反馈", WireframeGlyph::Camera),
+    item("aiv_neg", VocabSlot::Component, "防畸变负面护栏", "自动附加防多指、防融脸、防闪烁负向词", "AI 视频必带防雷项", "每镜提示词显式附带防畸变负面约束（no morphing, no extra fingers, no face drift, no jitter, no watermark）", WireframeGlyph::Check),
+    item("aiv_ref_a24", VocabSlot::Reference, "35mm 电影胶片 A24", "自然颗粒、青橙冷暖光比、克制实拍质感", "高端商业 AI 短片标杆", "美学风格锁定 35mm Kodak 电影胶片质感：浅景深自然散景、冷暖光比、细微胶片颗粒，拒绝塑料感与过度 HDR", WireframeGlyph::ThemeDark),
+    item("aiv_ref_ink", VocabSlot::Reference, "新中式电影水墨", "留白意境、流动墨韵、低饱和东方雅色", "爆款国风 AI 漫剧 / 品牌片", "美学风格锁定新中式电影水墨：宣纸肌理、飘逸流体墨晕、低饱和黛青/赭石配色，兼顾写实人物质感", WireframeGlyph::ThemeCraft),
+    item("aiv_ref_cyber", VocabSlot::Reference, "雨夜霓虹棚拍体", "潮湿反光地面 + 体积雾光束 + 锐利轮廓光", "科幻 / 赛博 AI 概念片", "美学风格锁定雨夜霓虹赛博棚拍：湿润地面镜面反射、体积光丁达尔效应、强轮廓逆光与电影级对比度", WireframeGlyph::ThemeTrust),
+    item("aiv_b_bi", VocabSlot::Boundary, "中英双语直接可粘贴", "中文导演意图 + 英文成品引擎词，直接出片", "高效出片交付标准", "分镜表同时给出中文导演画面说明与可直接粘贴至 AI 视频引擎的英文成品提示词，零二次翻译成本", WireframeGlyph::Matrix),
+    item("aiv_b_srt", VocabSlot::Boundary, "精准秒数适配 .srt", "每镜标清具体秒数（如 5s），一键导剪映字幕", "剪映 / PR 工业化闭环", "每镜严格标注精确整数秒数（3s–8s）及对应台词/旁白，确保可直接导出 .srt 字幕轨与分镜 CSV", WireframeGlyph::Document),
+];
+
+const fn td(id: &'static str, label: &'static str, directive: &'static str) -> TargetDialect {
+    TargetDialect { id, label, directive }
+}
+
+const TARGETS_AI_VIDEO: &[TargetDialect] = &[
+    td("kling_i2v", "可灵/即梦 I2V", "输出适配可灵(Kling)/即梦(Seedance) 图生视频的动作+运镜+物理光影+负面防畸变词（单镜 5s）"),
+    td("veo_sora", "Veo 3 / Sora", "输出适配 Veo 3 / Sora 的英文电影级单镜头文生视频提示词（含环境音/台词同步描述）"),
+    td("mj_keyframe", "MJ 首帧静帧", "输出适配 Midjourney v6.1 的高一致性首帧静帧提示词（含 --ar 16:9 --stylize 与 --no 防畸变）"),
+    td("keyframe_pair", "首尾帧双词", "每镜拆分为「起始静帧词 + 结束静帧词 + 5s 过渡运动词」三段式，杜绝画面跳跃"),
+    td("suno_audio", "Suno 配乐", "补充适配 Suno / ElevenLabs 的配乐情绪风格标签、乐器编排与音效节拍提示"),
+];
+const TARGETS_FRONTEND: &[TargetDialect] = &[
+    td("react_tw", "React+Tailwind", "目标技术栈采用 React + TypeScript + Tailwind CSS（语义 CSS 变量支持 Light/Dark 双主题）"),
+    td("vue3", "Vue 3", "目标技术栈采用 Vue 3 `<script setup>` + TypeScript + 组合式状态管理"),
+    td("rust_egui", "Rust egui", "目标技术栈采用纯 Rust egui 原生界面（零 WebView、60fps 微动效与语义 Palette）"),
+    td("flutter", "Flutter", "目标技术栈采用 Flutter 跨端声明式 Widget（ThemeExtension 双主题与流畅曲线动画）"),
+];
+const TARGETS_BACKEND: &[TargetDialect] = &[
+    td("rust_axum", "Rust Axum", "目标实现采用纯 Rust（零 unwrap、强类型错误传播与可复现单元测试）"),
+    td("go_svc", "Go 微服务", "目标实现采用 Go 标准库风格（显式 context 超时、结构化错误与并发安全）"),
+    td("ts_node", "TS / Node", "目标实现采用 TypeScript 严格模式 + Zod 入参契约校验"),
+];
+const TARGETS_LEGAL: &[TargetDialect] = &[
+    td("law_biz", "商业平衡谈判版", "输出「首选平衡条款 + 谈判退让底线版」两套可直接替换的商业友好法言"),
+    td("law_strict", "强防卫红圈版", "采用严密防卫型红圈所法言，堵死模糊定义并最大化保护我方利益"),
+    td("law_exec", "老板一页纸人话", "用非法律背景高管 60 秒能看懂的大白话总结核心风险金额与签字建议"),
+];
+const TARGETS_FINANCE: &[TargetDialect] = &[
+    td("fin_ic", "投委会 1-Pager", "按投委会一页纸决策备忘录输出（核心结论 + 多空分歧 + 证伪指标）"),
+    td("fin_cfo", "CFO 预算测算", "按悲观/基准/乐观三情景表格输出（可直接导出 .csv 进 Excel）"),
+];
+const TARGETS_GROWTH: &[TargetDialect] = &[
+    td("gr_xhs", "小红书种草体", "采用小红书高互动真实分享体（痛点封面标题 + 短句分段 + 评论区互动钩子）"),
+    td("gr_dy", "抖音 30s 口播", "采用抖音 30 秒快节奏口播脚本（每句 ≤15 字 + 3 秒反常识钩子 + 画面提示）"),
+    td("gr_lp", "DTC 落地页", "采用五段式高转化落地页文案架构（首屏主张 + 对比 + 证言 + FAQ + 单一 CTA）"),
+];
+const TARGETS_PRODUCT: &[TargetDialect] = &[
+    td("pm_amazon", "Amazon 六页纸", "采用 Amazon 叙事备忘录体（全因果长句与真实数据，禁用空洞黑话）"),
+    td("pm_prd", "极简一页 PRD", "按目标/核心流程/状态机/验收标准/非目标输出紧凑一页纸 PRD"),
+];
+
 pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> DomainVocabKit {
     let pid = profession_id.to_ascii_lowercase();
+    if pid.contains("ai_video") || pid.contains("aivideo") {
+        return DomainVocabKit {
+            kit_id: "ai_video_studio",
+            button_label: "AI视频积木",
+            title: "AI 视频与短剧 · 分镜切片、DNA 锚点与多引擎词典",
+            slot_labels: ["切片结构", "控画组件", "电影美学", "出片边界"],
+            targets: TARGETS_AI_VIDEO,
+            items: AI_VIDEO_ITEMS,
+        };
+    }
     // Frontend & UI/Visual Design get the dedicated Visual Component & Design-System Kit!
     if matches!(domain, ProfessionDomain::DesignVisual)
         || pid.contains("frontend")
@@ -249,6 +330,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "前端积木",
             title: "前端与界面设计 · 行家组件与参考辞典",
             slot_labels: ["布局骨架", "标准组件", "标杆风格", "防漏边界"],
+            targets: TARGETS_FRONTEND,
             items: FRONTEND_ITEMS,
         };
     }
@@ -259,6 +341,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "架构零件",
             title: "后端与系统工程 · 行家模式与契约辞典",
             slot_labels: ["架构模式", "工程零件", "标杆契约", "质量红线"],
+            targets: TARGETS_BACKEND,
             items: BACKEND_ITEMS,
         },
         ProfessionDomain::VideoCreative => DomainVocabKit {
@@ -266,6 +349,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "镜头美学",
             title: "影视导演与短剧 · 运镜、布光与叙事辞典",
             slot_labels: ["叙事结构", "镜头声画", "影片美学", "交付规格"],
+            targets: TARGETS_AI_VIDEO,
             items: VIDEO_ITEMS,
         },
         ProfessionDomain::LegalCompliance => DomainVocabKit {
@@ -273,6 +357,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "法务条款",
             title: "律师与合规 · 条款组件与谈判立场辞典",
             slot_labels: ["审查结构", "核心条款", "法言立场", "合规底线"],
+            targets: TARGETS_LEGAL,
             items: LEGAL_ITEMS,
         },
         ProfessionDomain::WritingProduct => DomainVocabKit {
@@ -280,6 +365,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "方案框架",
             title: "产品与方案写作 · 顶级结构与分析模型",
             slot_labels: ["文档骨架", "专业方法", "标杆文风", "防漏边界"],
+            targets: TARGETS_PRODUCT,
             items: PRODUCT_ITEMS,
         },
         ProfessionDomain::FinanceAnalysis => DomainVocabKit {
@@ -287,6 +373,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "财投模型",
             title: "财务与投研分析 · 拆解框架与口径红线",
             slot_labels: ["分析骨架", "量化指标", "机构研报体", "口径底线"],
+            targets: TARGETS_FINANCE,
             items: FINANCE_ITEMS,
         },
         ProfessionDomain::GrowthOps => DomainVocabKit {
@@ -294,6 +381,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "增长工具",
             title: "增长运营与转化 · 爆款结构与钩子辞典",
             slot_labels: ["转化骨架", "增长零件", "爆款文风", "合规边界"],
+            targets: TARGETS_GROWTH,
             items: GROWTH_ITEMS,
         },
         ProfessionDomain::DesignVisual => DomainVocabKit {
@@ -301,6 +389,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "设计积木",
             title: "界面与视觉设计 · 行家组件与参考辞典",
             slot_labels: ["布局骨架", "标准组件", "标杆风格", "防漏边界"],
+            targets: TARGETS_FRONTEND,
             items: FRONTEND_ITEMS,
         },
         ProfessionDomain::Custom => DomainVocabKit {
@@ -308,17 +397,28 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             button_label: "行家积木",
             title: "通用专业表达 · 结构、方法与验收边界",
             slot_labels: ["文档骨架", "专业方法", "标杆文风", "防漏边界"],
+            targets: TARGETS_PRODUCT,
             items: PRODUCT_ITEMS,
         },
     }
 }
 
-/// Composes selected vocabulary chip IDs into a clean, expert-grade prompt specification block.
+/// Composes selected vocabulary chip IDs (and optional target dialect) into a clean pro prompt spec.
 pub fn compose_pro_prompt_spec(kit: &DomainVocabKit, selected_ids: &[String]) -> String {
-    if selected_ids.is_empty() {
-        return String::new();
-    }
+    compose_pro_prompt_spec_with_target(kit, selected_ids, None)
+}
+
+pub fn compose_pro_prompt_spec_with_target(
+    kit: &DomainVocabKit,
+    selected_ids: &[String],
+    target_id: Option<&str>,
+) -> String {
     let mut parts = Vec::new();
+    if let Some(tid) = target_id {
+        if let Some(td) = kit.find_target(tid) {
+            parts.push(format!("- 【目标方言 · {}】{}", td.label, td.directive));
+        }
+    }
     for slot in VocabSlot::ALL {
         let matched: Vec<&VocabItem> = selected_ids
             .iter()
@@ -441,6 +541,13 @@ pub fn detect_vernacular_upgrade(
             let hint = format!("可把「{}」补充为架构行家契约（含幂等、容错与边界要求）", triggers.join(" / "));
             build_upgrade_suggestion(&kit, draft, triggers.join(" · "), hint, recs)
         }
+        "ai_video_studio" if has_any(&["拍", "视频", "短片", "短剧", "镜头", "抽卡", "崩脸", "可灵", "即梦", "sora", "veo", "高级", "脚本"]) => build_upgrade_suggestion(
+            &kit,
+            draft,
+            "AI 视频创作口语".into(),
+            "可一键转为 AI 视频专业制片规格（5s 切片 + 角色 DNA 锁 + 防畸变负面词）".into(),
+            vec!["aiv_5s", "aiv_dna", "aiv_i2v", "aiv_neg"],
+        ),
         "video_director" if has_any(&["拍", "视频", "镜头", "高级", "脚本", "开头"]) => build_upgrade_suggestion(
             &kit,
             draft,

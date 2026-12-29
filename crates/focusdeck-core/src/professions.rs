@@ -521,7 +521,41 @@ pub fn all_professions() -> &'static [ProfessionPack] {
             }],
         },
 
-        // ==================== 2. Video / Director / Creative (4) ====================
+        // ==================== 2. Video / Director / Creative (5) ====================
+        ProfessionPack {
+            id: "ai_video",
+            name: "AI 视频 / AI 短剧导演",
+            domain: ProfessionDomain::VideoCreative,
+            canvas_kind: WorkspaceCanvasKind::Storyboard,
+            tagline: "角色 DNA 锁防崩脸 · 多引擎提示词编译 · 5s/10s 切片 · 一键导 .srt/CSV",
+            hard_constraints: &[
+                "单镜时长严格控制在 3–8 秒（绝不超过 10 秒），避免 AI 视频抽卡变形或动作穿帮",
+                "每镜必须复用锁定圣经中的角色外貌、服装与光影锚点词，确保全片连戏不换脸",
+                "每镜输出清晰的「主体物理动作 + 运镜轨迹 + 光影氛围 + 防畸变负面约束」",
+            ],
+            role_slots: DIRECTOR_ROLES,
+            clarify_chips: DIRECTOR_CLARIFY,
+            next_moves: DIRECTOR_NEXT,
+            adversarial_pair: (
+                "AI 视听导演",
+                "极致打磨首尾帧构图、物理运动质感、电影级光影与情绪节拍。",
+                "抽卡防穿帮质检员",
+                "严查单镜超 10 秒、同一镜头多动作打架、角色衣着漂移与缺负面防畸变词。",
+            ),
+            companion_persona: ("AI 制片小场记", "5秒切片防崩脸法则"),
+            templates: &[
+                ProfessionTemplate {
+                    title: "AI 短片全流程分镜与多引擎提示词包",
+                    prompt: "先确立「角色与画风 DNA 锁定圣经」，再输出 8 镜结构化分镜表（镜号|时长|景别运镜|画面与动作|台词音效|引擎提示词），单镜严格 4–6 秒可直接投入可灵/即梦/Veo。",
+                    criteria: "含锁定圣经、每镜 ≤8s、含防畸变负面约束、可直接导出 .srt 与批量提示词。",
+                },
+                ProfessionTemplate {
+                    title: "首尾帧平滑转场与防崩脸精修",
+                    prompt: "将现有分镜逐镜拆解为「起始静帧(Midjourney) + 结束静帧 + 5秒 I2V 过渡运动词」，消除人物换脸与手部畸变。",
+                    criteria: "每镜首尾帧光影与服饰锚点严格一致。",
+                },
+            ],
+        },
         ProfessionPack {
             id: "director",
             name: "影视导演 / 短剧制片",

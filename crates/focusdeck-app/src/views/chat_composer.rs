@@ -956,7 +956,8 @@ impl FocusDeckApp {
                     }
                 });
 
-            // 3. 1-Click Execution Parameters (Effort · Compute · Steps · PII)
+            let bar_w = ui.available_width();
+            // 3. 1-Click Execution Parameters (adapt cleanly in narrow Split-View so controls NEVER overlap!)
             let cur_effort = self.orch.reasoning_effort();
             let eff_short = match cur_effort {
                 focusdeck_core::types::ReasoningEffort::Auto => "推理:自动",
@@ -964,9 +965,10 @@ impl FocusDeckApp {
                 focusdeck_core::types::ReasoningEffort::Medium => "推理:中",
                 focusdeck_core::types::ReasoningEffort::High => "推理:高",
             };
-            if composer_quiet_pill(ui, p, eff_short, false, 10.6)
-                .on_hover_text("点击切换推理深度（自动 / 低 / 中 / 高）")
-                .clicked()
+            if bar_w > 340.0
+                && composer_quiet_pill(ui, p, eff_short, false, 10.6)
+                    .on_hover_text("点击切换推理深度（自动 / 低 / 中 / 高）")
+                    .clicked()
             {
                 let next_eff = cur_effort.next();
                 let _ = self.orch.set_reasoning_effort(next_eff);
@@ -980,9 +982,10 @@ impl FocusDeckApp {
                 ComputeProfile::IsolatedWorktree => "L2隔离",
                 ComputeProfile::RemoteSshGpu => "L3远端",
             };
-            if composer_quiet_pill(ui, p, prof_short, false, 10.6)
-                .on_hover_text("点击切换算力隔离档位（L0 文件直连 / L1 本机终端 / L2 Worktree 隔离 / L3 远端）")
-                .clicked()
+            if bar_w > 460.0
+                && composer_quiet_pill(ui, p, prof_short, false, 10.6)
+                    .on_hover_text("点击切换算力隔离档位（L0 文件直连 / L1 本机终端 / L2 Worktree 隔离 / L3 远端）")
+                    .clicked()
             {
                 let next_prof = match cur_spec.profile {
                     ComputeProfile::FsDirect => ComputeProfile::LocalShell,
@@ -1001,9 +1004,10 @@ impl FocusDeckApp {
             }
 
             let cur_steps = self.orch.max_agent_steps();
-            if composer_quiet_pill(ui, p, &format!("{}步", cur_steps), false, 10.6)
-                .on_hover_text("点击切换每轮最大自主工具步数（15 / 25 / 40 / 60 步）")
-                .clicked()
+            if bar_w > 520.0
+                && composer_quiet_pill(ui, p, &format!("{}步", cur_steps), false, 10.6)
+                    .on_hover_text("点击切换每轮最大自主工具步数（15 / 25 / 40 / 60 步）")
+                    .clicked()
             {
                 let next_steps = match cur_steps {
                     0..=15 => 25,
@@ -1016,15 +1020,16 @@ impl FocusDeckApp {
             }
 
             let pii_on = self.orch.pii_shield_enabled();
-            if composer_quiet_pill(
-                ui,
-                p,
-                if pii_on { "脱敏●" } else { "脱敏" },
-                pii_on || self.show_pii_popover,
-                10.6,
-            )
-            .on_hover_text("开关本地隐私脱敏护盾（发送前自动替换为占位符）")
-            .clicked()
+            if bar_w > 395.0
+                && composer_quiet_pill(
+                    ui,
+                    p,
+                    if pii_on { "脱敏●" } else { "脱敏" },
+                    pii_on || self.show_pii_popover,
+                    10.6,
+                )
+                .on_hover_text("开关本地隐私脱敏护盾（发送前自动替换为占位符）")
+                .clicked()
             {
                 self.open_exclusive_composer_popover("pii");
             }

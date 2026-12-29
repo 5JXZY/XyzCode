@@ -607,6 +607,18 @@ impl FocusOrchestrator {
                     prof.name, slot_name, slot_dir
                 ));
             }
+            let anchor_bible = self.get_anchor_bible();
+            if !anchor_bible.trim().is_empty() {
+                let bmeta = self.active_anchor_bible_meta();
+                if !cap_section.is_empty() {
+                    cap_section.push_str("\n\n");
+                }
+                cap_section.push_str(&format!(
+                    "【{}（全流程硬锁定 · 严禁漂移）】\n{}",
+                    bmeta.title,
+                    anchor_bible.trim()
+                ));
+            }
             if !role_mode.system_directive.is_empty() {
                 if !cap_section.is_empty() {
                     cap_section.push_str("\n\n");

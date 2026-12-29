@@ -1697,4 +1697,40 @@ impl FocusOrchestrator {
             0,
         )
     }
+
+    // =========================================================================
+    // Universal Cross-Industry Anchor Bible, 0-Token Linter & Deliverable Export
+    // =========================================================================
+
+    pub fn active_anchor_bible_meta(&self) -> crate::domain_deliverable::AnchorBibleMeta {
+        let prof = self.resolved_profession();
+        crate::domain_deliverable::anchor_bible_meta(&prof.id, prof.domain)
+    }
+
+    pub fn get_anchor_bible(&self) -> String {
+        let key = format!("anchor_bible_{}", self.profession_id());
+        self.store.get_meta(&key).unwrap_or_default()
+    }
+
+    pub fn set_anchor_bible(&self, text: &str) -> Result<()> {
+        let key = format!("anchor_bible_{}", self.profession_id());
+        self.store.set_meta(&key, text.trim())
+    }
+
+    pub fn lint_active_domain_output(&self, text: &str) -> Vec<crate::domain_deliverable::DomainLintHit> {
+        let prof = self.resolved_profession();
+        crate::domain_deliverable::lint_domain_output(&prof.id, prof.domain, text)
+    }
+
+    pub fn export_deliverable_file(&self, filename: &str, content: &str) -> Result<std::path::PathBuf> {
+        let safe_name: String = filename
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+            .collect();
+        let dir = self.workspace_dir().join(".xyzcode").join("exports");
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join(if safe_name.is_empty() { "deliverable.txt".into() } else { safe_name });
+        std::fs::write(&out, content)?;
+        Ok(out)
+    }
 }
