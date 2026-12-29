@@ -38,6 +38,7 @@ impl eframe::App for FocusDeckApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _rt_guard = self.rt.enter();
         self.poll_github_radar_background(ctx);
         let p = self.palette;
         let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);
@@ -52,10 +53,11 @@ impl eframe::App for FocusDeckApp {
             self.show_dispatch_modal = !self.show_dispatch_modal;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
-            self.show_cmd_palette = !self.show_cmd_palette;
-            self.cmd_palette_query.clear();
-            self.cmd_palette_idx = 0;
-            self.cmd_palette_just_opened = self.show_cmd_palette;
+            if self.show_cmd_palette {
+                self.show_cmd_palette = false;
+            } else {
+                self.open_command_palette();
+            }
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
             self.sidebar_open = !self.sidebar_open;
@@ -75,14 +77,15 @@ impl eframe::App for FocusDeckApp {
             };
         }
         if ctx.input(|i| i.modifiers.command) {
+            // Ctrl+1..5 aligned 1:1 with the 5 App Rail top-level pillars; Ctrl+6..9 direct power shortcuts
             if ctx.input(|i| i.key_pressed(egui::Key::Num1)) { self.tab = MainTab::Chat; }
             if ctx.input(|i| i.key_pressed(egui::Key::Num2)) { self.tab = MainTab::Cockpit; }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num3)) { self.tab = MainTab::Workers; }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num4)) { self.tab = MainTab::Goldmines; }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num5)) { self.tab = MainTab::Workflows; }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num6)) { self.tab = MainTab::Notify; }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num7)) { self.tab = MainTab::Providers; }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num8)) { self.tab = MainTab::Bank; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num3)) { self.tab = MainTab::Bank; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num4)) { self.tab = MainTab::Notify; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num5)) { self.tab = MainTab::Providers; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num6)) { self.tab = MainTab::Plugins; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num7)) { self.tab = MainTab::Workers; }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num8)) { self.tab = MainTab::Workflows; }
             if ctx.input(|i| i.key_pressed(egui::Key::Num9)) { self.tab = MainTab::Gateway; }
         }
         // Ctrl+Shift+V: 1-keystroke paste clipboard image straight into Vision context
@@ -96,23 +99,46 @@ impl eframe::App for FocusDeckApp {
                 Err(e) => self.set_toast(e),
             }
         }
-        // Esc closes Command Palette, or cleanly stops live streaming generation when no modal is open!
-        let any_modal_open = self.show_dispatch_modal
-            || self.show_worktree_modal
-            || self.show_cmd_palette
-            || self.show_intent_launchpad
-            || self.show_companion_adopt
-            || self.show_companion_hall
-            || self.digest_modal.is_some()
-            || self.pr_draft_modal.is_some()
-            || self.repo_map_modal.is_some()
-            || self.artifact_reader_modal.is_some()
-            || self.plugin_pending_risk.is_some();
-        if self.show_cmd_palette && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.show_cmd_palette = false;
-        } else if !any_modal_open && is_busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.orch.cancel_coordinator_turn();
-            self.set_toast("已按 Esc 停止当前生成，正在安全收尾…");
+        // Layered single-step Esc dismissal: topmost modal -> composer popover / side drawer -> cancel live generation!
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if self.show_cmd_palette {
+                self.show_cmd_palette = false;
+            } else if self.plugin_pending_risk.is_some() {
+                self.plugin_pending_risk = None;
+                self.plugin_pending_queue.clear();
+            } else if self.show_intent_launchpad {
+                self.show_intent_launchpad = false;
+            } else if self.show_dispatch_modal {
+                self.show_dispatch_modal = false;
+            } else if self.show_worktree_modal {
+                self.show_worktree_modal = false;
+            } else if self.digest_modal.is_some() {
+                self.digest_modal = None;
+            } else if self.pr_draft_modal.is_some() {
+                self.pr_draft_modal = None;
+            } else if self.repo_map_modal.is_some() {
+                self.repo_map_modal = None;
+            } else if self.artifact_reader_modal.is_some() {
+                self.artifact_reader_modal = None;
+                self.artifact_comment_target = None;
+                self.artifact_comment_draft.clear();
+                self.artifact_inline_comments.clear();
+            } else if self.show_companion_adopt {
+                self.show_companion_adopt = false;
+            } else if self.show_companion_hall {
+                self.show_companion_hall = false;
+            } else if self.show_composer_attach
+                || self.show_composer_lenses
+                || self.show_composer_vocab
+                || self.show_pii_popover
+            {
+                self.close_all_composer_popovers();
+            } else if self.show_side_drawer {
+                self.show_side_drawer = false;
+            } else if is_busy {
+                self.orch.cancel_coordinator_turn();
+                self.set_toast("已按 Esc 停止当前生成，正在安全收尾…");
+            }
         }
 
         // Alt+1 / Alt+2 / Alt+3: Oracle 3.0 1-keystroke "猜你下一招" enqueue/prefill!
@@ -153,9 +179,7 @@ impl eframe::App for FocusDeckApp {
             if let Some(path) = df.path {
                 if path.is_dir() {
                     if self.orch.set_workspace_dir(&path).is_ok() {
-                        self.rel_dir.clear();
-                        self.selected_diff_file = None;
-                        self.refresh_workspace_views();
+                        self.reset_workspace_view_state();
                         let bname = path
                             .file_name()
                             .map(|s| s.to_string_lossy().to_string())
@@ -609,8 +633,7 @@ impl FocusDeckApp {
                                 .on_hover_text("全局命令面板 (Ctrl+P)")
                                 .clicked()
                             {
-                                self.show_cmd_palette = true;
-                                self.cmd_palette_query.clear();
+                                self.open_command_palette();
                             }
                         });
                     });
@@ -619,30 +642,51 @@ impl FocusDeckApp {
         hairline_divider(ui, p);
 
         let avail_w = ui.available_width();
+        let avail_h = ui.available_height().max(200.0);
         let max_editorial_w = 1080.0_f32;
         let side_pad = if avail_w > max_editorial_w + 48.0 {
-            ((avail_w - max_editorial_w) * 0.5).floor() as i8
+            ((avail_w - max_editorial_w) * 0.5).floor()
         } else {
-            24
+            24.0
         };
+        let content_w = (avail_w - side_pad * 2.0).max(240.0);
+        let content_h = (avail_h - 30.0).max(160.0);
         Frame::NONE
             .inner_margin(Margin {
-                left: side_pad,
-                right: side_pad,
+                left: 0,
+                right: 0,
                 top: 16,
                 bottom: 14,
             })
-            .show(ui, |ui| match self.tab {
-                MainTab::Cockpit => self.render_cockpit_view(ui, ctx, p, tasks, unread_l2, roi),
-                MainTab::Workers => self.render_workers_view(ui, p, tasks),
-                MainTab::Goldmines => self.render_goldmines_view(ui, p),
-                MainTab::Workflows => self.render_workflows_view(ui, p),
-                MainTab::Notify => self.render_notify_view(ui, ctx, p),
-                MainTab::Providers => self.render_providers_view(ui, ctx, p),
-                MainTab::Plugins => self.render_plugins_view(ui, ctx, p),
-                MainTab::Bank => self.render_bank_view(ui, p),
-                MainTab::Gateway => self.render_security_gateway_view(ui, ctx, p),
-                MainTab::Chat => {}
+            .show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(avail_w, content_h),
+                    egui::Layout::left_to_right(Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(side_pad);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(content_w, content_h),
+                            egui::Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_min_size(Vec2::new(content_w, content_h));
+                                ui.set_max_width(content_w);
+                                match self.tab {
+                                    MainTab::Cockpit => self.render_cockpit_view(ui, ctx, p, tasks, unread_l2, roi),
+                                    MainTab::Workers => self.render_workers_view(ui, p, tasks),
+                                    MainTab::Goldmines => self.render_goldmines_view(ui, p),
+                                    MainTab::Workflows => self.render_workflows_view(ui, p),
+                                    MainTab::Notify => self.render_notify_view(ui, ctx, p),
+                                    MainTab::Providers => self.render_providers_view(ui, ctx, p),
+                                    MainTab::Plugins => self.render_plugins_view(ui, ctx, p),
+                                    MainTab::Bank => self.render_bank_view(ui, p),
+                                    MainTab::Gateway => self.render_security_gateway_view(ui, ctx, p),
+                                    MainTab::Chat => {}
+                                }
+                            },
+                        );
+                    },
+                );
             });
     }
 

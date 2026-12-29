@@ -37,7 +37,7 @@ fn composer_quiet_pill(
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn composer_popover_frame(p: &Palette, margin: Margin) -> Frame {
+pub(super) fn composer_popover_frame(p: &Palette, margin: Margin) -> Frame {
     Frame::NONE
         .fill(p.card)
         .corner_radius(CornerRadius::same(12))
@@ -56,18 +56,6 @@ fn composer_popover_frame(p: &Palette, margin: Margin) -> Frame {
 }
 
 impl FocusDeckApp {
-    /// Ensures at most one composer popover is open at a time (prevents visual stacking & height clipping).
-    fn open_exclusive_composer_popover(&mut self, which: &str) {
-        let next_attach = which == "attach" && !self.show_composer_attach;
-        let next_lenses = which == "lenses" && !self.show_composer_lenses;
-        let next_vocab = which == "vocab" && !self.show_composer_vocab;
-        let next_pii = which == "pii" && !self.show_pii_popover;
-        self.show_composer_attach = next_attach;
-        self.show_composer_lenses = next_lenses;
-        self.show_composer_vocab = next_vocab;
-        self.show_pii_popover = next_pii;
-    }
-
     pub(super) fn render_chat_composer_area(
         &mut self,
         ui: &mut egui::Ui,
@@ -80,7 +68,10 @@ impl FocusDeckApp {
         self.render_side_chat_drawer(ui, ctx, p);
 
         // Pre-evaluate L0 Cognitive Lens suggestion so at most 1 calm strip sits above the composer.
-        let any_popover_open = self.show_composer_vocab || self.show_composer_lenses || self.show_pii_popover;
+        let any_popover_open = self.show_composer_vocab
+            || self.show_composer_lenses
+            || self.show_pii_popover
+            || self.show_composer_attach;
         let changed_files_n = self.diff_cache.2.len();
         let changed_lines_n: usize = self.diff_cache.2.iter().map(|d| d.additions + d.deletions).sum();
         let lens_guidance = self
@@ -170,6 +161,11 @@ impl FocusDeckApp {
                 ("/side", "零污染旁问"),
                 ("/vocab", "职业行家积木与参考辞典"),
                 ("/lens", "9大思维法与复利"),
+                ("/intent", "切换职业读心启动台"),
+                ("/plugins", "全生态插件市场"),
+                ("/pet", "数码蛋宠物殿堂"),
+                ("/metaverse", "数码蛋元宇宙广场"),
+                ("/wellness", "记录一次起身活动休息"),
                 ("/第一性", "复现找根因"),
                 ("/费曼", "大白话讲透"),
                 ("/奥卡姆", "极简去冗余"),
@@ -201,8 +197,12 @@ impl FocusDeckApp {
                 for (sc, desc) in SLASH_CMDS {
                     if sc.starts_with(&q) || q == "/" {
                         if btn_secondary(ui, p, &format!("{} {}", sc, desc)).clicked() {
-                            self.chat_input.clear();
-                            let _ = self.try_run_slash_command(sc, ctx);
+                            if matches!(*sc, "/role" | "/reflect" | "/side") {
+                                self.chat_input = format!("{} ", sc);
+                            } else {
+                                self.chat_input.clear();
+                                let _ = self.try_run_slash_command(sc, ctx);
+                            }
                         }
                     }
                 }
@@ -510,19 +510,12 @@ impl FocusDeckApp {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
 
-                // Row 1: Plain-Language Scenario Quick-Filter + Auto-Suggest + Ablation + Close
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                    ui.label(RichText::new("想做什么？").color(p.fg).strong().size(11.4));
-                    for sc in scenarios {
-                        let sel = self.lens_popover_scenario.as_deref() == Some(sc.id);
-                        let r = if sel { btn_accent(ui, p, sc.label) } else { btn_ghost(ui, p, sc.label) };
-                        if r.clicked() {
-                            self.lens_popover_scenario = if sel { None } else { Some(sc.id.to_string()) };
-                        }
-                    }
+                // Row 1A: Header Controls (Auto-Suggest + Ablation + Close — dedicated top row so zero collision!)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("✦ 9 大思维法与复利").color(p.fg).strong().size(11.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_ghost(ui, p, "×").on_hover_text("收起思维面板").clicked() {
+                        if btn_ghost(ui, p, "×").on_hover_text("收起思维面板 (Esc)").clicked() {
                             self.show_composer_lenses = false;
                         }
                         if btn_ghost(ui, p, "⚡ 消融")
@@ -549,13 +542,32 @@ impl FocusDeckApp {
                         }
                     });
                 });
+                ui.add_space(4.0);
+                // Row 1B: Plain-Language Scenario Quick-Filter Chips (unobstructed full width)
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    ui.label(RichText::new("想做什么？").color(p.fg_muted).size(11.0));
+                    for sc in scenarios {
+                        let sel = self.lens_popover_scenario.as_deref() == Some(sc.id);
+                        let r = if sel { btn_accent(ui, p, sc.label) } else { btn_ghost(ui, p, sc.label) };
+                        if r.clicked() {
+                            self.lens_popover_scenario = if sel { None } else { Some(sc.id.to_string()) };
+                        }
+                    }
+                });
 
                 ui.add_space(4.0);
                 hairline_divider(ui, p);
                 ui.add_space(4.0);
 
-                // Row 2: 3-Column Plain-Language Grid (All 9 Principles Visible at a Glance)
+                // Row 2: 3-Column Plain-Language Grid (shows all 9 cards at 880px, smoothly scrolls at 680px!)
                 let mut hovered_this_frame: Option<String> = None;
+                let lens_grid_max_h = (ui.ctx().screen_rect().height() - 560.0).clamp(140.0, 260.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("xyz_lens_popover_grid_scroll")
+                    .max_height(lens_grid_max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
                 ui.columns(3, |cols| {
                     for (cidx, stage) in focusdeck_core::cognitive_lens::LensStage::all().iter().enumerate() {
                         let col = &mut cols[cidx];
@@ -635,6 +647,7 @@ impl FocusDeckApp {
                             col.add_space(3.0);
                         }
                     }
+                });
                 });
                 if hovered_this_frame.is_some() {
                     self.lens_popover_hover_id = hovered_this_frame;
@@ -995,8 +1008,8 @@ impl FocusDeckApp {
                 };
                 let next_spec = ComputeSpec {
                     profile: next_prof,
-                    remote_target: cur_spec.remote_target,
-                    ssh_jump_host: cur_spec.ssh_jump_host,
+                    remote_target: cur_spec.remote_target.clone(),
+                    ssh_jump_host: cur_spec.ssh_jump_host.clone(),
                     gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
                 };
                 let _ = self.orch.set_default_compute_spec(&next_spec);
@@ -1020,7 +1033,8 @@ impl FocusDeckApp {
             }
 
             let pii_on = self.orch.pii_shield_enabled();
-            if bar_w > 395.0
+            // Always surface active PII Shield (`脱敏●`) even in narrow split view (critical for Legal/Finance)!
+            if (pii_on || bar_w > 320.0)
                 && composer_quiet_pill(
                     ui,
                     p,
@@ -1032,6 +1046,51 @@ impl FocusDeckApp {
                 .clicked()
             {
                 self.open_exclusive_composer_popover("pii");
+            }
+
+            // Compact overflow menu in split view so L0..L3 compute profile & max-steps remain 1-click reachable!
+            if bar_w <= 520.0 {
+                ui.menu_button(RichText::new("⋯").color(p.fg_muted).strong().size(11.6), |ui| {
+                    ui.label(RichText::new("执行参数").color(p.fg_subtle).size(10.4));
+                    if ui.button(format!("推理深度：{}（切换）", cur_effort.label())).clicked() {
+                        let next_eff = cur_effort.next();
+                        let _ = self.orch.set_reasoning_effort(next_eff);
+                        self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                        ui.close_menu();
+                    }
+                    if ui.button(format!("算力档位：{}（切换）", cur_spec.profile.label())).clicked() {
+                        let next_prof = match cur_spec.profile {
+                            ComputeProfile::FsDirect => ComputeProfile::LocalShell,
+                            ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
+                            ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
+                            ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
+                        };
+                        let next_spec = ComputeSpec {
+                            profile: next_prof,
+                            remote_target: cur_spec.remote_target.clone(),
+                            ssh_jump_host: cur_spec.ssh_jump_host.clone(),
+                            gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
+                        };
+                        let _ = self.orch.set_default_compute_spec(&next_spec);
+                        self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
+                        ui.close_menu();
+                    }
+                    if ui.button(format!("最大自主步数：{} 步（切换）", cur_steps)).clicked() {
+                        let next_steps = match cur_steps {
+                            0..=15 => 25,
+                            16..=25 => 40,
+                            26..=40 => 60,
+                            _ => 15,
+                        };
+                        let _ = self.orch.set_max_agent_steps(next_steps);
+                        self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
+                        ui.close_menu();
+                    }
+                    if !pii_on && bar_w <= 320.0 && ui.button("隐私脱敏护盾设置").clicked() {
+                        self.open_exclusive_composer_popover("pii");
+                        ui.close_menu();
+                    }
+                });
             }
 
             // 4. Right-Aligned Actions: Send/Stop · Mode · Lens · Dynamic Domain Vocab

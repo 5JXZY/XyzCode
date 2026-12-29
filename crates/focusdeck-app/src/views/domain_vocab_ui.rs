@@ -197,7 +197,11 @@ impl FocusDeckApp {
     /// Quiet 1-line 0-Token Vernacular-to-Pro whisper strip right above the chat composer.
     /// Surfaces ONLY when the user's draft contains vague/colloquial wording (or right after upgrading for 1-click Undo!).
     pub(super) fn render_vernacular_upgrade_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        if self.show_composer_lenses || self.show_composer_vocab {
+        if self.show_composer_lenses
+            || self.show_composer_vocab
+            || self.show_pii_popover
+            || self.show_composer_attach
+        {
             return;
         }
 
@@ -254,9 +258,8 @@ impl FocusDeckApp {
                         }
                         if btn_ghost(ui, p, "自选积木 ▾").clicked() {
                             self.vocab_selected_ids = sug.recommended_ids.iter().map(|s| (*s).into()).collect();
+                            self.close_all_composer_popovers();
                             self.show_composer_vocab = true;
-                            self.show_composer_lenses = false;
-                            self.show_composer_attach = false;
                         }
                         if btn_accent(ui, p, "一键转行家表达").clicked() {
                             self.vocab_undo_backup = Some(self.chat_input.clone());
@@ -285,21 +288,7 @@ impl FocusDeckApp {
         let active_slot = self.vocab_active_slot;
         let slot_items = kit.items_in_slot(active_slot);
 
-        Frame::NONE
-            .fill(p.card)
-            .corner_radius(CornerRadius::same(12))
-            .stroke(Stroke::new(1.0_f32, p.border_strong))
-            .shadow(egui::Shadow {
-                offset: [0, 4],
-                blur: if p.is_dark { 18 } else { 14 },
-                spread: 0,
-                color: if p.is_dark {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 120)
-                } else {
-                    Color32::from_rgba_unmultiplied(15, 23, 42, 18)
-                },
-            })
-            .inner_margin(Margin::symmetric(12, 9))
+        super::chat_composer::composer_popover_frame(p, Margin::symmetric(12, 9))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
@@ -378,13 +367,26 @@ impl FocusDeckApp {
                         ui.add_space(5.0);
                     }
 
-                    // Row 2: 2-Column Visual Wireframe Selectable Grid (renders all 2–6 cards cleanly without scroll clipping!)
+                    // Row 2: 2-Column Visual Wireframe Selectable Grid (bounded ScrollArea + clean 6px column gutter!)
                     let mut hovered_id: Option<String> = None;
+                    let vocab_grid_max_h = (ui.ctx().screen_rect().height() - 590.0).clamp(124.0, 240.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("xyz_vocab_cards_scroll")
+                        .max_height(vocab_grid_max_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
                     for pair in slot_items.chunks(2) {
                         ui.columns(2, |cols| {
                             for (ci, it) in pair.iter().enumerate() {
                                 let sel = self.vocab_selected_ids.iter().any(|s| s == it.id);
+                                let gutter = Margin {
+                                    left: if ci == 1 { 3 } else { 0 },
+                                    right: if ci == 0 { 3 } else { 0 },
+                                    top: 0,
+                                    bottom: 0,
+                                };
                                 let card = Frame::NONE
+                                    .outer_margin(gutter)
                                     .fill(if sel { p.card_selected } else { p.canvas })
                                     .corner_radius(CornerRadius::same(9))
                                     .stroke(Stroke::new(
@@ -443,6 +445,7 @@ impl FocusDeckApp {
                         });
                         ui.add_space(5.0);
                     }
+                    });
                     if hovered_id.is_some() {
                         self.vocab_hover_id = hovered_id;
                     }
@@ -466,7 +469,8 @@ impl FocusDeckApp {
                                     ui.label(RichText::new("◈ 参考标杆").color(p.accent_fg).strong().size(10.6));
                                     ui.label(RichText::new(pit.reference_ex).color(p.fg).strong().size(10.6));
                                     ui.label(RichText::new("—").color(p.fg_subtle).size(10.5));
-                                    ui.label(RichText::new(truncate_chars(pit.spec_phrase, 46)).color(p.fg_muted).size(10.5));
+                                    ui.label(RichText::new(truncate_chars(pit.spec_phrase, 44)).color(p.fg_muted).size(10.5))
+                                        .on_hover_text(pit.spec_phrase);
                                 });
                             });
                     }
@@ -475,17 +479,18 @@ impl FocusDeckApp {
                     hairline_divider(ui, p);
                     ui.add_space(6.0);
 
-                    // Row 4: Action Footer (Insert to Composer / Save to Context Bank / Clear)
+                    // Row 4: Action Footer (wrapped cleanly so hint never collides with right action buttons!)
                     let sel_cnt = self.vocab_selected_ids.len() + usize::from(self.vocab_target_id.is_some());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                         ui.label(
                             RichText::new(if sel_cnt == 0 {
                                 "选目标方言或点选积木，自动拼成可直接出活的行家规格"
                             } else {
-                                "已选积木与方言可一键插入输入框，或存入上下文银行复用"
+                                "已选积木可一键插入或存银行复用"
                             })
                             .color(p.fg_subtle)
-                            .size(10.6),
+                            .size(10.4),
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let spec_block = compose_pro_prompt_spec_with_target(

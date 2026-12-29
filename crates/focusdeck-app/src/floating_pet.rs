@@ -123,6 +123,13 @@ impl FocusDeckApp {
                         let _ = self.orch.set_floating_pet_mode(FloatingPetMode::Off);
                         return;
                     }
+                    // Resize live OS floating window whenever micro-command drawer expands/collapses!
+                    let size_key = egui::Id::new("xyzcode_float_pet_last_size");
+                    let prev_sz = vp_ctx.data(|d| d.get_temp::<Vec2>(size_key));
+                    if prev_sz != Some(pod_size) {
+                        vp_ctx.data_mut(|d| d.insert_temp(size_key, pod_size));
+                        vp_ctx.send_viewport_cmd(ViewportCommand::InnerSize(pod_size));
+                    }
                     egui::CentralPanel::default()
                         .frame(Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin::same(6)))
                         .show(vp_ctx, |ui| {
@@ -369,6 +376,7 @@ impl FocusDeckApp {
                             if btn_primary(ui, p, "✓ 同意").clicked() {
                                 let res = self.orch.act_outbox(&top_l2.id, "approve", "悬浮蛋桌面一键拍板");
                                 self.set_toast(res.unwrap_or_else(|e| e.to_string()));
+                                self.refresh_workspace_views();
                             }
                             if btn_secondary(ui, p, "× 忽略").clicked() {
                                 let res = self.orch.act_outbox(&top_l2.id, "dismiss", "悬浮蛋桌面忽略");
@@ -387,7 +395,7 @@ impl FocusDeckApp {
                             false,
                             (pod_w - 50.0).max(90.0),
                         );
-                        let fire = (qe.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+                        let fire = (qe.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                             || btn_accent(ui, p, if side_busy { "…" } else { "问" }).clicked();
                         if fire && !side_busy && !self.floating_pet_quick_q.trim().is_empty() {
                             let q = std::mem::take(&mut self.floating_pet_quick_q);

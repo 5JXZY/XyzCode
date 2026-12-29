@@ -100,25 +100,56 @@ impl FocusDeckApp {
                         .size(11.4),
                     );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let lock_lbl = if self.speculative_queue_paused {
-                            "● 防误发锁：已锁"
+                        let frozen_moves: Vec<_> = all_moves
+                            .iter()
+                            .filter(|m| m.status == MoveStatus::Frozen)
+                            .cloned()
+                            .collect();
+                        let pending_moves: Vec<_> = all_moves
+                            .iter()
+                            .filter(|m| m.status == MoveStatus::Pending)
+                            .cloned()
+                            .collect();
+                        let is_frozen = !frozen_moves.is_empty();
+                        let lock_lbl = if is_frozen {
+                            format!("● 已冻结 {} 招 · 全部解冻", frozen_moves.len())
+                        } else if !pending_moves.is_empty() {
+                            format!("◎ 冻结全部预排 ({})", pending_moves.len())
                         } else {
-                            "◎ 防误发锁：关"
+                            "◎ 队列空".into()
                         };
-                        if (if self.speculative_queue_paused {
-                            btn_accent(ui, p, lock_lbl)
+                        let lock_btn = if is_frozen {
+                            btn_accent(ui, p, &lock_lbl)
                         } else {
-                            btn_ghost(ui, p, lock_lbl)
-                        })
-                        .on_hover_text("T3 PR#67154 防护：编辑预排指令期间暂锁触发，避免半截指令被提前发出")
-                        .clicked()
+                            btn_ghost(ui, p, &lock_lbl)
+                        };
+                        if lock_btn
+                            .on_hover_text("真实冻结 / 解冻数据库中全部待触发预排招式，防止编辑期间误发")
+                            .clicked()
                         {
-                            self.speculative_queue_paused = !self.speculative_queue_paused;
-                            self.set_toast(if self.speculative_queue_paused {
-                                "已暂锁预排队列（安心编辑，不会误发）"
+                            if is_frozen {
+                                let mut n = 0usize;
+                                for fm in &frozen_moves {
+                                    if self.orch.unfreeze_speculative_move(&fm.id).unwrap_or(false) {
+                                        n += 1;
+                                    }
+                                }
+                                self.set_toast(format!("已真实解冻 {} 条预排招式，恢复自动触发", n));
+                            } else if !pending_moves.is_empty() {
+                                let mut n = 0usize;
+                                let now = chrono::Utc::now().to_rfc3339();
+                                for mut pm in pending_moves {
+                                    pm.status = MoveStatus::Frozen;
+                                    pm.trigger_note = Some("用户主动冻结防误发".into());
+                                    pm.updated_at = now.clone();
+                                    if self.orch.store.save_speculative_move(&pm).is_ok() {
+                                        n += 1;
+                                    }
+                                }
+                                self.set_toast(format!("已真实冻结 {} 条预排招式，解冻前绝不自动触发", n));
                             } else {
-                                "已恢复预排队列自动触发"
-                            });
+                                self.set_toast("当前暂无待执行预排招式");
+                            }
                         }
                         if cal.samples > 0 && btn_ghost(ui, p, "重置校准").clicked() {
                             let _ = self.orch.reset_oracle_calibration();

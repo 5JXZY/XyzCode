@@ -1,14 +1,21 @@
 //! CLI subcommand handlers for Knowledge, Radar, Review, Cognitive Lenses, Wellness & Domain Vocab.
 
+use crate::cli_common::{
+    check_subcmd_help, fail_err, fail_usage, is_help_flag, parse_positive_i64, parse_snooze_hours,
+    require_joined, require_non_empty,
+};
 use anyhow::Result;
 use focusdeck_core::github_radar::GitHubPriorityBucket;
 use focusdeck_core::local_gateway::DEFAULT_GATEWAY_PORT;
 use focusdeck_core::orchestrator::FocusOrchestrator;
 
 pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> {
-    let sub = args.get(1).map(String::as_str).unwrap_or("status");
-    match sub {
-        "status" => {
+    const USAGE: &str = "用法: xyzcode github [status|token <pat|clear>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|reset-mutes|user <login>|demo [--notify]]";
+    if check_subcmd_help(args, USAGE) {
+        return Ok(());
+    }
+    match args.get(1).map(String::as_str) {
+        None | Some("status") => {
             let cfg = orch.github_radar_config();
             let (has_tok, src, preview) = orch.github_token_status();
             let snap = orch.latest_github_radar_snapshot();
@@ -39,8 +46,8 @@ pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Res
                 println!("尚未同步（运行 `xyzcode github sync` 实时扫描，或 `xyzcode github demo` 离线演练 7 维判断引擎）。");
             }
         }
-        "token" => {
-            let tok = args.get(2).map(String::as_str).unwrap_or("");
+        Some("token") => {
+            let tok = require_non_empty(args.get(2), "用法: xyzcode github token <PAT | clear>");
             if tok == "clear" {
                 orch.clear_github_token()?;
                 println!("✓ 已清除本地保存的 GitHub Token");
@@ -49,17 +56,17 @@ pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Res
                 println!("✓ 已安全写入本地隐私围栏存储 ({})，可立即运行 `xyzcode github sync --notify`", masked);
             }
         }
-        "watch" => {
-            let repo = args.get(2).map(String::as_str).unwrap_or("");
+        Some("watch") => {
+            let repo = require_non_empty(args.get(2), "用法: xyzcode github watch <owner/repo>");
             let cfg = orch.watch_github_repo(repo)?;
             println!("✓ 已加入重点监控仓库列表：{:?}", cfg.watched_repos);
         }
-        "unwatch" => {
-            let repo = args.get(2).map(String::as_str).unwrap_or("");
+        Some("unwatch") => {
+            let repo = require_non_empty(args.get(2), "用法: xyzcode github unwatch <owner/repo>");
             let cfg = orch.unwatch_github_repo(repo)?;
             println!("✓ 已移出监控仓库，当前列表：{:?}", cfg.watched_repos);
         }
-        "sync" => {
+        Some("sync") => {
             let notify = args.iter().any(|a| a == "--notify" || a == "-n");
             let snap = orch.sync_github_radar(notify).await?;
             println!("✓ GitHub 同步与 7 维智能分诊完成（账号: {} · 来源: {}）", snap.viewer_login, snap.token_source);
@@ -78,7 +85,7 @@ pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Res
                 );
             }
         }
-        "demo" => {
+        Some("demo") => {
             let notify = args.iter().any(|a| a == "--notify" || a == "-n");
             let snap = orch.load_github_radar_demo(notify)?;
             println!(
@@ -94,7 +101,7 @@ pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Res
                 println!("    判断依据: {} | 建议: {}", it.reasons.join("；"), it.suggested_action);
             }
         }
-        "list" => {
+        Some("list") => {
             let flt = args.get(2).map(String::as_str).unwrap_or("actionable");
             let Some(snap) = orch.latest_github_radar_snapshot() else {
                 println!("暂无雷达缓存，请先运行 `xyzcode github sync` 或 `xyzcode github demo`。");
@@ -105,7 +112,8 @@ pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Res
                 "p1" => x.bucket == GitHubPriorityBucket::P1ActionNeeded,
                 "muted" => x.bucket == GitHubPriorityBucket::Muted,
                 "all" => true,
-                _ => matches!(x.bucket, GitHubPriorityBucket::P0Critical | GitHubPriorityBucket::P1ActionNeeded),
+                "actionable" => matches!(x.bucket, GitHubPriorityBucket::P0Critical | GitHubPriorityBucket::P1ActionNeeded),
+                other => fail_usage(&format!("未知过滤条件 `{}`（支持 actionable|p0|p1|all|muted）", other)),
             }).collect();
             println!("=== ◆ GitHub 防漏雷达队列 ({} · 展示 {} 条) ===", flt, shown.len());
             for it in shown {
@@ -113,54 +121,54 @@ pub async fn handle_github_cmd(orch: &FocusOrchestrator, args: &[String]) -> Res
                 println!("    依据: {} | 动作: {} | {}", it.reasons.join("；"), it.suggested_action, it.item.html_url);
             }
         }
-        "snooze" => {
-            let key = args.get(2).map(String::as_str).unwrap_or("");
-            let dur = args.get(3).map(String::as_str).unwrap_or("24h");
-            let hours = if dur.ends_with('d') {
-                dur.trim_end_matches('d').parse::<i64>().unwrap_or(1) * 24
-            } else {
-                dur.trim_end_matches('h').parse::<i64>().unwrap_or(24)
+        Some("snooze") => {
+            let key = require_non_empty(args.get(2), "用法: xyzcode github snooze <owner/repo#num> [24h|7d]");
+            let hours = match args.get(3) {
+                Some(dur) => parse_snooze_hours(dur).unwrap_or_else(|e| fail_usage(&e)),
+                None => 24,
             };
             let _ = orch.snooze_github_item(key, hours)?;
             println!("✓ 已将 `{}` 延后 {} 小时提醒", key, hours);
         }
-        "mute" => {
-            let key = args.get(2).map(String::as_str).unwrap_or("");
+        Some("mute") => {
+            let key = require_non_empty(args.get(2), "用法: xyzcode github mute <owner/repo#num>");
             let _ = orch.mute_github_item(key, true)?;
             println!("✓ 已永久静音 `{}`", key);
         }
-        "unmute" => {
-            let key = args.get(2).map(String::as_str).unwrap_or("");
+        Some("unmute") => {
+            let key = require_non_empty(args.get(2), "用法: xyzcode github unmute <owner/repo#num>");
             let _ = orch.mute_github_item(key, false)?;
             println!("✓ 已恢复监控 `{}`", key);
         }
-        "reset-mutes" => {
+        Some("reset-mutes") => {
             let _ = orch.reset_github_mutes_and_snoozes()?;
             println!("✓ 已清除所有延后与静音标记并重新分诊队列");
         }
-        "user" => {
+        Some("user") => {
             let login = args.get(2).map(String::as_str).unwrap_or("").trim().trim_start_matches('@');
             let mut cfg = orch.github_radar_config();
             cfg.username = login.to_string();
             orch.save_github_radar_config(&cfg)?;
             println!("✓ 已设置 GitHub 用户名: {}", if login.is_empty() { "自动识别" } else { login });
         }
-        _ => println!("用法: xyzcode github [status|token <pat>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|demo]"),
+        Some(other) => fail_usage(&format!("未知 github 子命令 `{}`\n{}", other, USAGE)),
     }
     Ok(())
 }
 
 pub fn handle_review_cmd(orch: &FocusOrchestrator, args: &[String]) {
-    let sub = args.get(1).map(String::as_str).unwrap_or("workspace");
-    match sub {
-        "workspace" | "run" => {
+    const USAGE: &str = "用法: xyzcode review [workspace | compare | estimate | delegate | scan [dir]]";
+    if check_subcmd_help(args, USAGE) {
+        return;
+    }
+    match args.get(1).map(String::as_str) {
+        None | Some("workspace" | "run") => {
             let snap = orch.run_hybrid_workspace_review();
             println!("=== ◆ XyzCode v{} 确定性混合审阅 ({}) ===", env!("CARGO_PKG_VERSION"), snap.id);
+            let sha_prefix: String = snap.rule_config_sha256.chars().take(8).collect();
             println!(
                 "规则指纹: #{} | 亲和分组: {} | 机密路径拦截: {} 个",
-                &snap.rule_config_sha256[..8.min(snap.rule_config_sha256.len())],
-                snap.groups.len(),
-                snap.skipped_secrets.len()
+                sha_prefix, snap.groups.len(), snap.skipped_secrets.len()
             );
             println!("{}", snap.brief.summary_line);
             for g in &snap.groups {
@@ -194,39 +202,43 @@ pub fn handle_review_cmd(orch: &FocusOrchestrator, args: &[String]) {
                 }
             }
         }
-        "compare" => match orch.compare_latest_two_reviews() {
+        Some("compare") => match orch.compare_latest_two_reviews() {
             Some(cmp) => println!(
                 "=== 跨轮审阅四象限对比 ===\n✓ 已修复 Resolved: {}\n● 仍未修 Persisting: {}\n+ 新引入 New: {}\n○ 未复查 NotReviewed: {}",
                 cmp.resolved.len(), cmp.persisting.len(), cmp.new.len(), cmp.not_reviewed.len()
             ),
             None => println!("至少需要两次审阅快照才能执行四象限对比（请先运行两次 `xyzcode review`）。"),
         },
-        "estimate" => {
+        Some("estimate") => {
             let snap = orch.estimate_hybrid_workspace_review();
+            let sha_prefix: String = snap.estimate.rule_config_sha256.chars().take(8).collect();
             println!(
                 "Token 地板预估：{} 文件 / {} 亲和组 | 输入 ~{} + 输出 ~{} ≈ 总计 ~{} tokens (rule_sha=#{})",
                 snap.estimate.files, snap.estimate.groups,
                 focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.input_tokens),
                 focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.output_tokens),
                 focusdeck_core::hybrid_review::format_human_tokens(snap.estimate.total_tokens),
-                &snap.estimate.rule_config_sha256[..8.min(snap.estimate.rule_config_sha256.len())]
+                sha_prefix
             );
         }
-        "delegate" => println!("{}", orch.build_delegate_review_bundle()),
-        "scan" => {
+        Some("delegate") => println!("{}", orch.build_delegate_review_bundle()),
+        Some("scan") => {
             let dir = args.get(2).map(String::as_str).unwrap_or(".");
             let (n, secrets) = orch.scan_directory_secret_audit(dir);
             println!("目录扫描完成: 可审文件 {} 个 | 硬围栏拦截机密路径 {} 个 {:?}", n, secrets.len(), secrets);
         }
-        _ => println!("用法: xyzcode review [workspace|compare|estimate|delegate|scan [dir]]"),
+        Some(other) => fail_usage(&format!("未知 review 子命令 `{}`\n{}", other, USAGE)),
     }
 }
 
 pub fn handle_memory_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> {
-    let sub = args.get(1).map(String::as_str).unwrap_or("status");
+    const USAGE: &str = "用法: xyzcode memory [status|retain [type] <text>|recall <q>|reflect <q>|retract <id>|restore <id>|pages [slug]|sync|archeology|export [path]|import <path>|connect [all|claude|codex|cursor]]";
+    if check_subcmd_help(args, USAGE) {
+        return Ok(());
+    }
     let meta = orch.ensure_active_memory_bank();
-    match sub {
-        "status" => {
+    match args.get(1).map(String::as_str) {
+        None | Some("status") => {
             let units = orch.store.list_memory_units(&meta.bank_id, 500);
             let obs = orch.store.list_observations(&meta.bank_id);
             let ents = orch.store.list_entities(&meta.bank_id);
@@ -237,7 +249,7 @@ pub fn handle_memory_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
             println!("{}", meta.disposition.prompt_hint());
             println!("记忆单元: {} | 观察认知: {} | 规范实体: {} | 硬指令: {} | 活体页: {}", units.len(), obs.len(), ents.len(), dirs.len(), pages.len());
         }
-        "retain" => {
+        Some("retain") => {
             let known_type = args.get(2).map(|s| s.to_ascii_lowercase()).filter(|s| {
                 matches!(s.as_str(), "world" | "experience" | "constraint" | "dead_end" | "deadend" | "procedural" | "muscle")
             });
@@ -247,8 +259,7 @@ pub fn handle_memory_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 (focusdeck_core::epistemic_memory::MemoryFactType::World, args.get(2..).map(|s| s.join(" ")).unwrap_or_default())
             };
             if content.trim().is_empty() {
-                eprintln!("用法: xyzcode memory retain [world|experience|constraint|dead_end|procedural] <记忆内容>");
-                std::process::exit(2);
+                fail_usage("用法: xyzcode memory retain [world|experience|constraint|dead_end|procedural] <记忆内容>");
             }
             let (unit, def, verdict) = orch.epistemic_retain(
                 None, ftype, &content, "cli_retain", vec!["scope:main".into(), "source:cli".into()], None, None, None,
@@ -270,35 +281,34 @@ pub fn handle_memory_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 println!("× 记忆已被隐私防线阻断或去重跳过 · {}", defense_zh);
             }
         }
-        "recall" => {
-            let q = args[2..].join(" ");
-            if q.trim().is_empty() {
-                eprintln!("用法: xyzcode memory recall <关键词或自然语言查询>");
-                std::process::exit(2);
-            }
+        Some("recall") => {
+            let q = require_joined(&args[2..], "用法: xyzcode memory recall <关键词或自然语言查询>");
             let (units, trace) = orch.epistemic_recall(None, &q, None, 8, false);
             println!("=== ✦ 4 路召回 ({:.2}ms | 命中 {} 条 | 时间窗: {}) ===", trace.elapsed_ms, units.len(), trace.temporal_window.as_deref().unwrap_or("全量"));
             for (i, u) in units.iter().enumerate() {
                 println!("{}. [{}|{}] {}", i + 1, u.fact_type.zh_label(), u.id, u.content);
             }
         }
-        "reflect" => println!("{}", orch.epistemic_reflect(None, &args[2..].join(" "))),
-        "retract" => {
-            let uid = args.get(2).map(String::as_str).unwrap_or("");
+        Some("reflect") => {
+            let q = require_joined(&args[2..], "用法: xyzcode memory reflect <反思主题>");
+            println!("{}", orch.epistemic_reflect(None, &q));
+        }
+        Some("retract") => {
+            let uid = require_non_empty(args.get(2), "用法: xyzcode memory retract <unit_id>");
             let n = orch.epistemic_retract(uid)?;
             println!("已撤销 `{}`，自动洗净 {} 张活体知识页的过期引用。", uid, n);
         }
-        "restore" => {
-            let uid = args.get(2).map(String::as_str).unwrap_or("");
+        Some("restore") => {
+            let uid = require_non_empty(args.get(2), "用法: xyzcode memory restore <unit_id>");
             let links = orch.epistemic_restore(uid)?;
             println!("已恢复 `{}`，重建 {} 条因果边。", uid, links);
         }
-        "pages" => {
+        Some("pages") => {
             if let Some(slug) = args.get(2) {
                 if let Some(md) = orch.read_living_page_markdown(None, slug) {
                     println!("{}", md);
                 } else {
-                    eprintln!("未找到活体知识页 `{}`", slug);
+                    fail_err(&format!("未找到活体知识页 `{}`", slug));
                 }
             } else {
                 for p in orch.store.list_living_pages(&meta.bank_id) {
@@ -306,12 +316,12 @@ pub fn handle_memory_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 }
             }
         }
-        "sync" => {
+        Some("sync") => {
             let rep = orch.epistemic_sync_mirror(None, None, true)?;
             println!("活体知识页只读镜像同步完成: {} | 总页数 {} | 写入 {} | 未变 {} | 纠偏漂移 {} | 清理 {}", rep.dir, rep.total_pages, rep.written, rep.unchanged, rep.reverted_drift, rep.removed);
         }
-        "archeology" => println!("Git 历史隐性决策考古完成：新增沉淀 {} 条约定与踩坑记录。", orch.epistemic_run_git_archeology(None)),
-        "export" => {
+        Some("archeology") => println!("Git 历史隐性决策考古完成：新增沉淀 {} 条约定与踩坑记录。", orch.epistemic_run_git_archeology(None)),
+        Some("export") => {
             let out = serde_json::to_string_pretty(&orch.export_active_xyzbrain(None)?)?;
             if let Some(path) = args.get(2) {
                 std::fs::write(path, &out)?;
@@ -320,22 +330,25 @@ pub fn handle_memory_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 println!("{}", out);
             }
         }
-        "import" => {
-            let path = args.get(2).map(String::as_str).unwrap_or("");
+        Some("import") => {
+            let path = require_non_empty(args.get(2), "用法: xyzcode memory import <file.xyzbrain.json> [target_bank_id]");
             let raw = std::fs::read_to_string(path)?;
             let imported = orch.import_xyzbrain_json(&raw, args.get(3).map(String::as_str))?;
             println!("已导入 .xyzbrain 大脑: {} ({})", imported.name, imported.bank_id);
         }
-        "connect" => println!("{}", orch.generate_mcp_connect_snippet(args.get(2).map(String::as_str).unwrap_or("all"), DEFAULT_GATEWAY_PORT)),
-        _ => println!("用法: xyzcode memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <all>]"),
+        Some("connect") => println!("{}", orch.generate_mcp_connect_snippet(args.get(2).map(String::as_str).unwrap_or("all"), DEFAULT_GATEWAY_PORT)),
+        Some(other) => fail_usage(&format!("未知 memory 子命令 `{}`\n{}", other, USAGE)),
     }
     Ok(())
 }
 
 pub fn handle_lens_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> {
-    let sub = args.get(1).map(String::as_str).unwrap_or("list");
-    match sub {
-        "list" => {
+    const USAGE: &str = "用法: xyzcode lens [list | set <id> | base <id> | clear | handbook | sync | ablation]";
+    if check_subcmd_help(args, USAGE) {
+        return Ok(());
+    }
+    match args.get(1).map(String::as_str) {
+        None | Some("list") => {
             let st = orch.active_cognitive_lenses();
             println!("当前思维透镜: 常驻={} | 本轮={} | 自动建议={}", st.base_lens.as_deref().unwrap_or("无"), st.turn_lens.as_deref().unwrap_or("无"), st.auto_suggest);
             for stage in focusdeck_core::cognitive_lens::LensStage::all() {
@@ -345,15 +358,21 @@ pub fn handle_lens_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> 
                 }
             }
         }
-        "set" => println!("本轮思维透镜已更新为: {}", orch.set_turn_cognitive_lens(args.get(2).map(String::as_str))?.turn_lens.as_deref().unwrap_or("无")),
-        "base" => println!("常驻思维底色已更新为: {}", orch.set_base_cognitive_lens(args.get(2).map(String::as_str))?.base_lens.as_deref().unwrap_or("无")),
-        "clear" => {
+        Some("set") => {
+            let id = require_non_empty(args.get(2), "用法: xyzcode lens set <lens_id>");
+            println!("本轮思维透镜已更新为: {}", orch.set_turn_cognitive_lens(Some(id))?.turn_lens.as_deref().unwrap_or("无"));
+        }
+        Some("base") => {
+            let id = require_non_empty(args.get(2), "用法: xyzcode lens base <lens_id>");
+            println!("常驻思维底色已更新为: {}", orch.set_base_cognitive_lens(Some(id))?.base_lens.as_deref().unwrap_or("无"));
+        }
+        Some("clear") => {
             let _ = orch.set_turn_cognitive_lens(None)?;
             println!("已清除本轮思维透镜");
         }
-        "handbook" => println!("{}", focusdeck_core::cognitive_lens::render_compound_handbook_markdown(&orch.list_compound_rules())),
-        "sync" => println!("已同步个人复利手册至: {}", orch.sync_compound_handbook_to_workspace()?.display()),
-        "ablation" => {
+        Some("handbook") => println!("{}", focusdeck_core::cognitive_lens::render_compound_handbook_markdown(&orch.list_compound_rules())),
+        Some("sync") => println!("已同步个人复利手册至: {}", orch.sync_compound_handbook_to_workspace()?.display()),
+        Some("ablation") => {
             let rep = orch.run_rule_ablation_audit();
             println!(
                 "XyzCode 规则消融体检: 共审计 {} 条 | 保留 {} | 建议删减 {} | 建议转硬锁/Hook {} | 预计回收 ~{} tok",
@@ -363,15 +382,18 @@ pub fn handle_lens_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> 
                 println!("  [{}] {} ({}字 · 命中{}次) — {}", it.verdict.label_zh(), it.label, it.char_count, it.hit_count, it.reason);
             }
         }
-        _ => println!("用法: xyzcode lens [list|set <id>|base <id>|clear|handbook|sync|ablation]"),
+        Some(other) => fail_usage(&format!("未知 lens 子命令 `{}`\n{}", other, USAGE)),
     }
     Ok(())
 }
 
 pub fn handle_wellness_cmd(orch: &FocusOrchestrator, args: &[String]) {
-    let sub = args.get(1).map(String::as_str).unwrap_or("status");
-    match sub {
-        "status" => {
+    const USAGE: &str = "用法: xyzcode wellness [status | break | snooze [minutes] | mute]";
+    if check_subcmd_help(args, USAGE) {
+        return;
+    }
+    match args.get(1).map(String::as_str) {
+        None | Some("status") => {
             let pol = orch.wellness_policy();
             let s = orch.wellness_summary();
             println!(
@@ -382,66 +404,31 @@ pub fn handle_wellness_cmd(orch: &FocusOrchestrator, args: &[String]) {
                 s.breaks_taken_today, pol.continuous_focus_mins, pol.late_night_hour
             );
         }
-        "break" => println!("{}", orch.take_wellness_break()),
-        "snooze" => {
-            let m: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(30);
+        Some("break") => println!("{}", orch.take_wellness_break()),
+        Some("snooze") => {
+            let m = match args.get(2) {
+                Some(raw) => parse_positive_i64(raw, "延后分钟数").unwrap_or_else(|e| fail_usage(&e)),
+                None => 30,
+            };
             orch.snooze_wellness(m);
             println!("已延后 {} 分钟后再提醒", m);
         }
-        "mute" => {
+        Some("mute") => {
             orch.mute_wellness_today();
             println!("已开启今日作息提醒静默");
         }
-        _ => println!("用法: xyzcode wellness [status|break|snooze <min>|mute]"),
+        Some(other) => fail_usage(&format!("未知 wellness 子命令 `{}`\n{}", other, USAGE)),
     }
 }
 
-pub fn handle_vocab_cmd(orch: &FocusOrchestrator, args: &[String]) {
-    let sub = args.get(1).map(String::as_str).unwrap_or("list");
+pub fn handle_vocab_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> {
+    const USAGE: &str = "用法: xyzcode vocab [list | upgrade <draft> | lint <sample> | bible [get | set <text> | clear]]";
+    if check_subcmd_help(args, USAGE) {
+        return Ok(());
+    }
     let kit = orch.active_domain_vocab();
-    match sub {
-        "upgrade" => {
-            let draft = args[2..].join(" ");
-            match orch.detect_input_vernacular_upgrade(&draft) {
-                Some(s) => {
-                    println!("检测到口语表达 [{}]: {}", s.detected_phrase, s.hint_zh);
-                    println!("--- 升级后行家表达 ---\n{}", s.upgraded_prompt);
-                }
-                None => println!("当前草稿未命中口语模糊词（或已包含行家规格），当前职业词典：{}", kit.title),
-            }
-        }
-        "lint" => {
-            let sample = args[2..].join(" ");
-            let hits = orch.lint_active_domain_output(&sample);
-            if hits.is_empty() {
-                println!("✓ 0-Token 行业质检通过（0 条告警）");
-            } else {
-                println!("⚠ 命中 {} 条行业红线提醒：", hits.len());
-                for h in hits {
-                    println!("  - [{}] {} → {}", h.code, h.title, h.fix_hint);
-                }
-            }
-        }
-        "bible" => {
-            let act = args.get(2).map(String::as_str).unwrap_or("get");
-            let meta = orch.active_anchor_bible_meta();
-            match act {
-                "set" => {
-                    let val = args[3..].join(" ");
-                    let _ = orch.set_anchor_bible(&val);
-                    println!("✓ 已锁定「{}」：{}", meta.title, val);
-                }
-                "clear" => {
-                    let _ = orch.set_anchor_bible("");
-                    println!("✓ 已清空当前职业的锁定圣经");
-                }
-                _ => {
-                    let cur = orch.get_anchor_bible();
-                    println!("=== {} ===\n{}", meta.title, if cur.is_empty() { "（未锁定，可用 `xyzcode vocab bible set <内容>` 锁定）" } else { &cur });
-                }
-            }
-        }
-        _ => {
+    match args.get(1).map(String::as_str) {
+        None | Some("list") => {
             println!("{}（共 {} 块积木 · {} 种目标方言）", kit.title, kit.items.len(), kit.targets.len());
             if !kit.targets.is_empty() {
                 let ts: Vec<&str> = kit.targets.iter().map(|t| t.label).collect();
@@ -454,5 +441,53 @@ pub fn handle_vocab_cmd(orch: &FocusOrchestrator, args: &[String]) {
                 }
             }
         }
+        Some("upgrade") => {
+            let draft = require_joined(&args[2..], "用法: xyzcode vocab upgrade <口语草稿>");
+            match orch.detect_input_vernacular_upgrade(&draft) {
+                Some(s) => {
+                    println!("检测到口语表达 [{}]: {}", s.detected_phrase, s.hint_zh);
+                    println!("--- 升级后行家表达 ---\n{}", s.upgraded_prompt);
+                }
+                None => println!("当前草稿未命中口语模糊词（或已包含行家规格），当前职业词典：{}", kit.title),
+            }
+        }
+        Some("lint") => {
+            let sample = require_joined(&args[2..], "用法: xyzcode vocab lint <待质检文本或代码片段>");
+            let hits = orch.lint_active_domain_output(&sample);
+            if hits.is_empty() {
+                println!("✓ 0-Token 行业质检通过（0 条告警）");
+            } else {
+                println!("⚠ 命中 {} 条行业红线提醒：", hits.len());
+                for h in hits {
+                    println!("  - [{}] {} → {}", h.code, h.title, h.fix_hint);
+                }
+            }
+        }
+        Some("bible") => {
+            const BIBLE_USAGE: &str = "用法: xyzcode vocab bible [get | set <内容> | clear]";
+            if args.get(2).is_some_and(|s| is_help_flag(s)) {
+                println!("{}", BIBLE_USAGE);
+                return Ok(());
+            }
+            let meta = orch.active_anchor_bible_meta();
+            match args.get(2).map(String::as_str) {
+                None | Some("get") => {
+                    let cur = orch.get_anchor_bible();
+                    println!("=== {} ===\n{}", meta.title, if cur.is_empty() { "（未锁定，可用 `xyzcode vocab bible set <内容>` 锁定）" } else { &cur });
+                }
+                Some("set") => {
+                    let val = require_joined(&args[3..], "用法: xyzcode vocab bible set <锁定内容>");
+                    orch.set_anchor_bible(&val)?;
+                    println!("✓ 已锁定「{}」：{}", meta.title, val);
+                }
+                Some("clear") => {
+                    orch.set_anchor_bible("")?;
+                    println!("✓ 已清空当前职业的锁定圣经");
+                }
+                Some(other) => fail_usage(&format!("未知 bible 子命令 `{}`\n{}", other, BIBLE_USAGE)),
+            }
+        }
+        Some(other) => fail_usage(&format!("未知 vocab 子命令 `{}`\n{}", other, USAGE)),
     }
+    Ok(())
 }

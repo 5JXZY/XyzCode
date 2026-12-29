@@ -211,7 +211,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                                 self.set_toast("Base URL 与旗舰模型 ID 不能为空");
                             } else if self.editing_prov_id.is_none() && preset.requires_key && self.prov_api_key.trim().is_empty() {
                                 self.set_toast(format!("「{}」需要填写 API Key（本地离线模型请选择 Ollama）", preset.name));
-                            } else if let Some(eid) = self.editing_prov_id.take() {
+                            } else if let Some(eid) = self.editing_prov_id.clone() {
                                 match self.orch.update_provider(
                                     &eid,
                                     preset.kind,
@@ -223,6 +223,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                                     self.prov_is_default,
                                 ) {
                                     Ok(cfg) => {
+                                        self.editing_prov_id = None;
                                         self.prov_api_key.clear();
                                         self.set_toast(format!("已更新模型提供商「{}」", cfg.name));
                                     }

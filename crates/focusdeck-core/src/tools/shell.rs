@@ -78,6 +78,48 @@ fn read_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
     out
 }
 
+/// Drains stdout & stderr concurrently with a bounded memory cap, enforcing a hard wall-clock timeout
+/// and killing the entire process tree on timeout (`taskkill /T /F` on Windows).
+/// Shared across `tools/shell.rs`, `tools/browser.rs`, and `tools/desktop.rs` (zero duplication!).
+pub(crate) fn run_child_bounded_timeout(
+    mut child: std::process::Child,
+    timeout_secs: u64,
+    cap_bytes: usize,
+) -> Result<(bool, i32, Vec<u8>, Vec<u8>, bool), String> {
+    let out_handle = child
+        .stdout
+        .take()
+        .map(|s| std::thread::spawn(move || read_pipe_bounded(s, cap_bytes)));
+    let err_handle = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || read_pipe_bounded(s, cap_bytes)));
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(1, 300));
+    let mut timed_out = false;
+    let (ok, status_code) = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break (st.success(), st.code().unwrap_or(-1)),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    kill_process_tree(&mut child);
+                    break (false, -124);
+                }
+                std::thread::sleep(Duration::from_millis(35));
+            }
+            Err(e) => {
+                kill_process_tree(&mut child);
+                return Err(format!("等待子进程失败: {}", e));
+            }
+        }
+    };
+
+    let stdout_bytes = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    Ok((ok, status_code, stdout_bytes, stderr_bytes, timed_out))
+}
+
 /// Executes a sandboxed shell command with static least-privilege `$XYZ_SECRET_*` injection
 /// and automatic plaintext secret redaction from stdout/stderr.
 pub fn execute_sandboxed_shell_with_secrets(
@@ -86,6 +128,26 @@ pub fn execute_sandboxed_shell_with_secrets(
     enforce_guardrails: bool,
     timeout_secs: u64,
     injected_secrets: &HashMap<String, String>,
+) -> ToolRunOutcome {
+    execute_sandboxed_shell_with_env(
+        cwd,
+        command,
+        enforce_guardrails,
+        timeout_secs,
+        &HashMap::new(),
+        injected_secrets,
+    )
+}
+
+/// Executes a sandboxed shell command separating non-secret `extra_env` (e.g. `PORT`/`VITE_PORT`/`XYZ_SLOT`)
+/// from sensitive `secret_env` (vault secrets) so port numbers in output are NEVER corrupted as `[REDACTED:PORT]`.
+pub fn execute_sandboxed_shell_with_env(
+    cwd: &Path,
+    command: &str,
+    enforce_guardrails: bool,
+    timeout_secs: u64,
+    extra_env: &HashMap<String, String>,
+    secret_env: &HashMap<String, String>,
 ) -> ToolRunOutcome {
     if enforce_guardrails {
         if let Some(reason) = detect_high_stakes(command) {
@@ -104,7 +166,10 @@ pub fn execute_sandboxed_shell_with_secrets(
     }
 
     let mut env_map = build_sanitized_shell_env();
-    for (k, v) in injected_secrets {
+    for (k, v) in extra_env {
+        env_map.insert(k.clone(), v.clone());
+    }
+    for (k, v) in secret_env {
         env_map.insert(k.clone(), v.clone());
     }
     let mut cmd = if cfg!(target_os = "windows") {
@@ -127,7 +192,7 @@ pub fn execute_sandboxed_shell_with_secrets(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("命令启动失败: {}", e);
@@ -144,33 +209,22 @@ pub fn execute_sandboxed_shell_with_secrets(
         }
     };
 
-    // Drain stdout/stderr concurrently with 2MB memory cap so pipe buffers can NEVER deadlock or OOM
-    let out_handle = child.stdout.take().map(|s| {
-        std::thread::spawn(move || read_pipe_bounded(s, MAX_SHELL_PIPE_BYTES))
-    });
-    let err_handle = child.stderr.take().map(|s| {
-        std::thread::spawn(move || read_pipe_bounded(s, MAX_SHELL_PIPE_BYTES))
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(1, 300));
-    let mut timed_out = false;
-    let status_code = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st.code().unwrap_or(-1),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    kill_process_tree(&mut child);
-                    break -124;
-                }
-                std::thread::sleep(Duration::from_millis(35));
+    let (_, status_code, stdout_bytes, stderr_bytes, timed_out) =
+        match run_child_bounded_timeout(child, timeout_secs, MAX_SHELL_PIPE_BYTES) {
+            Ok(v) => v,
+            Err(e) => {
+                return ToolRunOutcome {
+                    ok: false,
+                    blocked_high_stakes: None,
+                    output_for_model: e.clone(),
+                    raw_output_for_human: e,
+                    summary: "等待失败".into(),
+                    raw_chars: 0,
+                    compressed_chars: 0,
+                    attached_images: vec![],
+                };
             }
-            Err(_) => break -1,
-        }
-    };
-
-    let stdout_bytes = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        };
 
     let mut raw = String::from_utf8_lossy(&stdout_bytes).to_string();
     let stderr = String::from_utf8_lossy(&stderr_bytes);
@@ -181,8 +235,8 @@ pub fn execute_sandboxed_shell_with_secrets(
         raw.push_str(&stderr);
     }
 
-    // Never echo injected vault secrets back to the LLM or terminal history!
-    for (k, v) in injected_secrets {
+    // Never echo injected vault secrets back to the LLM or terminal history (non-secret extra_env is NOT redacted)!
+    for (k, v) in secret_env {
         if v.len() >= 4 && raw.contains(v) {
             raw = raw.replace(v, &format!("[REDACTED:{}]", k));
         }
@@ -216,5 +270,36 @@ pub fn execute_sandboxed_shell_with_secrets(
         raw_chars: aci.raw_chars,
         compressed_chars: aci.compressed_chars,
         attached_images: vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extra_env_ports_not_redacted_while_secrets_are_redacted() {
+        let mut extra = HashMap::new();
+        extra.insert("PORT".into(), "3000".into());
+        extra.insert("VITE_PORT".into(), "5173".into());
+        let mut secrets = HashMap::new();
+        secrets.insert("XYZ_SECRET_API".into(), "super_secret_token_99".into());
+
+        let cmd = if cfg!(target_os = "windows") {
+            "Write-Output \"http://localhost:$env:PORT token=$env:XYZ_SECRET_API\""
+        } else {
+            "echo \"http://localhost:$PORT token=$XYZ_SECRET_API\""
+        };
+        let cwd = std::env::temp_dir();
+        let out = execute_sandboxed_shell_with_env(&cwd, cmd, true, 10, &extra, &secrets);
+        assert!(out.ok, "shell failed: {}", out.raw_output_for_human);
+        assert!(
+            out.raw_output_for_human.contains("http://localhost:3000"),
+            "port 3000 must NOT be redacted: {}",
+            out.raw_output_for_human
+        );
+        assert!(!out.raw_output_for_human.contains("[REDACTED:PORT]"));
+        assert!(!out.raw_output_for_human.contains("super_secret_token_99"));
+        assert!(out.raw_output_for_human.contains("[REDACTED:XYZ_SECRET_API]"));
     }
 }

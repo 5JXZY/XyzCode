@@ -1238,18 +1238,26 @@ pub fn drop_inline_citations(markdown: &str, drop_ids: &HashSet<String>) -> Stri
     if !text.contains(GAP) {
         return text;
     }
-    // 3. Tidy separators adjacent to GAP
-    let sep_before = Regex::new(&format!(r"[ \t]*[,;][ \t]*{}", GAP)).unwrap();
+    // 3. Tidy separators adjacent to GAP (cached OnceLock regexes — zero per-call recompile!)
+    static SEP_BEFORE_RE: OnceLock<Regex> = OnceLock::new();
+    static MULTI_GAP_RE: OnceLock<Regex> = OnceLock::new();
+    static SEP_AFTER_RE: OnceLock<Regex> = OnceLock::new();
+    static TICK_GAP_RE: OnceLock<Regex> = OnceLock::new();
+    static EMPTY_GROUP_RE: OnceLock<Regex> = OnceLock::new();
+
+    let sep_before = SEP_BEFORE_RE.get_or_init(|| Regex::new(r"[ \t]*[,;][ \t]*\x00").unwrap());
     text = sep_before.replace_all(&text, GAP).into_owned();
-    let multi_gap = Regex::new(&format!(r"{}+", GAP)).unwrap();
+    let multi_gap = MULTI_GAP_RE.get_or_init(|| Regex::new(r"\x00+").unwrap());
     text = multi_gap.replace_all(&text, GAP).into_owned();
-    let sep_after = Regex::new(&format!(r"([\[(])[ \t]*{}[ \t]*[,;][ \t]*", GAP)).unwrap();
+    let sep_after = SEP_AFTER_RE.get_or_init(|| Regex::new(r"([\[(])[ \t]*\x00[ \t]*[,;][ \t]*").unwrap());
     text = sep_after.replace_all(&text, "$1").into_owned();
-    let tick_gap = Regex::new(&format!(r"`{}`", GAP)).unwrap();
+    let tick_gap = TICK_GAP_RE.get_or_init(|| Regex::new(r"`\x00`").unwrap());
     text = tick_gap.replace_all(&text, GAP).into_owned();
 
     // 4. Remove bracket/paren groups that now hold ONLY GAP sentinels
-    let empty_group = Regex::new(&format!(r"[ \t]*[\[(](?:[ \t,;]|{})*{}(?:[ \t,;]|{})*[\])]", GAP, GAP, GAP)).unwrap();
+    let empty_group = EMPTY_GROUP_RE.get_or_init(|| {
+        Regex::new(r"[ \t]*[\[(](?:[ \t,;]|[\x00])*\x00(?:[ \t,;]|[\x00])*[\])]").unwrap()
+    });
     loop {
         let next = empty_group.replace_all(&text, "").into_owned();
         if next == text {

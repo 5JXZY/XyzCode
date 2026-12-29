@@ -5486,3 +5486,235 @@ fn test_v35_ai_video_and_universal_deliverable_engine() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v34_core_data_p0_p1_security_and_persistence_fixes() {
+    use crate::domain_deliverable::{lint_domain_output, LintSeverity};
+    use crate::epistemic_memory::{MemoryDefensePolicy, MemoryFactType};
+    use crate::git::{DiffLine, FileDiff};
+    use crate::hybrid_review::{is_test_source_path, run_l0_static_prescan};
+    use crate::professions::ProfessionDomain;
+    use crate::types::ToolCallRecord;
+
+    let state = make_temp_dir("xyz_v34_core_fix_st");
+    let ws_a = make_temp_dir("xyz_v34_core_fix_a").join("same_leaf");
+    let ws_b = make_temp_dir("xyz_v34_core_fix_b").join("same_leaf");
+    let _ = fs::create_dir_all(&ws_a);
+    let _ = fs::create_dir_all(&ws_b);
+    let _ = fs::write(ws_a.join(".env"), "SECRET=1");
+    let _ = fs::write(ws_a.join("main.rs"), "fn main() {}");
+
+    // 1. Explicit workspace override on FocusOrchestrator::open (prevents cross-repo stale CWD)
+    let orch_a = FocusOrchestrator::open(Some(state.clone()), Some(ws_a.clone())).unwrap();
+    assert_eq!(orch_a.workspace_dir(), ws_a);
+    let bank_a = orch_a.active_memory_bank_id();
+
+    let orch_b = FocusOrchestrator::open(Some(state.clone()), Some(ws_b.clone())).unwrap();
+    assert_eq!(orch_b.workspace_dir(), ws_b);
+    let bank_b = orch_b.active_memory_bank_id();
+    // Same leaf folder name ("same_leaf") MUST produce distinct bank IDs!
+    assert_ne!(bank_a, bank_b);
+
+    // 2. Path traversal blocked on scan_directory_secret_audit
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws_a.clone())).unwrap();
+    let (trav_n, trav_sec) = orch.scan_directory_secret_audit("..");
+    assert_eq!(trav_n, 0);
+    assert!(trav_sec.is_empty());
+    let (ok_n, ok_sec) = orch.scan_directory_secret_audit(".");
+    assert!(ok_n >= 1);
+    assert!(ok_sec.iter().any(|p| p == ".env"));
+
+    // 3. Atomic claim_command idempotency
+    assert!(orch.store.claim_command("cmd_idem_1", "dispatch"));
+    assert!(!orch.store.claim_command("cmd_idem_1", "dispatch"));
+
+    // 4. L5 Procedural muscle memory fires on real agent status "done" (previously dead on "ok"!)
+    let tcs = vec![
+        ToolCallRecord {
+            id: "c1".into(),
+            name: "run_shell".into(),
+            args_summary: "cargo test --bad".into(),
+            result_summary: "err".into(),
+            status: "error".into(),
+            duration_ms: 10,
+            raw_output_chars: 10,
+            compressed_chars: 10,
+        },
+        ToolCallRecord {
+            id: "c2".into(),
+            name: "run_shell".into(),
+            args_summary: "cargo test --lib".into(),
+            result_summary: "ok".into(),
+            status: "done".into(),
+            duration_ms: 12,
+            raw_output_chars: 10,
+            compressed_chars: 10,
+        },
+    ];
+    orch.record_procedural_skill_from_tools(&tcs, 7);
+    let proc_units = orch.store.list_memory_units(&orch.active_memory_bank_id(), 50);
+    assert!(proc_units.iter().any(|u| u.fact_type == MemoryFactType::Procedural));
+
+    // 5. Chinese 4-way recall populates BM25 arm even on unspaced Chinese sentences
+    let bid = orch.active_memory_bank_id();
+    let _ = orch
+        .store
+        .retain_memory_unit(
+            &bid,
+            MemoryFactType::Constraint,
+            "架构严禁在生产路径使用全局互斥锁直接解包",
+            "audit",
+            vec!["scope:main".into()],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &MemoryDefensePolicy::default(),
+            None,
+        )
+        .unwrap();
+    let (hits, trace) = orch.epistemic_recall(Some(&bid), "互斥锁解包", None, 5, false);
+    assert!(!hits.is_empty());
+    assert!(*trace.arm_counts.get("bm25").unwrap_or(&0) > 0);
+
+    // 6. Read-only bank blocks directive upsert, living page refresh & bank deletion
+    orch.store.set_memory_bank_read_only(&bid, true).unwrap();
+    assert!(orch.add_bank_directive(Some(&bid), "t", "r", 5).is_err());
+    assert!(orch.store.refresh_living_pages(&bid, "ro-test").is_err());
+    assert!(orch.store.delete_memory_bank(&bid).is_err());
+    orch.store.set_memory_bank_read_only(&bid, false).unwrap();
+
+    // 7. MCP connect snippet includes required Bearer token header
+    assert!(orch.generate_mcp_connect_snippet("claude", 17830).contains("Authorization: Bearer"));
+    assert!(orch.generate_mcp_connect_snippet("cursor", 17830).contains("Authorization"));
+
+    // 8. hybrid_review strict test path matching (never skips `latest_config.rs` / `attestation.rs`!)
+    assert!(!is_test_source_path("src/latest_config.rs"));
+    assert!(!is_test_source_path("src/attestation.rs"));
+    assert!(!is_test_source_path("src/contest.rs"));
+    assert!(is_test_source_path("src/tests.rs"));
+    assert!(is_test_source_path("tests/integration.rs"));
+    assert!(is_test_source_path("src/foo_test.rs"));
+    assert!(is_test_source_path("web/app.test.ts"));
+    let fake_diff = vec![FileDiff {
+        path: "src/latest_config.rs".into(),
+        status: "M".into(),
+        additions: 1,
+        deletions: 0,
+        lines: vec![
+            DiffLine { kind: '@', text: "@@ -1,1 +1,2 @@".into() },
+            DiffLine { kind: '+', text: "let val = conn.lock().unwrap();".into() },
+        ],
+    }];
+    let prescan = run_l0_static_prescan(&fake_diff, ProfessionDomain::Engineering, &std::collections::HashSet::new());
+    assert!(!prescan.is_empty(), "production file with 'test' substring must still be scanned");
+
+    // 9. Engineering 0-Token deliverable lint rules
+    let eng_hits = lint_domain_output(
+        "fullstack",
+        ProfessionDomain::Engineering,
+        "let k = \"ghp_123456789012345678901234567890123456\"; let x = opt.unwrap(); panic!(\"boom\");",
+    );
+    assert!(eng_hits.iter().any(|h| h.code == "ENG_HARDCODED_SECRET" && h.severity == LintSeverity::High));
+    assert!(eng_hits.iter().any(|h| h.code == "ENG_EXPLICIT_PANIC" && h.severity == LintSeverity::High));
+    assert!(eng_hits.iter().any(|h| h.code == "ENG_UNSAFE_UNWRAP"));
+
+    // 10. clear_github_token clears both SQLite meta AND unlocked SecretsVault
+    let _ = orch.vault_unlock("test-pass-1234").unwrap();
+    let _ = orch.save_github_token("ghp_abcdef1234567890abcdef1234567890abcd").unwrap();
+    assert!(orch.vault_list_meta().iter().any(|m| m.name == "GITHUB_TOKEN"));
+    orch.clear_github_token().unwrap();
+    assert!(!orch.vault_list_meta().iter().any(|m| m.name == "GITHUB_TOKEN"));
+
+    let _ = fs::remove_dir_all(ws_a.parent().unwrap());
+    let _ = fs::remove_dir_all(ws_b.parent().unwrap());
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_v34_companion_metaverse_and_wellness_fixes() {
+    use crate::companion::{CompanionAction, EggArchetype, EvolutionStage, GeneAxis};
+    use crate::pet_dex::PetFamily;
+    use crate::wellness::{WellnessCareKind, WellnessPolicy, WellnessTracker};
+    use chrono::TimeZone;
+
+    let state = make_temp_dir("xyz_v34_pet_well_st");
+    let ws = make_temp_dir("xyz_v34_pet_well_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. ZenCat / StarFox archetype <-> family mapping consistency
+    let zen = orch.adopt_companion(EggArchetype::ZenCat, "小禅猫".into()).unwrap();
+    assert_eq!(zen.archetype, EggArchetype::ZenCat);
+    assert_eq!(zen.family, PetFamily::Frost);
+    let fox = orch.adopt_companion(EggArchetype::StarFox, "星狐".into()).unwrap();
+    assert_eq!(fox.archetype, EggArchetype::StarFox);
+    assert_eq!(fox.family, PetFamily::Astral);
+
+    // 2. award_merit honors mood >= 90 "+20% 心流加成"
+    let mut low_mood = fox.clone();
+    low_mood.mood = 75;
+    low_mood.xp = 0;
+    let _ = low_mood.award_merit(CompanionAction::Coding, 50, GeneAxis::Coding, None);
+    let mut high_mood = fox.clone();
+    high_mood.mood = 95;
+    high_mood.xp = 0;
+    let _ = high_mood.award_merit(CompanionAction::Coding, 50, GeneAxis::Coding, None);
+    assert_eq!(low_mood.xp, 50);
+    assert_eq!(high_mood.xp, 60);
+
+    // 3. pet_react_to_command triggers evolution through award_merit & clamps mood >= 40
+    let mut near_hatch = orch.companion_state();
+    near_hatch.xp = 98;
+    near_hatch.hatched = false;
+    near_hatch.mood = 40;
+    orch.save_companion_state(&near_hatch).unwrap();
+    let _ = orch.pet_react_to_command("报错 panic 崩溃 帮我排查修复", false);
+    let after = orch.companion_state();
+    assert!(after.mood >= 40);
+    assert!(after.hatched && after.stage() >= EvolutionStage::Hatchling);
+
+    // 4. Metaverse boss defeat preserves cumulative total_damage_dealt
+    let mut defeated = false;
+    for _ in 0..16 {
+        let res = orch.metaverse_strike_boss(orch.metaverse_state().resonance_energy >= 50);
+        if res.boss_defeated {
+            defeated = true;
+            break;
+        }
+    }
+    assert!(defeated);
+    assert!(orch.metaverse_state().boss.total_damage_dealt >= 1200);
+
+    // 5. Wellness: default 45m stretch / 90m hydration does NOT shadow HydrationCare at 90m!
+    let base_dt = chrono::Local.with_ymd_and_hms(2026, 6, 10, 14, 0, 0).single().unwrap();
+    let policy = WellnessPolicy::default();
+    let mut tr = WellnessTracker::new(base_dt);
+    let mut cur = base_dt;
+    let mut saw_stretch = false;
+    for _ in 0..9 {
+        cur = cur + chrono::Duration::minutes(5);
+        if let Some(p) = tr.tick(cur, &policy) {
+            if p.kind == WellnessCareKind::LongContinuousSession {
+                saw_stretch = true;
+                tr.active_prompt = None;
+            }
+        }
+    }
+    assert!(saw_stretch);
+    let mut saw_hydration = false;
+    for _ in 0..9 {
+        cur = cur + chrono::Duration::minutes(5);
+        if let Some(p) = tr.tick(cur, &policy) {
+            if p.kind == WellnessCareKind::HydrationCare {
+                saw_hydration = true;
+                tr.active_prompt = None;
+            }
+        }
+    }
+    assert!(saw_hydration, "90m HydrationCare must fire instead of being shadowed by 45m Stretch");
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

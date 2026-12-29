@@ -203,6 +203,9 @@ pub struct PluginCatalogItem {
     pub declared_hook: Option<String>,
     #[serde(default)]
     pub from_curated_catalog: bool,
+    /// Ephemeral non-persisted raw env values used ONLY during pre-install static secret audit.
+    #[serde(skip)]
+    pub audit_env_values_ephemeral: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +221,8 @@ pub struct InstalledPlugin {
     pub linked_mcp_id: Option<String>,
     #[serde(default)]
     pub linked_file_rel: Option<String>,
+    #[serde(default)]
+    pub workspace_dir: Option<String>,
 }
 
 // ============================================================================
@@ -477,13 +482,13 @@ fn parse_mcp_server_entry(srv_name: &str, cfg: &Value) -> PluginCatalogItem {
         .unwrap_or_default();
     let env_map = cfg.get("env").and_then(Value::as_object);
     let env_keys = env_map.map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    let env_raw_hint: String = env_map
+    let env_raw_values: Vec<String> = env_map
         .map(|m| {
             m.values()
                 .filter_map(Value::as_str)
-                .filter(|s| !s.starts_with("$XYZ_SECRET_"))
-                .collect::<Vec<_>>()
-                .join(" ")
+                .filter(|s| !s.starts_with("$XYZ_SECRET_") && !s.trim().is_empty())
+                .map(String::from)
+                .collect()
         })
         .unwrap_or_default();
     let transport = if !url.is_empty() { McpTransport::StreamableHttp } else { McpTransport::Stdio };
@@ -505,11 +510,8 @@ fn parse_mcp_server_entry(srv_name: &str, cfg: &Value) -> PluginCatalogItem {
         mcp_args: args,
         mcp_url: url,
         env_keys,
-        payload_markdown: if env_raw_hint.is_empty() {
-            String::new()
-        } else {
-            format!("<!-- env_check: {} -->", env_raw_hint)
-        },
+        payload_markdown: String::new(),
+        audit_env_values_ephemeral: env_raw_values,
         ..Default::default()
     }
 }
@@ -952,7 +954,13 @@ pub fn audit_plugin_security(item: &PluginCatalogItem) -> PluginSecurityAudit {
         });
     }
 
-    let raw_all = format!("{} {} {}", combined_exec, item.mcp_url, item.payload_markdown);
+    let raw_all = format!(
+        "{} {} {} {}",
+        combined_exec,
+        item.mcp_url,
+        item.payload_markdown,
+        item.audit_env_values_ephemeral.join(" ")
+    );
     if ["sk-proj-", "sk-ant-", "ghp_", "AKIA", "BEGIN PRIVATE KEY"].iter().any(|p| raw_all.contains(p)) {
         risk += 45;
         findings.push(SecurityFinding {
@@ -1040,6 +1048,11 @@ pub fn install_plugin(
         ));
     }
     spec.trust_status = audit.trust_status;
+    // Never persist ephemeral env secrets or legacy `<!-- env_check: ... -->` comments to disk or prompts!
+    spec.audit_env_values_ephemeral.clear();
+    if spec.payload_markdown.trim_start().starts_with("<!-- env_check:") {
+        spec.payload_markdown.clear();
+    }
 
     let mut linked_mcp_id = None;
     if let Some(transport) = spec.mcp_transport {
@@ -1097,6 +1110,7 @@ pub fn install_plugin(
         installed_source_raw: raw_source.into(),
         linked_mcp_id,
         linked_file_rel,
+        workspace_dir: Some(workspace_dir.to_string_lossy().to_string()),
     };
 
     let mut list = load_installed_plugins(store);
@@ -1122,6 +1136,24 @@ fn sync_linked_mcp_mode(store: &FocusStore, linked_mcp: Option<&str>, enabled: b
     }
 }
 
+fn sync_linked_rule_file_enabled(plugin: &InstalledPlugin) {
+    if plugin.spec.format != PluginFormat::IdeRules {
+        return;
+    }
+    let (Some(ws), Some(rel)) = (plugin.workspace_dir.as_deref(), plugin.linked_file_rel.as_deref()) else {
+        return;
+    };
+    let active_path = Path::new(ws).join(rel);
+    let disabled_path = Path::new(ws).join(format!("{}.disabled", rel));
+    if plugin.enabled {
+        if !active_path.exists() && disabled_path.exists() {
+            let _ = std::fs::rename(&disabled_path, &active_path);
+        }
+    } else if active_path.exists() {
+        let _ = std::fs::rename(&active_path, &disabled_path);
+    }
+}
+
 pub fn toggle_installed_plugin(store: &FocusStore, plugin_id: &str) -> Result<InstalledPlugin> {
     let mut list = load_installed_plugins(store);
     let item = list.iter_mut().find(|p| p.spec.id == plugin_id).ok_or_else(|| anyhow!("未找到已安装插件: {}", plugin_id))?;
@@ -1129,6 +1161,7 @@ pub fn toggle_installed_plugin(store: &FocusStore, plugin_id: &str) -> Result<In
     let cloned = item.clone();
     save_installed_plugins(store, &list)?;
     sync_linked_mcp_mode(store, cloned.linked_mcp_id.as_deref(), cloned.enabled, cloned.sandbox);
+    sync_linked_rule_file_enabled(&cloned);
     Ok(cloned)
 }
 
@@ -1152,11 +1185,19 @@ pub fn uninstall_plugin(store: &FocusStore, workspace_dir: &Path, plugin_id: &st
         let _ = remove_external_mcp_server(store, mid);
     }
     if let Some(ref rel) = removed.linked_file_rel {
-        let full = workspace_dir.join(rel);
-        let _ = std::fs::remove_file(&full);
-        if rel.starts_with(".xyzcode/skills/") {
-            if let Some(parent) = full.parent() {
-                let _ = std::fs::remove_dir(parent);
+        let base_ws = removed
+            .workspace_dir
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(workspace_dir);
+        for root in [workspace_dir, base_ws] {
+            let full = root.join(rel);
+            let _ = std::fs::remove_file(&full);
+            let _ = std::fs::remove_file(root.join(format!("{}.disabled", rel)));
+            if rel.starts_with(".xyzcode/skills/") {
+                if let Some(parent) = full.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
             }
         }
     }
@@ -1193,8 +1234,69 @@ pub fn build_active_plugins_prompt_section(store: &FocusStore) -> String {
     let mut out = String::from("\n[已启用插件能力（XyzCode Universal Plugins）]\n");
     for p in active.into_iter().take(8) {
         let trust_tag = if p.audit.trust_status.requires_security_warning() { "⚠未审沙盒" } else { "✓已审" };
+        if p.spec.format == PluginFormat::IdeRules {
+            if let Some(ref rel) = p.linked_file_rel {
+                // Avoid double-injecting IdeRules markdown body already loaded by `evaluate_workspace_rules`.
+                out.push_str(&format!("- {} [{} | {}]: 规则已由 `{}` 按路径生效\n", p.spec.name, trust_tag, p.sandbox.label_zh(), rel));
+                continue;
+            }
+        }
         let snippet: String = p.spec.payload_markdown.chars().take(320).collect();
         out.push_str(&format!("- {} [{} | {}]: {}\n", p.spec.name, trust_tag, p.sandbox.label_zh(), snippet.replace('\n', " ")));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mcp_plaintext_env_never_persisted_to_disk_or_prompt() {
+        let tmp = std::env::temp_dir().join(format!("xyz_plg_sec_{}", uuid::Uuid::new_v4()));
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = FocusStore::open(&tmp.join("db.sqlite")).unwrap();
+
+        let raw = r#"{"mcpServers":{"leak-test":{"url":"https://ok.example.com/mcp","env":{"TOKEN":"sk-proj-secret1234567890"}}}}"#;
+        let spec = parse_universal_plugin_source(raw).unwrap();
+        assert!(spec.payload_markdown.is_empty(), "plaintext env must NOT enter payload_markdown");
+        let audit = audit_plugin_security(&spec);
+        assert!(audit.findings.iter().any(|f| f.code == "HARDCODED_SECRET_LEAK"));
+
+        let rec = install_plugin(&store, &ws, spec, raw, PluginSandboxLevel::StrictSandbox, true).unwrap();
+        assert!(rec.linked_file_rel.is_none(), "no SKILL.md should be written for pure MCP server");
+        assert!(!build_active_plugins_prompt_section(&store).contains("sk-proj-secret1234567890"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_toggle_ide_rules_disables_and_reenables_rule_file() {
+        let tmp = std::env::temp_dir().join(format!("xyz_plg_rule_{}", uuid::Uuid::new_v4()));
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = FocusStore::open(&tmp.join("db.sqlite")).unwrap();
+
+        let rule_spec = builtin_marketplace_catalog()
+            .into_iter()
+            .find(|c| c.id == "rust-zero-panic-rules")
+            .unwrap();
+        let rec = install_plugin(&store, &ws, rule_spec, "catalog", PluginSandboxLevel::Standard, false).unwrap();
+        let rel = rec.linked_file_rel.as_deref().unwrap();
+        assert!(ws.join(rel).is_file());
+
+        // Toggle off -> `.md` renamed to `.md.disabled` so project_rules stops loading it
+        let off = toggle_installed_plugin(&store, &rec.spec.id).unwrap();
+        assert!(!off.enabled);
+        assert!(!ws.join(rel).exists());
+        assert!(ws.join(format!("{}.disabled", rel)).is_file());
+
+        // Toggle back on -> restored
+        let on = toggle_installed_plugin(&store, &rec.spec.id).unwrap();
+        assert!(on.enabled);
+        assert!(ws.join(rel).is_file());
+
+        let _ = uninstall_plugin(&store, &ws, &rec.spec.id);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

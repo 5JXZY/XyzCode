@@ -24,7 +24,8 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 impl FocusOrchestrator {
-    /// Stable per-workspace + per-profession Bank ID (strict isolation across repos & professions!).
+    /// Stable per-workspace + per-profession Bank ID (strict isolation across repos & professions,
+    /// including distinct repos sharing the same leaf folder name!).
     pub fn active_memory_bank_id(&self) -> String {
         let ws = self.workspace_dir();
         let slug: String = ws
@@ -34,8 +35,16 @@ impl FocusOrchestrator {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' })
             .collect();
+        let canon = std::fs::canonicalize(&ws).unwrap_or(ws);
+        let norm_full = canon.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let path_hash = &crate::secrets_vault::sha256_hex(norm_full.as_bytes())[..8];
         let prof = self.profession_id();
-        format!("repo:{}:{}", if slug.is_empty() { "ws" } else { &slug }, prof)
+        format!(
+            "repo:{}-{}:{}",
+            if slug.is_empty() { "ws" } else { &slug },
+            path_hash,
+            prof
+        )
     }
 
     pub fn ensure_active_memory_bank(&self) -> MemoryBankMeta {
@@ -425,7 +434,7 @@ impl FocusOrchestrator {
         for tc in tool_calls {
             if tc.status == "error" || tc.status == "blocked" {
                 prev_fail = Some(tc);
-            } else if tc.status == "ok" {
+            } else if matches!(tc.status.as_str(), "done" | "ok") {
                 if let Some(fail) = prev_fail {
                     if fail.name == tc.name {
                         let fail_arg: String = fail.args_summary.chars().take(90).collect();
@@ -512,23 +521,26 @@ impl FocusOrchestrator {
         match target_agent.to_ascii_lowercase().as_str() {
             "claude-code" | "claude" => format!(
                 "# Claude Code 一键接入 XyzCode 纯 Rust 本地记忆脑（0 Docker）\n\
-                 claude mcp add --transport http xyzcode-memory \"{}\"",
+                 # 先执行 `xyzcode gateway token create mcp-client read,chat` 生成 <TOKEN>\n\
+                 claude mcp add --transport http --header \"Authorization: Bearer <TOKEN>\" xyzcode-memory \"{}\"",
                 url
             ),
             "codex" => format!(
-                "# ~/.codex/config.toml 追加：\n\
+                "# ~/.codex/config.toml 追加（先执行 `xyzcode gateway token create codex read,chat` 获取 <TOKEN>）：\n\
                  [mcp_servers.xyzcode_memory]\n\
-                 url = \"{}\"",
+                 url = \"{}\"\n\
+                 http_headers = {{ Authorization = \"Bearer <TOKEN>\" }}",
                 url
             ),
             "cursor" => format!(
-                "// ~/.cursor/mcp.json 加入：\n\
-                 {{\n  \"mcpServers\": {{\n    \"xyzcode-memory\": {{ \"url\": \"{}\" }}\n  }}\n}}",
+                "// ~/.cursor/mcp.json 加入（先执行 `xyzcode gateway token create cursor read,chat` 获取 <TOKEN>）：\n\
+                 {{\n  \"mcpServers\": {{\n    \"xyzcode-memory\": {{\n      \"url\": \"{}\",\n      \"headers\": {{ \"Authorization\": \"Bearer <TOKEN>\" }}\n    }}\n  }}\n}}",
                 url
             ),
             _ => format!(
                 "# 通用 Streamable HTTP MCP 接入配置（兼容标准 Streamable HTTP MCP 客户端）\n\
                  Endpoint: {}\n\
+                 Header  : Authorization: Bearer <TOKEN>  (通过 `xyzcode gateway token create client read,chat` 生成)\n\
                  Bank ID : {}\n\
                  启动命令: xyzcode gateway start --port {}",
                 url, bank_id, port

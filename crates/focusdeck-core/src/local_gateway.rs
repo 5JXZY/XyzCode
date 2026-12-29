@@ -35,13 +35,35 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{atomic::Ordering, Arc, Mutex, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
+
+fn pairing_mutex() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn replay_cache() -> &'static Mutex<HashMap<String, i64>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 pub const DEFAULT_GATEWAY_PORT: u16 = 17830;
 
@@ -69,6 +91,8 @@ pub struct PairingCodeTicket {
     pub created_at: String,
     pub expires_at: String,
     pub used: bool,
+    #[serde(default)]
+    pub failed_attempts: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,16 +218,38 @@ pub fn revoke_api_token(state_dir: &Path, token_id: &str) -> Result<bool> {
     Ok(changed)
 }
 
+fn token_has_scope(tok: &ApiTokenRecord, required_scope: &str) -> bool {
+    tok.scopes
+        .iter()
+        .any(|s| s == "*" || s.eq_ignore_ascii_case(required_scope))
+}
+
 fn verify_bearer_token(state_dir: &Path, bearer: &str, required_scope: &str) -> Option<ApiTokenRecord> {
     let hash = sha256_hex(bearer.trim().as_bytes());
     let list = load_tokens(state_dir);
     list.into_iter().find(|t| {
         !t.revoked
-            && t.token_sha256 == hash
-            && (t.scopes.iter().any(|s| s == "*" || s == required_scope)
-                || (required_scope == "read"
-                    && t.scopes.iter().any(|s| matches!(s.as_str(), "chat" | "bank" | "oracle" | "approval"))))
+            && constant_time_str_eq(&t.token_sha256, &hash)
+            && token_has_scope(t, required_scope)
     })
+}
+
+fn required_scope_for_mcp_body(body: &str) -> &'static str {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return "read";
+    };
+    if v.get("method").and_then(|m| m.as_str()) != Some("tools/call") {
+        return "read";
+    }
+    let tool = v
+        .pointer("/params/name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("");
+    match tool {
+        "xyzcode_steer" => "chat",
+        "xyzcode_memory_retain" | "xyzcode_memory_retract" => "memory_write",
+        _ => "read",
+    }
 }
 
 // ============================================================================
@@ -229,6 +275,7 @@ fn save_pairing(state_dir: &Path, st: &RemotePairingStore) -> Result<()> {
 
 /// Generates a 6-digit one-time pairing code valid for 5 minutes.
 pub fn generate_remote_pairing_code(state_dir: &Path) -> Result<PairingCodeTicket> {
+    let _guard = pairing_mutex().lock().unwrap_or_else(|e| e.into_inner());
     let bytes = Uuid::new_v4();
     let num = u32::from_be_bytes([
         bytes.as_bytes()[0],
@@ -243,6 +290,7 @@ pub fn generate_remote_pairing_code(state_dir: &Path) -> Result<PairingCodeTicke
         created_at: now.to_rfc3339(),
         expires_at: (now + Duration::minutes(5)).to_rfc3339(),
         used: false,
+        failed_attempts: 0,
     };
     let mut st = load_pairing(state_dir);
     st.pending_ticket = Some(ticket.clone());
@@ -277,25 +325,36 @@ pub fn revoke_paired_device(state_dir: &Path, device_id: &str) -> Result<bool> {
 }
 
 /// Exchanges a valid 6-digit one-time pairing code for a paired remote device token + HMAC signing key.
+/// Mutex-serialized and auto-invalidates the ticket after 5 consecutive wrong guesses (anti-bruteforce).
 pub fn claim_remote_pairing_code(
     state_dir: &Path,
     code: &str,
     device_name: &str,
 ) -> Result<(PairedRemoteDevice, String)> {
+    let _guard = pairing_mutex().lock().unwrap_or_else(|e| e.into_inner());
     let mut st = load_pairing(state_dir);
     let Some(ticket) = st.pending_ticket.as_mut() else {
         return Err(anyhow!("当前没有有效的配对码，请在 XyzCode 桌面端重新生成"));
     };
     if ticket.used {
-        return Err(anyhow!("该配对码已被使用"));
+        return Err(anyhow!("该配对码已被使用或已失效"));
     }
     let expired = DateTime::parse_from_rfc3339(&ticket.expires_at)
         .map(|dt| dt.with_timezone(&Utc) <= Utc::now())
         .unwrap_or(true);
     if expired {
+        ticket.used = true;
+        let _ = save_pairing(state_dir, &st);
         return Err(anyhow!("配对码已过期（5 分钟有效）"));
     }
-    if ticket.code != code.trim() {
+    if !constant_time_str_eq(&ticket.code, code.trim()) {
+        ticket.failed_attempts = ticket.failed_attempts.saturating_add(1);
+        if ticket.failed_attempts >= 5 {
+            ticket.used = true;
+            let _ = save_pairing(state_dir, &st);
+            return Err(anyhow!("配对码连续输错 5 次已自动作废，请在桌面端重新生成"));
+        }
+        let _ = save_pairing(state_dir, &st);
         return Err(anyhow!("6 位配对码不匹配"));
     }
     ticket.used = true;
@@ -339,10 +398,47 @@ pub fn sign_remote_request(signing_secret_hex: &str, method: &str, path: &str, b
     s
 }
 
+/// Computes timestamp-bound `HMAC-SHA256(signing_secret, ts + "\n" + method + "\n" + path + "\n" + body)`
+/// to prevent LAN replay attacks (`X-XyzCode-Timestamp` ±60s window).
+pub fn sign_remote_request_with_timestamp(
+    signing_secret_hex: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+    timestamp_secs: i64,
+) -> String {
+    let mut mac = HmacSha256::new_from_slice(signing_secret_hex.as_bytes()).expect("HMAC key");
+    mac.update(timestamp_secs.to_string().as_bytes());
+    mac.update(b"\n");
+    mac.update(method.as_bytes());
+    mac.update(b"\n");
+    mac.update(path.as_bytes());
+    mac.update(b"\n");
+    mac.update(body.as_bytes());
+    let bytes = mac.finalize().into_bytes();
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+fn check_and_record_remote_replay(device_id: &str, sig_lower: &str, now_ts: i64) -> bool {
+    let mut cache = replay_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, &mut seen_ts| now_ts - seen_ts <= 120);
+    let key = format!("{}:{}", device_id, sig_lower);
+    if cache.contains_key(&key) {
+        return false;
+    }
+    cache.insert(key, now_ts);
+    true
+}
+
 fn verify_remote_device(
     state_dir: &Path,
     bearer: &str,
     signature_hdr: Option<&str>,
+    timestamp_hdr: Option<&str>,
     method: &str,
     path: &str,
     body: &str,
@@ -352,13 +448,30 @@ fn verify_remote_device(
     let dev = st
         .devices
         .into_iter()
-        .find(|d| !d.revoked && d.token_sha256 == hash)?;
+        .find(|d| !d.revoked && constant_time_str_eq(&d.token_sha256, &hash))?;
+    let now_ts = Utc::now().timestamp();
     if let Some(sig) = signature_hdr {
-        let expected = sign_remote_request(&dev.signing_secret_hex, method, path, body);
-        if sig.trim().eq_ignore_ascii_case(&expected) {
-            return Some(dev);
+        let sig_low = sig.trim().to_ascii_lowercase();
+        if let Some(ts_raw) = timestamp_hdr {
+            let ts: i64 = ts_raw.trim().parse().ok()?;
+            if (now_ts - ts).abs() > 60 {
+                return None;
+            }
+            let expected =
+                sign_remote_request_with_timestamp(&dev.signing_secret_hex, method, path, body, ts);
+            if !constant_time_str_eq(&sig_low, &expected) {
+                return None;
+            }
+        } else {
+            let expected = sign_remote_request(&dev.signing_secret_hex, method, path, body);
+            if !constant_time_str_eq(&sig_low, &expected) {
+                return None;
+            }
         }
-        return None;
+        if method != "GET" && !check_and_record_remote_replay(&dev.device_id, &sig_low, now_ts) {
+            return None;
+        }
+        return Some(dev);
     }
     // If no signature header supplied, still reject mutating POST calls without HMAC!
     if method != "GET" {
@@ -560,17 +673,22 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
 
     let is_remote_route = req.path.starts_with("/remote/");
     if !is_remote_route {
-        if let Some(host) = req.headers.get("host") {
-            if !is_local_host_header(host) {
-                write_json_response(
-                    &mut stream,
-                    403,
-                    "Forbidden",
-                    &json!({ "error": "host_forbidden", "message": "本地网关仅接受回环 Host (127.0.0.1 / localhost)" }),
-                )
-                .await;
-                return Ok(());
-            }
+        let host_ok = req
+            .headers
+            .get("host")
+            .map(|h| h.trim())
+            .filter(|h| !h.is_empty())
+            .map(is_local_host_header)
+            .unwrap_or(false);
+        if !host_ok {
+            write_json_response(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({ "error": "host_forbidden", "message": "本地网关仅接受非空回环 Host (127.0.0.1 / localhost)" }),
+            )
+            .await;
+            return Ok(());
         }
     }
 
@@ -636,10 +754,12 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
             return Ok(());
         };
         let sig = req.headers.get("x-xyzcode-signature").map(|s| s.as_str());
+        let ts_hdr = req.headers.get("x-xyzcode-timestamp").map(|s| s.as_str());
         let Some(dev) = verify_remote_device(
             &orch.state_dir,
             &bearer,
             sig,
+            ts_hdr,
             &req.method,
             &req.path,
             &req.body,
@@ -783,6 +903,8 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
         "bank"
     } else if req.path == "/v1/oracle" {
         "oracle"
+    } else if req.path == "/mcp" || req.path.starts_with("/mcp/") {
+        required_scope_for_mcp_body(&req.body)
     } else {
         "read"
     };
@@ -1370,5 +1492,60 @@ pub fn handle_mcp_jsonrpc(
             "id": id,
             "error": { "code": -32601, "message": format!("Unsupported MCP method: {}", method) }
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scoped_token_strictness_mcp_scopes_pairing_lockout_and_replay() {
+        let dir = std::env::temp_dir().join(format!("xyz_gw_sec_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. `bank`-only token MUST NOT implicitly satisfy `read`
+        let bank_tok = create_scoped_api_token(&dir, "bank-only", vec!["bank".into()]).unwrap();
+        assert!(verify_bearer_token(&dir, &bank_tok.plaintext_token, "bank").is_some());
+        assert!(verify_bearer_token(&dir, &bank_tok.plaintext_token, "read").is_none());
+
+        // 2. MCP mutating tools require dedicated scopes (not `read`)
+        assert_eq!(
+            required_scope_for_mcp_body(r#"{"method":"tools/call","params":{"name":"xyzcode_steer"}}"#),
+            "chat"
+        );
+        assert_eq!(
+            required_scope_for_mcp_body(r#"{"method":"tools/call","params":{"name":"xyzcode_memory_retain"}}"#),
+            "memory_write"
+        );
+        assert_eq!(
+            required_scope_for_mcp_body(r#"{"method":"tools/call","params":{"name":"xyzcode_status"}}"#),
+            "read"
+        );
+
+        // 3. Pairing ticket auto-invalidates after 5 wrong guesses
+        let ticket = generate_remote_pairing_code(&dir).unwrap();
+        for _ in 0..5 {
+            assert!(claim_remote_pairing_code(&dir, "000000", "attacker").is_err());
+        }
+        assert!(
+            claim_remote_pairing_code(&dir, &ticket.code, "legit").is_err(),
+            "ticket must be invalidated after 5 failed guesses"
+        );
+
+        // 4. Timestamped HMAC + replay guard
+        let ticket2 = generate_remote_pairing_code(&dir).unwrap();
+        let (dev, rem_tok) = claim_remote_pairing_code(&dir, &ticket2.code, "phone").unwrap();
+        let now_ts = Utc::now().timestamp();
+        let stale_ts = now_ts - 120;
+        let stale_sig = sign_remote_request_with_timestamp(&dev.signing_secret_hex, "POST", "/remote/pet/interact", "{}", stale_ts);
+        assert!(verify_remote_device(&dir, &rem_tok, Some(&stale_sig), Some(&stale_ts.to_string()), "POST", "/remote/pet/interact", "{}").is_none());
+
+        let fresh_sig = sign_remote_request_with_timestamp(&dev.signing_secret_hex, "POST", "/remote/pet/interact", "{}", now_ts);
+        assert!(verify_remote_device(&dir, &rem_tok, Some(&fresh_sig), Some(&now_ts.to_string()), "POST", "/remote/pet/interact", "{}").is_some());
+        // Exact replay of same POST signature rejected
+        assert!(verify_remote_device(&dir, &rem_tok, Some(&fresh_sig), Some(&now_ts.to_string()), "POST", "/remote/pet/interact", "{}").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

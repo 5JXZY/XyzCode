@@ -652,16 +652,23 @@ impl CompanionState {
         detail: Option<&str>,
     ) -> (bool, String) {
         let prev_stage = self.stage();
-        let eff_xp = if self.chroma_xp_boost {
+        let mut eff_xp = if self.chroma_xp_boost {
             delta_xp.saturating_add((delta_xp * 15) / 100)
         } else {
             delta_xp
         };
+        // Honor "+20% 心流共鸣" bonus when mood >= 90!
+        if self.flow_resonance_active() && eff_xp > 0 {
+            eff_xp = eff_xp.saturating_add((eff_xp * 20).div_ceil(100));
+        }
         self.xp = self.xp.saturating_add(eff_xp);
         self.interactions += 1;
         self.genes.add(gene, eff_xp.max(1));
         // Passive Stardust + Code-World Adventure progression (zero-interruption retention loop)
-        let dust_gain = ((delta_xp / 4).max(1)).min(20) as u32;
+        let mut dust_gain = ((delta_xp / 4).max(1)).min(20) as u32;
+        if self.flow_resonance_active() {
+            dust_gain = dust_gain.saturating_add((dust_gain * 20).div_ceil(100));
+        }
         self.stardust = self.stardust.saturating_add(dust_gain);
         let adv_step = match action {
             CompanionAction::Celebrating => 25,
@@ -780,8 +787,8 @@ impl CompanionState {
     pub fn ascend_new_generation(&mut self, next_archetype: EggArchetype, next_nickname: String) -> Result<(), String> {
         let next_family = match next_archetype {
             EggArchetype::EmberDragon => PetFamily::Ember,
-            EggArchetype::ZenCat => PetFamily::Astral,
-            EggArchetype::StarFox => PetFamily::Frost,
+            EggArchetype::ZenCat => PetFamily::Frost,
+            EggArchetype::StarFox => PetFamily::Astral,
             EggArchetype::IronGolem => PetFamily::Iron,
         };
         self.ascend_new_family(next_family, next_archetype, next_nickname)

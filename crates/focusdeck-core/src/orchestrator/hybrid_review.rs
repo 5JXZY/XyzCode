@@ -198,11 +198,16 @@ impl FocusOrchestrator {
 
     /// Scans a directory's non-secret files (Whole-File Audit analogous to `ocr scan`).
     pub fn scan_directory_secret_audit(&self, rel_dir: &str) -> (usize, Vec<String>) {
-        let base = if rel_dir.trim().is_empty() || rel_dir == "." {
-            self.workspace_dir()
+        let ws = self.workspace_dir();
+        let base = if rel_dir.trim().is_empty() || rel_dir.trim() == "." {
+            ws.clone()
         } else {
-            self.workspace_dir().join(rel_dir)
+            match crate::tools::confine_path(&ws, rel_dir) {
+                Ok((confined, _)) => confined,
+                Err(_) => return (0, Vec::new()),
+            }
         };
+        let canon_root = std::fs::canonicalize(&ws).unwrap_or(ws);
         let mut scanned = 0usize;
         let mut secrets_blocked = Vec::new();
         fn walk(root: &std::path::Path, dir: &std::path::Path, depth: usize, scanned: &mut usize, secrets: &mut Vec<String>) {
@@ -218,17 +223,24 @@ impl FocusOrchestrator {
                 let p = e.path();
                 if p.is_dir() {
                     walk(root, &p, depth + 1, scanned, secrets);
-                } else if let Ok(rel) = p.strip_prefix(root) {
-                    let rel_s = rel.to_string_lossy().replace('\\', "/");
-                    if is_unconditional_secret_path(&rel_s) {
-                        secrets.push(rel_s);
-                    } else {
-                        *scanned += 1;
+                } else {
+                    let canon_p = std::fs::canonicalize(&p).unwrap_or(p);
+                    if let Ok(rel) = canon_p.strip_prefix(root) {
+                        let rel_s = rel.to_string_lossy().replace('\\', "/");
+                        if is_unconditional_secret_path(&rel_s) {
+                            secrets.push(rel_s);
+                        } else {
+                            *scanned += 1;
+                        }
                     }
                 }
             }
         }
-        walk(&self.workspace_dir(), &base, 0, &mut scanned, &mut secrets_blocked);
+        let canon_base = std::fs::canonicalize(&base).unwrap_or(base);
+        if !canon_base.starts_with(&canon_root) {
+            return (0, Vec::new());
+        }
+        walk(&canon_root, &canon_base, 0, &mut scanned, &mut secrets_blocked);
         (scanned, secrets_blocked)
     }
 }

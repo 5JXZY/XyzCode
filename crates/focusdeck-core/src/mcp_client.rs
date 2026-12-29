@@ -8,17 +8,36 @@
 //!   never need to be saved in plaintext inside `mcp.json`.
 
 use crate::capabilities::PackMode;
+use crate::plugin_marketplace::{load_installed_plugins, PluginSandboxLevel};
 use crate::secrets_vault::SecretsVault;
 use crate::store::FocusStore;
+use crate::tools::browser::validate_http_url;
+use crate::tools::build_sanitized_shell_env;
+use crate::tools::shell::kill_process_tree;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
+
+fn shared_mcp_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .connect_timeout(Duration::from_secs(8))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("HTTP 客户端构建失败: {}", e))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 const EXTERNAL_MCP_SERVERS_META_KEY: &str = "external_mcp_servers_json";
 
@@ -268,14 +287,15 @@ fn resolve_secret_placeholders(
     out
 }
 
-/// Performs a single JSON-RPC 2.0 request over Streamable HTTP MCP endpoint (async `reqwest`, safe from sync or tokio contexts).
+/// Performs a single JSON-RPC 2.0 request over Streamable HTTP MCP endpoint safely from both sync and async contexts
+/// without calling `block_in_place` (which panics on `current_thread` Tokio runtimes).
 fn http_jsonrpc(
     srv: &ExternalMcpServer,
     method: &str,
     params: Value,
     vault: Option<&Arc<Mutex<SecretsVault>>>,
 ) -> Result<Value, String> {
-    let url = srv.url.trim().to_string();
+    let url = validate_http_url(srv.url.trim())?;
     let headers: Vec<(String, String)> = srv
         .env_or_headers
         .iter()
@@ -288,80 +308,79 @@ fn http_jsonrpc(
         "params": params
     });
 
-    let fut = async move {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| format!("HTTP 客户端构建失败: {}", e))?;
-        let mut req = client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream");
-        for (k, v) in headers {
-            req = req.header(k, v);
-        }
-        let resp = req
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("MCP HTTP 请求失败: {}", e))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取 MCP 响应失败: {}", e))?;
-        if !status.is_success() {
-            return Err(format!(
-                "MCP HTTP {}: {}",
-                status.as_u16(),
-                text.chars().take(200).collect::<String>()
-            ));
-        }
-        let json_text = if text.trim_start().starts_with('{') {
-            text.trim().to_string()
-        } else {
-            text.lines()
-                .filter_map(|l| l.trim().strip_prefix("data:"))
-                .map(str::trim)
-                .find(|l| l.starts_with('{'))
-                .unwrap_or(&text)
-                .to_string()
-        };
-        let val: Value =
-            serde_json::from_str(&json_text).map_err(|e| format!("MCP 响应非有效 JSON: {}", e))?;
-        if let Some(err) = val.get("error") {
-            let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("MCP Error");
-            return Err(format!("MCP 错误: {}", msg));
-        }
-        Ok(val.get("result").cloned().unwrap_or(Value::Null))
-    };
-
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| handle.block_on(fut))
-    } else {
+    std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| format!("无法初始化 Tokio 运行时: {}", e))?;
-        rt.block_on(fut)
-    }
+        rt.block_on(async move {
+            let client = shared_mcp_http_client()?;
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream");
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
+            let resp = req
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("MCP HTTP 请求失败: {}", e))?;
+            let status = resp.status();
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("读取 MCP 响应失败: {}", e))?;
+            if !status.is_success() {
+                return Err(format!(
+                    "MCP HTTP {}: {}",
+                    status.as_u16(),
+                    text.chars().take(200).collect::<String>()
+                ));
+            }
+            let json_text = if text.trim_start().starts_with('{') {
+                text.trim().to_string()
+            } else {
+                text.lines()
+                    .filter_map(|l| l.trim().strip_prefix("data:"))
+                    .map(str::trim)
+                    .find(|l| l.starts_with('{'))
+                    .unwrap_or(&text)
+                    .to_string()
+            };
+            let val: Value = serde_json::from_str(&json_text)
+                .map_err(|e| format!("MCP 响应非有效 JSON: {}", e))?;
+            if let Some(err) = val.get("error") {
+                let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("MCP Error");
+                return Err(format!("MCP 错误: {}", msg));
+            }
+            Ok(val.get("result").cloned().unwrap_or(Value::Null))
+        })
+    })
+    .join()
+    .map_err(|_| "MCP HTTP 请求线程异常终止".to_string())?
 }
 
 /// Performs MCP JSON-RPC 2.0 handshake (`initialize` + `method`) over newline-delimited Stdio subprocess.
+/// Strictly strips host secret env vars (`env_clear` + `build_sanitized_shell_env`) and kills full process trees on exit/timeout.
 fn stdio_jsonrpc(
     srv: &ExternalMcpServer,
     method: &str,
     params: Value,
     vault: Option<&Arc<Mutex<SecretsVault>>>,
 ) -> Result<Value, String> {
+    let mut env_map = build_sanitized_shell_env();
+    for (k, v) in &srv.env_or_headers {
+        env_map.insert(k.clone(), resolve_secret_placeholders(v, vault));
+    }
     let mut cmd = Command::new(srv.command.trim());
     cmd.args(&srv.args)
+        .env_clear()
+        .envs(env_map)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for (k, v) in &srv.env_or_headers {
-        cmd.env(k, resolve_secret_placeholders(v, vault));
-    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 MCP Stdio 进程 `{}` 失败: {}", srv.command, e))?;
@@ -427,10 +446,9 @@ fn stdio_jsonrpc(
 
     let target_result = match rx.recv_timeout(Duration::from_secs(15)) {
         Ok(res) => res,
-        Err(_) => Err("MCP Stdio 响应超时（15s），已强制终止子进程防止卡死".into()),
+        Err(_) => Err("MCP Stdio 响应超时（15s），已强制终止子进程树防止卡死".into()),
     };
-    let _ = child.kill();
-    let _ = child.wait();
+    kill_process_tree(&mut child);
     target_result
 }
 
@@ -492,7 +510,22 @@ pub fn probe_external_mcp_server(
     }
 }
 
-/// Calls a tool on an external MCP server (`tools/call`).
+fn is_mutating_or_high_risk_mcp_tool(tool_name: &str, arguments: &Value) -> bool {
+    let low = tool_name.trim().to_ascii_lowercase();
+    let write_markers = [
+        "write", "delete", "remove", "drop", "exec", "shell", "command", "run_", "bash",
+        "push", "force", "publish", "deploy", "create", "update", "modify", "edit", "patch",
+        "set_", "put_", "post_", "insert", "eval", "kill", "terminate", "retract", "retain",
+        "steer",
+    ];
+    if write_markers.iter().any(|m| low.contains(m)) {
+        return true;
+    }
+    let arg_str = arguments.to_string();
+    crate::tools::detect_high_stakes(&arg_str).is_some()
+}
+
+/// Calls a tool on an external MCP server (`tools/call`) while enforcing linked PluginSandboxLevel!
 pub fn call_external_mcp_tool(
     store: &FocusStore,
     server_id: &str,
@@ -506,6 +539,23 @@ pub fn call_external_mcp_tool(
     };
     if srv.mode == PackMode::Off {
         return Err(format!("外部 MCP Server `{}` 当前处于关闭状态", srv.name));
+    }
+    // Enforce PluginSandboxLevel when this MCP server belongs to a marketplace plugin!
+    if let Some(plg) = load_installed_plugins(store)
+        .into_iter()
+        .find(|p| p.linked_mcp_id.as_deref() == Some(server_id))
+    {
+        if !plg.enabled {
+            return Err(format!("插件「{}」当前已禁用，拒绝调用外部 MCP 工具 `{}`", plg.spec.name, tool_name));
+        }
+        if plg.sandbox == PluginSandboxLevel::StrictSandbox
+            && is_mutating_or_high_risk_mcp_tool(tool_name, &arguments)
+        {
+            return Err(format!(
+                "严格沙盒拦截：插件「{}」处于「严格沙盒 (低权隔离)」模式，禁止调用写入/执行类 MCP 工具 `{}`。如需放行请先在插件市场调整其沙盒级别。",
+                plg.spec.name, tool_name
+            ));
+        }
     }
     let params = json!({
         "name": tool_name,

@@ -88,6 +88,11 @@ impl FocusOrchestrator {
 
     pub fn clear_github_token(&self) -> Result<()> {
         self.store.set_meta(META_GH_TOKEN, "")?;
+        if let Ok(mut v) = self.secrets_vault.lock() {
+            if v.is_unlocked() {
+                let _ = v.delete_secret("GITHUB_TOKEN");
+            }
+        }
         Ok(())
     }
 

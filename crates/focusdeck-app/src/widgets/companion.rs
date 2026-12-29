@@ -1039,20 +1039,26 @@ pub fn companion_sidebar_habitat(
                     }
 
                     ui.vertical(|ui| {
+                        let col_w = ui.available_width().max(80.0);
+                        ui.set_width(col_w);
+                        ui.set_max_width(col_w);
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.horizontal(|ui| {
-                            let name_lbl = truncate_chars(&sp.name, 6);
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
+                            let name_lbl = truncate_chars(&sp.name, 4);
                             if ui
-                                .add(egui::Label::new(RichText::new(name_lbl).color(p.fg).strong().size(11.4)).sense(Sense::click()))
+                                .add(egui::Label::new(RichText::new(name_lbl).color(p.fg).strong().size(11.2)).sense(Sense::click()))
                                 .on_hover_text("打开 240 种宠物图鉴、工坊与联展")
                                 .clicked()
                             {
                                 evt = CompanionHabitatEvent::OpenHall;
                             }
                             if is_shiny {
-                                ui.label(RichText::new("✦").color(p.warning_fg).size(10.0));
+                                ui.label(RichText::new("✦").color(p.warning_fg).size(9.8));
                             }
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
                                 if btn_ghost(ui, p, "−").on_hover_text("收起到左下角").clicked() {
                                     evt = CompanionHabitatEvent::Minimize;
                                 }

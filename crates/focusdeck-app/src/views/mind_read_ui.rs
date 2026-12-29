@@ -26,10 +26,6 @@ impl FocusDeckApp {
         if !self.show_intent_launchpad {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.show_intent_launchpad = false;
-            return;
-        }
         let active_prof = self.orch.resolved_profession();
         let customs = self.orch.list_custom_professions();
         let mind_graph = self.orch.personal_mind_graph();
@@ -38,7 +34,7 @@ impl FocusDeckApp {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(660.0, 390.0))
+            .fixed_size(Vec2::new(660.0, 410.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(modal_sheet_frame(p))
             .show(ctx, |ui| {
@@ -46,7 +42,7 @@ impl FocusDeckApp {
                     ui.set_width(ui.available_width());
                     // Header
                     ui.horizontal(|ui| {
-                        pill_badge(ui, p, "读心启动台 v3.0", Tone::Brand);
+                        pill_badge(ui, p, "读心启动台", Tone::Brand);
                         ui.label(
                             RichText::new("你想做什么？选方向或直接打字/拖文件，工作台自动变形")
                                 .color(p.fg)
@@ -80,7 +76,12 @@ impl FocusDeckApp {
                     hairline_divider(ui, p);
                     ui.add_space(10.0);
 
-                    // Sub-archetypes or Meta-Profession Synthesizer
+                    // Sub-archetypes or Meta-Profession Synthesizer (ScrollArea prevents bottom-bar clipping!)
+                    egui::ScrollArea::vertical()
+                        .id_salt("xyz_intent_launchpad_body")
+                        .max_height(196.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                     if self.launchpad_domain == ProfessionDomain::Custom {
                         ui.label(
                             RichText::new("元职业工坊 · 一句话克隆全世界任意职业工作台（自动装配 5 格角色条、画布、红线与连招）")
@@ -103,7 +104,7 @@ impl FocusDeckApp {
                                 let desc = std::mem::take(&mut self.custom_prof_input);
                                 match self.orch.create_custom_profession(&desc) {
                                     Ok(pack) => {
-                                        self.right_canvas_mode = pack.canvas_kind;
+                                        self.apply_profession_ui_sync(pack.canvas_kind, false);
                                         self.show_intent_launchpad = false;
                                         self.set_toast(format!(
                                             "已生成专属工作台「{}」· 右屏切换为「{}」",
@@ -128,7 +129,7 @@ impl FocusDeckApp {
                                     };
                                     if btn.clicked() {
                                         if let Ok(rp) = self.orch.switch_profession_with_mind_graph(&cp.id) {
-                                            self.right_canvas_mode = rp.canvas_kind;
+                                            self.apply_profession_ui_sync(rp.canvas_kind, false);
                                             self.show_intent_launchpad = false;
                                             self.set_toast(format!("已切换至自定义工作台「{}」", rp.name));
                                         }
@@ -162,13 +163,11 @@ impl FocusDeckApp {
                                 };
                                 if r.on_hover_text(pr.tagline).clicked() {
                                     if let Ok(rp) = self.orch.switch_profession_with_mind_graph(pr.id) {
-                                        self.right_canvas_mode = rp.canvas_kind;
-                                        if matches!(
+                                        let auto_pii = matches!(
                                             rp.domain,
                                             ProfessionDomain::LegalCompliance | ProfessionDomain::FinanceAnalysis
-                                        ) {
-                                            self.orch.set_pii_shield_enabled(true);
-                                        }
+                                        );
+                                        self.apply_profession_ui_sync(rp.canvas_kind, auto_pii);
                                         self.show_intent_launchpad = false;
                                         self.set_toast(format!(
                                             "工作台已变形为「{}」· 右屏：{}",
@@ -180,8 +179,9 @@ impl FocusDeckApp {
                             }
                         });
                     }
+                    });
 
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                     hairline_divider(ui, p);
                     ui.add_space(8.0);
                     // Bottom strip: Companion persona + Frequent Mind-Graph + Red-Blue Roundtable
@@ -199,7 +199,11 @@ impl FocusDeckApp {
                                 let rp = focusdeck_core::professions::resolve_profession(&pid, &customs);
                                 if btn_ghost(ui, p, &format!("{} ({})", truncate_chars(&rp.name, 8), cnt)).clicked() {
                                     if let Ok(switched) = self.orch.switch_profession_with_mind_graph(&pid) {
-                                        self.right_canvas_mode = switched.canvas_kind;
+                                        let auto_pii = matches!(
+                                            switched.domain,
+                                            ProfessionDomain::LegalCompliance | ProfessionDomain::FinanceAnalysis
+                                        );
+                                        self.apply_profession_ui_sync(switched.canvas_kind, auto_pii);
                                         self.show_intent_launchpad = false;
                                         self.set_toast(format!("已切换至「{}」", switched.name));
                                     }
@@ -266,10 +270,7 @@ impl FocusDeckApp {
                                 .orch
                                 .switch_profession_with_mind_graph(&suggestion.detected_prof_id)
                             {
-                                self.right_canvas_mode = rp.canvas_kind;
-                                if suggestion.suggest_pii_shield {
-                                    self.orch.set_pii_shield_enabled(true);
-                                }
+                                self.apply_profession_ui_sync(rp.canvas_kind, suggestion.suggest_pii_shield);
                                 self.set_toast(format!(
                                     "已智能变形为「{}」工作台 · 右屏：{}",
                                     rp.name,

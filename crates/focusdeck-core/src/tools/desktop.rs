@@ -4,19 +4,17 @@
 //! - `desktop_clipboard`: Safe read/write OS clipboard
 //! - `desktop_action`: Guarded mouse click / keyboard input / hotkey (blocks Alt+F4, Win+R, Ctrl+Alt+Del)
 
-use super::shell::kill_process_tree;
+use super::shell::run_child_bounded_timeout;
 use super::vision::load_image_attachment;
 use super::{err_outcome, ToolRunOutcome};
 use base64::Engine;
 use serde_json::Value;
-use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Runs a Windows PowerShell snippet with forced UTF-8 output encoding and a strict wall-clock timeout
-/// (prevents garbled Chinese window titles/clipboard AND prevents UAC/GDI calls from hanging forever).
+/// (reuses shared `run_child_bounded_timeout` helper to eliminate duplicate pipe/timeout boilerplate).
 fn run_ps_utf8_bounded(script: &str, sta: bool, timeout_secs: u64) -> Result<(bool, String, String), String> {
     let wrapped = format!(
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; {}",
@@ -30,37 +28,14 @@ fn run_ps_utf8_bounded(script: &str, sta: bool, timeout_secs: u64) -> Result<(bo
     cmd.args(["-Command", &wrapped])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("启动 PowerShell 失败: {}", e))?;
-    let out_h = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = s.read_to_end(&mut b);
-            b
-        })
-    });
-    let err_h = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = s.read_to_end(&mut b);
-            b
-        })
-    });
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(2, 60));
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st.success(),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_process_tree(&mut child);
-                    return Err(format!("桌面操作超时（超过 {} 秒已安全终止）", timeout_secs));
-                }
-                std::thread::sleep(Duration::from_millis(30));
-            }
-            Err(e) => return Err(format!("等待桌面操作失败: {}", e)),
-        }
-    };
-    let stdout = String::from_utf8_lossy(&out_h.and_then(|h| h.join().ok()).unwrap_or_default()).to_string();
-    let stderr = String::from_utf8_lossy(&err_h.and_then(|h| h.join().ok()).unwrap_or_default()).to_string();
+    let child = cmd.spawn().map_err(|e| format!("启动 PowerShell 失败: {}", e))?;
+    let (ok, _, stdout_b, stderr_b, timed_out) =
+        run_child_bounded_timeout(child, timeout_secs.clamp(2, 60), 2 * 1024 * 1024)?;
+    if timed_out {
+        return Err(format!("桌面操作超时（超过 {} 秒已安全终止）", timeout_secs));
+    }
+    let stdout = String::from_utf8_lossy(&stdout_b).to_string();
+    let stderr = String::from_utf8_lossy(&stderr_b).to_string();
     Ok((ok, stdout, stderr))
 }
 
@@ -345,7 +320,6 @@ pub fn is_sensitive_desktop_window(process_or_title: &str) -> Option<&'static st
         ("dashlane", "Dashlane 密码库"),
         ("enpass", "Enpass 密码库"),
         ("credentialuibroker", "Windows 凭据认证窗口"),
-        ("secHealthUI", "Windows 安全中心"),
         ("sechealthui", "Windows 安全中心"),
         ("windows 安全中心", "Windows 安全中心"),
         ("windows security", "Windows 安全中心"),

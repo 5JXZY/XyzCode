@@ -150,14 +150,22 @@ impl SecretsVault {
         Ok(self.entries.len())
     }
 
-    /// Locks the vault and zeroes the in-memory key & plaintext secret cache.
+    /// Locks the vault and zeroes the in-memory key, salt & plaintext secret values cleanly (100% safe Rust).
     pub fn lock(&mut self) {
         if let Some(ref mut k) = self.master_key {
             k.fill(0);
         }
+        if let Some(ref mut s) = self.salt {
+            s.fill(0);
+        }
         self.master_key = None;
         self.salt = None;
-        self.entries.clear();
+        for (_, mut rec) in std::mem::take(&mut self.entries) {
+            let mut val_bytes = std::mem::take(&mut rec.value).into_bytes();
+            val_bytes.fill(0);
+            let mut note_bytes = std::mem::take(&mut rec.note).into_bytes();
+            note_bytes.fill(0);
+        }
     }
 
     /// Stores or updates a secret under normalized uppercase identifier `XYZ_SECRET_<NAME>` (stored as `<NAME>`).
@@ -226,20 +234,6 @@ impl SecretsVault {
         injected
     }
 
-    /// Redacts any unlocked secret values if they accidentally appear in shell stdout/stderr.
-    pub fn redact_output(&self, text: &str) -> String {
-        if !self.is_unlocked() || self.entries.is_empty() || text.is_empty() {
-            return text.to_string();
-        }
-        let mut out = text.to_string();
-        for (name, rec) in &self.entries {
-            if rec.value.len() >= 4 && out.contains(&rec.value) {
-                out = out.replace(&rec.value, &format!("[REDACTED:XYZ_SECRET_{}]", name));
-            }
-        }
-        out
-    }
-
     fn persist(&self) -> Result<()> {
         let key = self
             .master_key
@@ -270,6 +264,12 @@ impl SecretsVault {
         std::fs::write(&tmp, serde_json::to_string_pretty(&file)?)?;
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
+    }
+}
+
+impl Drop for SecretsVault {
+    fn drop(&mut self) {
+        self.lock();
     }
 }
 
@@ -313,7 +313,8 @@ pub fn extract_referenced_secrets(command: &str) -> BTreeSet<String> {
     set
 }
 
-/// Hard Storage Privacy Fence: returns `Some(reason)` if a path or command targets protected XyzCode host state.
+/// Hard Storage Privacy Fence: returns `Some(reason)` if a path or command targets protected XyzCode host state
+/// (including custom `XYZCODE_STATE_DIR` / `FOCUSDECK_STATE_DIR` directories!).
 pub fn check_storage_privacy_fence(text_or_path: &str) -> Option<String> {
     let low = text_or_path.to_ascii_lowercase().replace('\\', "/");
     let fenced = [
@@ -326,6 +327,18 @@ pub fn check_storage_privacy_fence(text_or_path: &str) -> Option<String> {
     for (needle, label) in fenced {
         if low.contains(needle) {
             return Some(format!("存储隐私护栏拦截：禁止 AI 工具直接访问 {}", label));
+        }
+    }
+    for env_key in ["XYZCODE_STATE_DIR", "FOCUSDECK_STATE_DIR"] {
+        if let Ok(custom) = std::env::var(env_key) {
+            let norm = custom
+                .trim()
+                .trim_end_matches(['/', '\\'])
+                .to_ascii_lowercase()
+                .replace('\\', "/");
+            if norm.len() >= 4 && low.contains(&norm) {
+                return Some(format!("存储隐私护栏拦截：禁止 AI 工具直接访问受保护状态目录 ({})", env_key));
+            }
         }
     }
     None

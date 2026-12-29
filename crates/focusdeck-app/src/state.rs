@@ -88,7 +88,7 @@ pub(crate) struct FocusDeckApp {
     pub(crate) toast: Arc<Mutex<Option<String>>>,
 
     // Onboarding
-    pub(crate) onboarding_dismissed: bool,
+    pub(crate) show_byok_quick_form: bool,
     pub(crate) ob_preset_idx: usize,
     pub(crate) ob_api_key: String,
 
@@ -150,7 +150,6 @@ pub(crate) struct FocusDeckApp {
     pub(crate) d_compute_profile: ComputeProfile,
     pub(crate) d_remote_target: String,
     pub(crate) d_ssh_jump_host: String,
-    pub(crate) speculative_queue_paused: bool,
 
     // Digest & XyzCode Artifact Reader modals
     pub(crate) digest_modal: Option<String>,
@@ -762,7 +761,7 @@ impl FocusDeckApp {
             } else {
                 None
             })),
-            onboarding_dismissed: demo_agy,
+            show_byok_quick_form: false,
             ob_preset_idx: 0,
             ob_api_key: String::new(),
             chat_input: if snap_vocab_upgrade {
@@ -822,7 +821,6 @@ impl FocusDeckApp {
             d_compute_profile: ComputeProfile::IsolatedWorktree,
             d_remote_target: String::new(),
             d_ssh_jump_host: String::new(),
-            speculative_queue_paused: false,
             digest_modal: None,
             artifact_reader_modal: None,
             show_intent_launchpad: snap_launchpad,
@@ -1021,6 +1019,58 @@ impl FocusDeckApp {
         self.save_ui_prefs();
     }
 
+    pub(crate) fn open_command_palette(&mut self) {
+        self.show_cmd_palette = true;
+        self.cmd_palette_query.clear();
+        self.cmd_palette_idx = 0;
+        self.cmd_palette_just_opened = true;
+    }
+
+    pub(crate) fn close_all_composer_popovers(&mut self) {
+        self.show_composer_attach = false;
+        self.show_composer_lenses = false;
+        self.show_composer_vocab = false;
+        self.show_pii_popover = false;
+    }
+
+    /// Ensures at most one composer popover is open at a time (single source of truth across toolbar, `/` & `Ctrl+P`).
+    pub(crate) fn open_exclusive_composer_popover(&mut self, which: &str) {
+        let next_attach = which == "attach" && !self.show_composer_attach;
+        let next_lenses = which == "lenses" && !self.show_composer_lenses;
+        let next_vocab = which == "vocab" && !self.show_composer_vocab;
+        let next_pii = which == "pii" && !self.show_pii_popover;
+        self.show_composer_attach = next_attach;
+        self.show_composer_lenses = next_lenses;
+        self.show_composer_vocab = next_vocab;
+        self.show_pii_popover = next_pii;
+    }
+
+    /// Clears stale per-workspace UI caches when switching repositories or Git worktrees.
+    pub(crate) fn reset_workspace_view_state(&mut self) {
+        self.rel_dir.clear();
+        self.selected_diff_file = None;
+        self.preview_file = None;
+        self.annotate_target = None;
+        self.annotate_note.clear();
+        self.collapsed_diff_files.clear();
+        self.diff_filter.clear();
+        self.latest_review_snap = None;
+        self.ep_selected_page_slug = None;
+        self.refresh_workspace_views();
+    }
+
+    /// Synchronizes right-pane canvas and cleans ephemeral cross-profession UI state on profession switch.
+    pub(crate) fn apply_profession_ui_sync(&mut self, canvas: WorkspaceCanvasKind, auto_pii: bool) {
+        self.right_canvas_mode = canvas;
+        self.show_hybrid_review_pane = false;
+        self.vocab_hover_id = None;
+        self.vocab_undo_backup = None;
+        self.vocab_hint_dismissed_key.clear();
+        if auto_pii {
+            self.orch.set_pii_shield_enabled(true);
+        }
+    }
+
     pub(crate) fn refresh_workspace_views(&mut self) {
         let cwd = self.orch.workspace_dir();
         self.diff_cache = get_workspace_diff(&cwd);
@@ -1123,11 +1173,7 @@ impl FocusDeckApp {
             }
             "/vocab" | "/积木" | "/组件" => {
                 self.tab = MainTab::Chat;
-                self.show_composer_vocab = !self.show_composer_vocab;
-                if self.show_composer_vocab {
-                    self.show_composer_lenses = false;
-                    self.show_composer_attach = false;
-                }
+                self.open_exclusive_composer_popover("vocab");
                 true
             }
             "/metaverse" | "/meta" | "/元宇宙" => {
@@ -1174,11 +1220,7 @@ impl FocusDeckApp {
                 let trimmed = arg.trim();
                 if trimmed.is_empty() {
                     self.tab = MainTab::Chat;
-                    self.show_composer_lenses = !self.show_composer_lenses;
-                    if self.show_composer_lenses {
-                        self.show_composer_attach = false;
-                        self.show_composer_vocab = false;
-                    }
+                    self.open_exclusive_composer_popover("lenses");
                 } else if matches!(trimmed, "off" | "clear" | "关" | "清除") {
                     let _ = self.orch.set_turn_cognitive_lens(None);
                     self.set_toast("已清除本轮思维透镜");
@@ -1201,6 +1243,7 @@ impl FocusDeckApp {
                 let n = self.orch.epistemic_run_git_archeology(None);
                 self.tab = MainTab::Bank;
                 self.bank_show_epistemic = true;
+                self.bank_show_lenses = false;
                 self.set_toast(format!("Git 隐性决策考古完成：沉淀 {} 条约定与踩坑，活体页已刷新", n));
                 true
             }
@@ -1294,10 +1337,16 @@ impl FocusDeckApp {
     }
 
     pub(crate) fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {
-        // Reset ephemeral vocab popover / undo strip upon sending
-        self.show_composer_vocab = false;
+        // Ensure chat stream is visible and close all ephemeral composer popovers on send
+        self.left_pane_mode = LeftPaneMode::Chat;
+        self.close_all_composer_popovers();
         self.vocab_undo_backup = None;
         self.vocab_hint_dismissed_key.clear();
+        if self.orch.coordinator_busy.load(std::sync::atomic::Ordering::SeqCst) {
+            self.chat_input = prompt;
+            self.set_toast("主控正在生成中，已将指令填入对话输入框，可点「插话」或「+1 预排」");
+            return;
+        }
         // Immediate <0.5ms pet stance reaction right as the user hits Enter (zero network wait!)
         let _ = self.orch.pet_react_to_command(&prompt, false);
         let orch = Arc::clone(&self.orch);

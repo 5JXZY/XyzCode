@@ -7,11 +7,11 @@
 //! 4. Real-Work-Powered World Boss Raid (Git commits / tasks / breaks charge Resonance for ultimate crits!)
 //! 5. Zero-Server P2P Metaverse Passport (`XYZMETA:...`) to visit friends & form raid parties across devices
 
-use crate::companion::{CompanionState, EvolutionStage};
+use crate::companion::{CompanionAction, CompanionState, EvolutionStage, GeneAxis};
 use crate::pet_dex::{get_species_by_id, PetFamily};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use chrono::Utc;
+use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -564,7 +564,7 @@ impl MetaverseState {
         let motto = peer.motto.clone();
         let fr = peer.friendship;
         comp.stardust = comp.stardust.saturating_add(3);
-        comp.xp = comp.xp.saturating_add(4);
+        let _ = comp.award_merit(CompanionAction::Idle, 4, GeneAxis::Explore, None);
         self.total_waves = self.total_waves.saturating_add(1);
         self.charge_resonance(8);
         let msg = format!(
@@ -618,7 +618,7 @@ impl MetaverseState {
     }
 
     pub fn harvest_daily_homestead(&mut self, comp: &mut CompanionState) -> Result<String, String> {
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let today = Local::now().format("%Y-%m-%d").to_string();
         if self.last_daily_harvest_date.as_deref() == Some(today.as_str()) {
             return Err("今日家园星尘红利已领取，明天再来收获吧！".into());
         }
@@ -670,15 +670,23 @@ impl MetaverseState {
         let defeated = self.boss.current_hp == 0;
         if defeated {
             let cleared_name = self.boss.name.clone();
+            let prev_total_damage = self.boss.total_damage_dealt;
             let next_tier = self.boss.tier + 1;
             reward_stardust += 80 + self.boss.tier * 15;
             let relic = pick_boss_relic(self.boss.tier);
             self.relics.insert(0, relic.clone());
             self.relics.truncate(24);
             dropped_relic = Some(relic.clone());
-            self.boss = WorldBossState::for_tier(next_tier);
+            let mut next_boss = WorldBossState::for_tier(next_tier);
+            next_boss.total_damage_dealt = prev_total_damage;
+            self.boss = next_boss;
             comp.stardust = comp.stardust.saturating_add(reward_stardust);
-            comp.xp = comp.xp.saturating_add(25);
+            let _ = comp.award_merit(
+                CompanionAction::Celebrating,
+                25,
+                GeneAxis::Command,
+                Some(&format!("元宇宙击败「{}」", cleared_name)),
+            );
             let msg = format!(
                 "🎉 击败「{}」！获得 +{} 星尘、+25 XP 与限定遗物「{}」（{}）！",
                 cleared_name, reward_stardust, relic.name, relic.rarity
@@ -695,7 +703,7 @@ impl MetaverseState {
         }
 
         comp.stardust = comp.stardust.saturating_add(reward_stardust);
-        comp.xp = comp.xp.saturating_add(6);
+        let _ = comp.award_merit(CompanionAction::Exploring, 6, GeneAxis::Command, None);
         let msg = if is_ult {
             format!(
                 "★ 释放终极共鸣斩！对「{}」造成 {} 暴击伤害（剩余 HP {}/{} · +{} 星尘）",

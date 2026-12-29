@@ -335,7 +335,26 @@ impl WellnessTracker {
             });
         }
 
-        // Priority 4: Long continuous session stretch & eye rest (default 45 min)
+        // Priority 4: Hydration reminder (default 90 min) — checked before LongContinuousSession
+        // so that at 90m/180m (multiples of 45m), Stretch's 45m cooldown NEVER permanently shadows Hydration!
+        let hydro_threshold = policy.hydration_mins.clamp(30, 240);
+        if cont_mins >= hydro_threshold
+            && self.cooled_down(WellnessCareKind::HydrationCare, now, hydro_threshold as i64)
+        {
+            return Some(WellnessCarePrompt {
+                kind: WellnessCareKind::HydrationCare,
+                badge: "补水提醒".into(),
+                message: format!(
+                    "已经连续专注 {}，顺手补充一杯温水，让大脑保持清爽节奏。",
+                    format_duration_zh(cont_mins)
+                ),
+                continuous_mins: cont_mins,
+                today_mins: today_mins.max(cont_mins),
+                is_late_night: false,
+            });
+        }
+
+        // Priority 5: Long continuous session stretch & eye rest (default 45 min)
         let focus_threshold = policy.continuous_focus_mins.clamp(15, 180);
         if cont_mins >= focus_threshold
             && self.cooled_down(
@@ -351,24 +370,6 @@ impl WellnessTracker {
                     "你已经连续专注 {}（今日累计 {}），起来活动一下肩颈、远眺 20 秒、喝口水放松片刻吧。",
                     format_duration_zh(cont_mins),
                     format_duration_zh(today_mins.max(cont_mins))
-                ),
-                continuous_mins: cont_mins,
-                today_mins: today_mins.max(cont_mins),
-                is_late_night: false,
-            });
-        }
-
-        // Priority 5: Hydration reminder (default 90 min)
-        let hydro_threshold = policy.hydration_mins.clamp(30, 240);
-        if cont_mins >= hydro_threshold
-            && self.cooled_down(WellnessCareKind::HydrationCare, now, hydro_threshold as i64)
-        {
-            return Some(WellnessCarePrompt {
-                kind: WellnessCareKind::HydrationCare,
-                badge: "补水提醒".into(),
-                message: format!(
-                    "已经连续专注 {}，顺手补充一杯温水，让大脑保持清爽节奏。",
-                    format_duration_zh(cont_mins)
                 ),
                 continuous_mins: cont_mins,
                 today_mins: today_mins.max(cont_mins),

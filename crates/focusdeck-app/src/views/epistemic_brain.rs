@@ -384,7 +384,12 @@ impl FocusDeckApp {
             ui.label(RichText::new("◈ 常驻活体知识页 (Living Pages · 0-LLM 直读)").color(p.fg).strong().size(12.8));
             ui.add_space(6.0);
             if !pages.is_empty() {
-                if self.ep_selected_page_slug.is_none() {
+                let valid_sel = self
+                    .ep_selected_page_slug
+                    .as_deref()
+                    .map(|slug| pages.iter().any(|pg| pg.slug == slug))
+                    .unwrap_or(false);
+                if !valid_sel {
                     self.ep_selected_page_slug = Some(pages[0].slug.clone());
                 }
                 ui.horizontal_wrapped(|ui| {

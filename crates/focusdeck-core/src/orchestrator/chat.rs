@@ -13,7 +13,7 @@ use crate::context_bank::{expand_hash_shortcuts, extract_habit_phrases};
 use crate::git::create_hidden_checkpoint;
 use crate::professions::get_profession;
 use crate::tools::{
-    execute_sandboxed_shell_with_secrets, shell::DEFAULT_SHELL_TIMEOUT_SECS, ImageAttachment,
+    execute_sandboxed_shell_with_env, shell::DEFAULT_SHELL_TIMEOUT_SECS, ImageAttachment,
 };
 use crate::types::{
     ChatMessage, ComputeProfile, ComputeSpec, DeadEndEntry, InteractionMode, LedgerEntry,
@@ -42,6 +42,17 @@ impl FocusOrchestrator {
         let canon_target = std::fs::canonicalize(&target).map_err(|e| format!("文件不存在: {}", e))?;
         if !canon_target.starts_with(&canon_root) {
             return Err("安全拦截：禁止读取工作区之外的文件".into());
+        }
+        // Re-check secret & privacy fences AFTER canonicalize so workspace symlinks -> `.env`/`secrets.vault` cannot bypass!
+        let canon_rel = canon_target
+            .strip_prefix(&canon_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| clean.to_string());
+        if crate::hybrid_review::is_unconditional_secret_path(&canon_rel) {
+            return Err(format!("安全硬围栏：禁止通过符号链接 `@引用` 机密凭证文件 ({})", canon_rel));
+        }
+        if let Some(fence_err) = crate::secrets_vault::check_storage_privacy_fence(&canon_target.to_string_lossy()) {
+            return Err(fence_err);
         }
         // Bounded read cap (<= 256 KB) prevents OOM spikes on huge logs, and rejects binary NUL payloads cleanly.
         use std::io::Read;
@@ -137,14 +148,29 @@ impl FocusOrchestrator {
             if let Some(ref host) = spec.remote_target {
                 let h = host.trim();
                 if !h.is_empty() {
-                    let jump_flag = spec
+                    if !is_safe_ssh_host_spec(h) {
+                        return (1, format!("安全拦截：非法的 SSH 目标主机格式 ({})", h));
+                    }
+                    let jump_flag = if let Some(j) = spec
                         .ssh_jump_host
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .map(|j| format!("-J {} ", j))
-                        .unwrap_or_default();
-                    format!("ssh {}{} \"{}\"", jump_flag, h, command.replace('"', "\\\""))
+                    {
+                        if !is_safe_ssh_host_spec(j) {
+                            return (1, format!("安全拦截：非法的 SSH 跳板机格式 ({})", j));
+                        }
+                        format!("-J {} ", j)
+                    } else {
+                        String::new()
+                    };
+                    // Single-quote escape remote payload so local shell never expands `$()` / backticks / variables
+                    let safe_remote = if cfg!(target_os = "windows") {
+                        format!("'{}'", command.replace('\'', "''"))
+                    } else {
+                        format!("'{}'", command.replace('\'', "'\\''"))
+                    };
+                    format!("ssh -- {}{} {}", jump_flag, h, safe_remote)
                 } else {
                     command.to_string()
                 }
@@ -155,22 +181,23 @@ impl FocusOrchestrator {
             command.to_string()
         };
         let attach_ms = t0.elapsed().as_millis() as u64;
-        let mut injected = self
+        let secret_env = self
             .secrets_vault
             .lock()
             .map(|v| v.resolve_referenced_for_shell(&effective_cmd))
             .unwrap_or_default();
-        // P0-3: Auto-inject deterministic worktree port deconfliction env vars (`XYZ_SLOT`, `PORT`, `VITE_PORT`, `APP_PORT`)
+        // P0-3: Inject deterministic worktree port deconfliction vars as non-secret `extra_env`
+        // so port numbers (`3000`/`5173`/`8080`) in terminal output are NEVER corrupted as `[REDACTED:PORT]`!
         let port_alloc = self.current_worktree_port_allocation();
-        for (k, v) in port_alloc.to_env_map() {
-            injected.entry(k).or_insert(v);
-        }
-        let out = execute_sandboxed_shell_with_secrets(
+        let extra_env: std::collections::HashMap<String, String> =
+            port_alloc.to_env_map().into_iter().collect();
+        let out = execute_sandboxed_shell_with_env(
             &self.workspace_dir(),
             &effective_cmd,
             g.enforce_high_stakes,
             DEFAULT_SHELL_TIMEOUT_SECS,
-            &injected,
+            &extra_env,
+            &secret_env,
         );
         let t_handoff = Instant::now();
         let duration_ms = t0.elapsed().as_millis().max(1) as u64;
@@ -426,12 +453,24 @@ impl FocusOrchestrator {
                 }
             }
         }
+        // Atomic re-entrancy guard: prevent concurrent `send_chat` calls from clobbering shared streaming state!
+        if self.coordinator_busy.swap(true, Ordering::SeqCst) {
+            return Err(anyhow::anyhow!(
+                "主控正在执行上一轮对话，请等待完成或发送 Enter-Steer 中途纠偏"
+            ));
+        }
         if let Ok(mut t0) = self.live_turn_started.lock() {
             *t0 = Some(std::time::Instant::now());
         }
         let _busy_guard = CoordinatorBusyGuard(Arc::clone(self));
-        self.send_chat_inner(content, user_images, external_cli, command_id, 0)
-            .await
+        let res = self
+            .send_chat_inner(content, user_images, external_cli, command_id, 0)
+            .await;
+        // Turn-scoped cognitive lens (`turn_lens`) automatically clears after the turn finishes!
+        if self.active_cognitive_lenses().turn_lens.is_some() {
+            let _ = self.set_turn_cognitive_lens(None);
+        }
+        res
     }
 
     async fn send_chat_inner(
@@ -579,6 +618,16 @@ impl FocusOrchestrator {
             let ledger_ids: Vec<String> = ledger.iter().map(|r| r.id.clone()).collect();
             self.store.bump_ledger_hits_batch(&ledger_ids);
             let dead_ends = self.store.list_dead_ends();
+            // Bump `hit_count` for any Dead-End tombstones actively guarding this turn's prompt!
+            let prompt_low = content.to_lowercase();
+            for mut de in dead_ends.iter().take(6).cloned() {
+                let sig = de.problem.to_lowercase();
+                let kw: String = sig.chars().take(10).collect();
+                if kw.chars().count() >= 3 && prompt_low.contains(&kw) {
+                    de.hit_count = de.hit_count.saturating_add(1);
+                    let _ = self.store.save_dead_end(&de);
+                }
+            }
             // Bunny 4-Zone In-Window Layout:
             // Zone 1: Frozen System Prompt + Tools + 3-State Capability Packs + External MCP + Project Rules + Role Mode + RepoMap
             let role_mode = self.active_role_mode();
@@ -876,42 +925,6 @@ impl FocusOrchestrator {
                 }
             }
 
-            // Bunny 0.60E Async Soft Compaction: fires silently at turn end (0ms foreground stall!)
-            // Builds deterministic 0.12E handoff header (5-section index + 70/30 ledger + dead-ends)
-            // so the next turn swaps cleanly without losing hard constraints or recent full turns!
-            let post_wl = self.context_waterline();
-            if post_wl.zone != WaterlineZone::PrefixCacheReuse || post_wl.active_messages >= 28 {
-                let orch_bg = Arc::clone(self);
-                let ledger_snap = ledger.clone();
-                let dead_snap = dead_ends.clone();
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        let all_active = orch_bg.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
-                        // v3.1 `scan.py` Work-Piece Boundary Guard: never slice mid [request -> attempts -> verdict]!
-                        let split_idx = safe_work_piece_split_index(&all_active, 10);
-                        if split_idx >= 3 {
-                            let keep_recent = all_active.len().saturating_sub(split_idx).max(6);
-                            let to_archive = &all_active[..split_idx];
-                            let header = build_segment_handoff_header(
-                                to_archive,
-                                None,
-                                &ledger_snap,
-                                &dead_snap,
-                                &[],
-                            );
-                            let _ = orch_bg.store.set_meta("latest_segment_handoff", &header);
-                            let _ = orch_bg.store.soft_compact(COORDINATOR_SESSION_ID, keep_recent as u32);
-                            orch_bg.record_companion_merit(
-                                CompanionAction::Compacting,
-                                15,
-                                GeneAxis::Guard,
-                                Some("完成 0.60E 完整工作块无感软压换段"),
-                            );
-                        }
-                    });
-                }
-            }
-
             let final_reply_text = if res.ok {
                 let (restored, _) = self.restore_with_pii_shield(&res.content);
                 restored
@@ -975,9 +988,69 @@ impl FocusOrchestrator {
             }
         }
 
+        // Bunny 0.60E Async Soft Compaction: runs strictly AFTER `append_message(&result_msg)` and after
+        // speculative chaining settles so it NEVER races with the next turn or omits the latest assistant reply!
+        let post_wl = self.context_waterline();
+        if post_wl.zone != WaterlineZone::PrefixCacheReuse || post_wl.active_messages >= 28 {
+            let orch_bg = Arc::clone(self);
+            let ledger_snap = self.store.list_ledger(true);
+            let dead_snap = self.store.list_dead_ends();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let all_active = orch_bg.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
+                    let split_idx = safe_work_piece_split_index(&all_active, 10);
+                    if split_idx >= 3 {
+                        let keep_recent = all_active.len().saturating_sub(split_idx).max(6);
+                        let to_archive = &all_active[..split_idx];
+                        let header = build_segment_handoff_header(
+                            to_archive,
+                            None,
+                            &ledger_snap,
+                            &dead_snap,
+                            &[],
+                        );
+                        let _ = orch_bg.store.set_meta("latest_segment_handoff", &header);
+                        let _ = orch_bg.store.soft_compact(COORDINATOR_SESSION_ID, keep_recent as u32);
+                        orch_bg.record_companion_merit(
+                            CompanionAction::Compacting,
+                            15,
+                            GeneAxis::Guard,
+                            Some("完成 0.60E 完整工作块无感软压换段"),
+                        );
+                    }
+                });
+            }
+        }
+
         Ok(result_msg)
     }
 
+}
+
+/// Validates an SSH host / jump host specification (`user@host`, `host:port`, IPv4/hostname)
+/// rejecting shell metacharacters, whitespace, and leading `-` option injection.
+fn is_safe_ssh_host_spec(spec: &str) -> bool {
+    let s = spec.trim();
+    if s.is_empty() || s.len() > 128 || s.starts_with('-') {
+        return false;
+    }
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | ':'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_ssh_host_spec;
+
+    #[test]
+    fn test_ssh_host_spec_blocks_injection() {
+        assert!(is_safe_ssh_host_spec("root@10.0.0.5"));
+        assert!(is_safe_ssh_host_spec("dev@gpu-box.internal:2222"));
+        assert!(!is_safe_ssh_host_spec("-oProxyCommand=calc"));
+        assert!(!is_safe_ssh_host_spec("host; rm -rf /"));
+        assert!(!is_safe_ssh_host_spec("host $(whoami)"));
+        assert!(!is_safe_ssh_host_spec(""));
+    }
 }
 
 

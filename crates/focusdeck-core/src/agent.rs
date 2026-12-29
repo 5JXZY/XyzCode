@@ -4,11 +4,11 @@
 
 use crate::capabilities::builtin_capability_packs;
 use crate::mcp_client::{call_external_mcp_tool, load_external_mcp_servers};
-use crate::project_rules::glob_matches;
+use crate::modes::RoleModeDef;
 use crate::secrets_vault::SecretsVault;
 use crate::store::FocusStore;
 use crate::tools::{
-    confine_path, execute_sandboxed_shell_with_secrets, execute_workspace_tool,
+    confine_path, execute_sandboxed_shell_with_env, execute_workspace_tool,
     shell::DEFAULT_SHELL_TIMEOUT_SECS, workspace_tool_schemas, ImageAttachment,
 };
 use crate::worktree_env::allocate_worktree_port_slot;
@@ -27,12 +27,12 @@ use std::sync::{
 };
 
 /// Shared HTTP/2 + TLS keep-alive client pool across all agent turns (eliminates 150-400ms TLS cold start per turn!).
+/// Uses connect_timeout + per-chunk SSE idle timeout instead of a hard 120s total-stream timeout so long reasoning streams never truncate!
 fn shared_agent_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
-                .timeout(Duration::from_secs(120))
                 .connect_timeout(Duration::from_secs(15))
                 .pool_idle_timeout(Duration::from_secs(90))
                 .pool_max_idle_per_host(8)
@@ -601,7 +601,8 @@ where
             completion_tokens = v.pointer("/usage/completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
         } else {
             let mut stream = resp.bytes_stream();
-            let mut buf = String::new();
+            let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
+            let mut stream_err: Option<String> = None;
             let mut process_sse_line = |line: &str| {
                 let line = line.trim();
                 if !line.starts_with("data:") {
@@ -666,20 +667,61 @@ where
                     }
                 }
             };
-            while let Some(chunk_res) = stream.next().await {
+            // Frame SSE by raw `b'\n'` byte boundaries BEFORE UTF-8 decoding so multi-byte CJK chars split across TCP chunks never corrupt into `\u{FFFD}`!
+            loop {
                 if is_cancelled() {
                     break;
                 }
-                let Ok(bytes) = chunk_res else { break };
-                buf.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(nl) = buf.find('\n') {
-                    let line = buf[..nl].to_string();
-                    buf.drain(..=nl);
-                    process_sse_line(&line);
+                match tokio::time::timeout(Duration::from_secs(90), stream.next()).await {
+                    Ok(Some(Ok(bytes))) => {
+                        raw_buf.extend_from_slice(&bytes);
+                        while let Some(nl) = raw_buf.iter().position(|&b| b == b'\n') {
+                            let line_bytes: Vec<u8> = raw_buf.drain(..=nl).collect();
+                            let line = String::from_utf8_lossy(&line_bytes);
+                            process_sse_line(&line);
+                        }
+                    }
+                    Ok(Some(Err(e))) => {
+                        stream_err = Some(format!("SSE 流读取中断: {}", e));
+                        break;
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        stream_err = Some("SSE 流超过 90 秒无新数据（空闲超时中断）".into());
+                        break;
+                    }
                 }
             }
-            if !buf.trim().is_empty() {
-                process_sse_line(&buf);
+            if !raw_buf.is_empty() {
+                let tail = String::from_utf8_lossy(&raw_buf);
+                process_sse_line(&tail);
+            }
+            if let Some(se) = stream_err {
+                if !is_cancelled() {
+                    if !turn_text.is_empty() {
+                        if !final_text.is_empty() {
+                            final_text.push_str("\n\n");
+                        }
+                        final_text.push_str(&turn_text);
+                    }
+                    return ByokResult {
+                        ok: false,
+                        content: final_text,
+                        reasoning_summary: (!final_reasoning.trim().is_empty()).then_some(final_reasoning),
+                        cancelled: false,
+                        tool_calls: tool_records,
+                        plan_steps,
+                        artifacts,
+                        turn_metrics: build_metrics(&usage, false),
+                        dispatches,
+                        usage,
+                        blocked_high_stakes: None,
+                        budget_fuse_tripped: false,
+                        max_raw_tool_chars,
+                        aci_chars_saved,
+                        error: Some(se),
+                    };
+                }
             }
         }
 
@@ -768,6 +810,7 @@ where
             })).collect::<Vec<_>>()
         }));
 
+        let mut pending_vision_images: Vec<(String, ImageAttachment)> = Vec::new();
         for tc in calls {
             if is_cancelled() {
                 return ByokResult {
@@ -862,8 +905,25 @@ where
                 continue;
             }
 
-            // v2.2 XyzCode Output: `create_artifact` structured Markdown document card tool!
+            // v2.2 XyzCode Output: `create_artifact` structured Markdown document card tool (guarded by read_only)!
             if tc.name == "create_artifact" {
+                if req.read_only {
+                    let msg = "只读边界拦截：当前处于只读模式，禁止调用 `create_artifact` 写入磁盘文档。";
+                    let rec = ToolCallRecord {
+                        id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        args_summary: "read_only".into(),
+                        result_summary: "只读边界拦截".into(),
+                        status: "blocked".into(),
+                        duration_ms: 0,
+                        raw_output_chars: 0,
+                        compressed_chars: 0,
+                    };
+                    sync_live_tool(&rec);
+                    tool_records.push(rec);
+                    messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": msg }));
+                    continue;
+                }
                 let title = parsed_args.get("title").and_then(|v| v.as_str()).unwrap_or("文档产物").trim();
                 let summary = parsed_args.get("summary").and_then(|v| v.as_str()).unwrap_or("点击阅读完整 Markdown 文档").trim();
                 let content = parsed_args.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -991,6 +1051,23 @@ where
             }
 
             if tc.name == "mcp_call" {
+                if req.read_only && !req.allow_shell {
+                    let msg = "只读边界拦截：当前只读无 Shell 模式禁止调用外部 `mcp_call`。";
+                    let rec = ToolCallRecord {
+                        id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        args_summary: "read_only".into(),
+                        result_summary: "只读边界拦截".into(),
+                        status: "blocked".into(),
+                        duration_ms: 0,
+                        raw_output_chars: 0,
+                        compressed_chars: 0,
+                    };
+                    sync_live_tool(&rec);
+                    tool_records.push(rec);
+                    messages.push(json!({ "role": "tool", "tool_call_id": tc.id, "content": msg }));
+                    continue;
+                }
                 let sid = parsed_args.get("server_id").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let tname = parsed_args.get("tool_name").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let margs = parsed_args.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -1019,8 +1096,7 @@ where
                 continue;
             }
 
-            // P1-5: Deterministic Role Mode File-Glob Hard Write Lock (normalized through `confine_path` so
-            // absolute paths inside workspace match globs accurately and outside paths are always blocked!)
+            // P1-5: Deterministic Role Mode File-Glob Hard Write Lock (reuses `RoleModeDef::check_file_write_allowed`!)
             if matches!(tc.name.as_str(), "write_file" | "edit_file") && !req.write_globs.is_empty() {
                 let raw_p = parsed_args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let rel_p = match confine_path(&req.cwd, raw_p) {
@@ -1042,13 +1118,19 @@ where
                         continue;
                     }
                 };
-                let allowed = req.write_globs.iter().any(|g| glob_matches(g, &rel_p));
-                if !allowed {
-                    let msg = format!(
-                        "角色模式 Glob 硬锁拦截：当前模式仅允许修改 [{}]，禁止写入 `{}`。",
-                        req.write_globs.join(", "),
-                        rel_p
-                    );
+                let guard_mode = RoleModeDef {
+                    id: "active".into(),
+                    name: "当前角色".into(),
+                    short_tag: "Role".into(),
+                    tagline: String::new(),
+                    read_only: req.read_only,
+                    allow_shell: req.allow_shell,
+                    allow_dispatch: req.allow_dispatch,
+                    write_globs: req.write_globs.clone(),
+                    system_directive: String::new(),
+                    builtin: true,
+                };
+                if let Err(msg) = guard_mode.check_file_write_allowed(&rel_p) {
                     let rec = ToolCallRecord {
                         id: tc.id.clone(),
                         name: tc.name.clone(),
@@ -1132,26 +1214,26 @@ where
                         .get("timeout_secs")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS);
-                    let mut injected = req
+                    let secret_env = req
                         .vault
                         .as_ref()
                         .and_then(|v| v.lock().ok())
                         .map(|v| v.resolve_referenced_for_shell(command))
                         .unwrap_or_default();
-                    // P0-3: Inject deterministic worktree port deconfliction vars into EVERY agent shell call
-                    // so parallel Workers & Arena races never collide on localhost:3000/5173/8080!
+                    // P0-3: Inject deterministic worktree port deconfliction vars as non-secret `extra_env`
+                    // so `3000`/`5173`/`8080` in shell stdout are NEVER corrupted into `[REDACTED:PORT]`!
                     let cwd_str = req.cwd.to_string_lossy();
                     let is_primary = !cwd_str.contains(".focusdeck-worktrees");
                     let port_alloc = allocate_worktree_port_slot(&cwd_str, is_primary);
-                    for (k, v) in port_alloc.to_env_map() {
-                        injected.entry(k).or_insert(v);
-                    }
-                    execute_sandboxed_shell_with_secrets(
+                    let extra_env: std::collections::HashMap<String, String> =
+                        port_alloc.to_env_map().into_iter().collect();
+                    execute_sandboxed_shell_with_env(
                         &req.cwd,
                         command,
                         req.enforce_guardrails,
                         timeout,
-                        &injected,
+                        &extra_env,
+                        &secret_env,
                     )
                 }
             } else {
@@ -1237,21 +1319,29 @@ where
                 "content": model_tool_output
             }));
 
-            // Multimodal Vision bridge: when inspect_image / desktop_screenshot / browser_inspect captures an image,
-            // inject a clean OpenAI-compatible `image_url` observation turn so Vision LLMs see the actual pixels!
-            if !out.attached_images.is_empty() {
-                let mut parts = vec![json!({
-                    "type": "text",
-                    "text": format!("[视觉工具 {} 返回图像，请直接基于以下画面内容进行分析]", tc.name)
-                })];
-                for img in &out.attached_images {
-                    parts.push(json!({
-                        "type": "image_url",
-                        "image_url": { "url": img.data_uri }
-                    }));
-                }
-                messages.push(json!({ "role": "user", "content": parts }));
+            // Defer multimodal images until ALL `role: "tool"` messages for this assistant turn are appended
+            // (OpenAI protocol strictly forbids interleaving `role: "user"` between `role: "tool"` replies!).
+            for img in out.attached_images {
+                pending_vision_images.push((tc.name.clone(), img));
             }
+        }
+
+        if !pending_vision_images.is_empty() {
+            let tool_names: Vec<String> = pending_vision_images
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            let mut parts = vec![json!({
+                "type": "text",
+                "text": format!("[视觉工具 {} 返回图像，请直接基于以下画面内容进行分析]", tool_names.join(", "))
+            })];
+            for (_, img) in pending_vision_images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": img.data_uri }
+                }));
+            }
+            messages.push(json!({ "role": "user", "content": parts }));
         }
 
         // Mid-Flight Enter-Steer Injection: drain any live user steering directives queued while running!

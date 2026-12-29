@@ -222,15 +222,24 @@ impl FocusDeckApp {
                     .cloned()
                     .collect();
 
-                if files.is_empty() && !fq.is_empty() {
-                    Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("未找到匹配「{}」的变更文件。", self.diff_filter.trim()))
-                                .color(p.fg_subtle)
-                                .size(12.0),
-                        );
-                    });
-                    return;
+                if files.is_empty() {
+                    if !fq.is_empty() {
+                        Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("未找到匹配「{}」的变更文件。", self.diff_filter.trim()))
+                                    .color(p.fg_subtle)
+                                    .size(12.0),
+                            );
+                        });
+                        return;
+                    } else if self.selected_diff_file.is_some() {
+                        // Selected file was reverted or committed cleanly — return to All Changes automatically
+                        self.selected_diff_file = None;
+                        Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                            ui.label(RichText::new("该文件已无未提交变更，已返回全部变更列表。").color(p.fg_subtle).size(12.0));
+                        });
+                        return;
+                    }
                 }
 
                 for f in files {
@@ -248,6 +257,9 @@ impl FocusDeckApp {
                                     if btn_ghost(ui, p, "撤销").on_hover_text("撤销此文件未提交修改").clicked() {
                                         match revert_single_file(&self.orch.workspace_dir(), &f.path) {
                                             Ok(m) => {
+                                                if self.selected_diff_file.as_deref() == Some(f.path.as_str()) {
+                                                    self.selected_diff_file = None;
+                                                }
                                                 self.set_toast(m);
                                                 self.refresh_workspace_views();
                                             }

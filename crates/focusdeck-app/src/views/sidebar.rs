@@ -417,9 +417,7 @@ impl FocusDeckApp {
                                             .pick_folder()
                                         {
                                             let _ = self.orch.set_workspace_dir(&dir);
-                                            self.rel_dir.clear();
-                                            self.selected_diff_file = None;
-                                            self.refresh_workspace_views();
+                                            self.reset_workspace_view_state();
                                             self.set_toast(format!("已切换工作区: {}", dir.display()));
                                         }
                                     }
@@ -530,9 +528,7 @@ impl FocusDeckApp {
                                                         .clicked()
                                                     {
                                                         let _ = self.orch.set_workspace_dir(std::path::Path::new(&wt.path));
-                                                        self.rel_dir.clear();
-                                                        self.selected_diff_file = None;
-                                                        self.refresh_workspace_views();
+                                                        self.reset_workspace_view_state();
                                                         self.set_toast(format!("已切换 Worktree: {}", wt.branch));
                                                     }
                                                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -580,9 +576,7 @@ impl FocusDeckApp {
                                         .unwrap_or_else(|| rpath.clone());
                                     if chrome_sub_row(ui, p, NavIcon::Folder, &bname, "", false) {
                                         let _ = self.orch.set_workspace_dir(std::path::Path::new(&rpath));
-                                        self.rel_dir.clear();
-                                        self.selected_diff_file = None;
-                                        self.refresh_workspace_views();
+                                        self.reset_workspace_view_state();
                                         self.set_toast(format!("已切换项目: {}", bname));
                                     }
                                 }

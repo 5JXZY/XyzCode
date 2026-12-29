@@ -3,18 +3,60 @@
 //! - `browser_inspect`: Native local Chromium/Edge `--headless=new --dump-dom` JS-rendered DOM + optional PNG screenshot -> Vision!
 //! - `browser_open`: Opens URL in user's visible system browser
 
-use super::shell::kill_process_tree;
+use super::shell::run_child_bounded_timeout;
 use super::vision::load_image_attachment;
 use super::{err_outcome, ToolRunOutcome};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
-use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uuid::Uuid;
+
+fn is_blocked_ssrf_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    // Block cloud IMDS / link-local 169.254.0.0/16 and unspecified 0.0.0.0/8 (allow 127.0.0.0/8 localhost dev servers)
+    (o[0] == 169 && o[1] == 254) || o[0] == 0
+}
+
+fn parse_obfuscated_ipv4(host: &str) -> Option<Ipv4Addr> {
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        return Some(v4);
+    }
+    // Single 32-bit decimal or hex IPv4 (e.g. `2852039166` or `0xa9fea9fe` -> 169.254.169.254)
+    if let Some(hex) = host.strip_prefix("0x") {
+        if let Ok(n) = u32::from_str_radix(hex, 16) {
+            return Some(Ipv4Addr::from(n));
+        }
+    } else if host.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(n) = host.parse::<u32>() {
+            return Some(Ipv4Addr::from(n));
+        }
+    }
+    // Dotted octal/hex octets (e.g. `0251.0376.0251.0376` or `0xa9.0xfe.0xa9.0xfe`)
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() == 4 {
+        let mut octs = [0u8; 4];
+        for (i, p) in parts.iter().enumerate() {
+            let val = if let Some(h) = p.strip_prefix("0x") {
+                u32::from_str_radix(h, 16).ok()?
+            } else if p.len() > 1 && p.starts_with('0') {
+                u32::from_str_radix(p, 8).ok()?
+            } else {
+                p.parse::<u32>().ok()?
+            };
+            if val > 255 {
+                return None;
+            }
+            octs[i] = val as u8;
+        }
+        return Some(Ipv4Addr::from(octs));
+    }
+    None
+}
 
 pub fn validate_http_url(raw: &str) -> Result<String, String> {
     let u = raw.trim();
@@ -28,7 +70,7 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
         .strip_prefix("https://")
         .or_else(|| u.strip_prefix("http://"))
         .unwrap_or("");
-    let authority = after_scheme.split('/').next().unwrap_or("");
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host_low = if host_port.starts_with('[') {
         host_port.split(']').next().unwrap_or("").trim_start_matches('[').to_ascii_lowercase()
@@ -38,7 +80,7 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     if host_low.is_empty() {
         return Err("URL 缺少合法主机名".into());
     }
-    // Block cloud IMDS / link-local metadata SSRF endpoints while permitting localhost/127.0.0.1 dev servers.
+    // Block cloud IMDS / link-local metadata SSRF endpoints (including decimal/hex/octal & IPv6-mapped IPv4)
     if host_low == "169.254.169.254"
         || host_low == "metadata.google.internal"
         || host_low == "metadata.goog"
@@ -47,6 +89,22 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     {
         return Err(format!("SSRF 安全拦截：禁止访问云元数据内网地址 ({})", host_low));
     }
+    if let Some(v4) = parse_obfuscated_ipv4(&host_low) {
+        if is_blocked_ssrf_ipv4(v4) {
+            return Err(format!("SSRF 安全拦截：禁止访问保留/云元数据 IPv4 ({})", v4));
+        }
+    }
+    if let Ok(IpAddr::V6(v6)) = host_low.parse::<IpAddr>() {
+        if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+            if is_blocked_ssrf_ipv4(mapped_v4) {
+                return Err(format!("SSRF 安全拦截：禁止访问 IPv6 映射元数据地址 ({})", host_low));
+            }
+        }
+        let seg0 = v6.segments()[0];
+        if (seg0 & 0xffc0) == 0xfe80 || v6.is_unspecified() {
+            return Err(format!("SSRF 安全拦截：禁止访问链路本地/未指定 IPv6 ({})", host_low));
+        }
+    }
     Ok(u.to_string())
 }
 
@@ -54,11 +112,21 @@ fn shared_browser_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
+            let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("重定向次数超过 5 次上限");
+                }
+                if let Err(reason) = validate_http_url(attempt.url().as_str()) {
+                    return attempt.error(reason);
+                }
+                attempt.follow()
+            });
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(15))
                 .connect_timeout(Duration::from_secs(8))
+                .redirect(redirect_policy)
                 .tcp_nodelay(true)
-                .user_agent("XyzCode/2.3 (Pure-Rust)")
+                .user_agent("XyzCode/3.4 (Pure-Rust)")
                 .build()
                 .map_err(|e| e.to_string())
         })
@@ -367,49 +435,44 @@ pub fn run_browser_open(args: &Value) -> ToolRunOutcome {
 }
 
 fn run_chromium_cmd(bin: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
-    let mut child = Command::new(bin)
+    let child = Command::new(bin)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("启动无头浏览器失败: {}", e))?;
 
-    let out_h = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = s.read_to_end(&mut b);
-            b
-        })
-    });
-    let err_h = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = s.read_to_end(&mut b);
-            b
-        })
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_process_tree(&mut child);
-                    return Err(format!("无头浏览器执行超过 {} 秒已超时终止", timeout_secs));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("等待浏览器进程失败: {}", e)),
-        }
+    let (_, _, stdout, stderr, timed_out) =
+        run_child_bounded_timeout(child, timeout_secs, 4 * 1024 * 1024)?;
+    if timed_out {
+        return Err(format!("无头浏览器执行超过 {} 秒已超时终止", timeout_secs));
     }
-
-    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let html = String::from_utf8_lossy(&stdout).to_string();
     if html.trim().is_empty() && !stderr.is_empty() {
         let err_s = String::from_utf8_lossy(&stderr).chars().take(240).collect::<String>();
         return Err(format!("无头浏览器未返回 DOM: {}", err_s));
     }
     Ok(html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_http_url;
+
+    #[test]
+    fn test_ssrf_blocks_obfuscated_and_ipv6_mapped_metadata_ips() {
+        for bad in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://2852039166/latest/meta-data",
+            "http://0xa9fea9fe/latest/meta-data",
+            "http://0251.0376.0251.0376/latest/meta-data",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+            "http://[fe80::1]/",
+            "http://0.0.0.0:8080/",
+        ] {
+            assert!(validate_http_url(bad).is_err(), "must block SSRF URL: {}", bad);
+        }
+        assert!(validate_http_url("http://127.0.0.1:3000/api").is_ok());
+        assert!(validate_http_url("https://example.com/docs").is_ok());
+    }
 }

@@ -152,6 +152,55 @@ pub fn lint_domain_output(profession_id: &str, domain: ProfessionDomain, text: &
         }
     }
 
+    if matches!(domain, ProfessionDomain::Engineering) {
+        let def = crate::epistemic_memory::screen_memory_defense(
+            trimmed,
+            &crate::epistemic_memory::MemoryDefensePolicy::default(),
+        );
+        if def.hit_count > 0 {
+            hits.push(DomainLintHit {
+                severity: LintSeverity::High,
+                code: "ENG_HARDCODED_SECRET",
+                title: format!("检测到硬编码密钥/敏感凭证（{:?}）", def.matched_types),
+                fix_hint: "严禁在代码或回复中写死明文密钥，请改用环境变量或 `$XYZ_SECRET_*` 加密保险箱引用".into(),
+            });
+        }
+        if trimmed.contains("panic!(")
+            || trimmed.contains("unimplemented!(")
+            || trimmed.contains("todo!(")
+        {
+            hits.push(DomainLintHit {
+                severity: LintSeverity::High,
+                code: "ENG_EXPLICIT_PANIC",
+                title: "检测到显式 `panic!` / `todo!` / `unimplemented!`".into(),
+                fix_hint: "生产路径请改用 `Result` 错误传播与清晰上下文提示，避免拖垮宿主进程".into(),
+            });
+        }
+        if trimmed.contains(".unwrap()")
+            && !trimmed.contains("OnceLock")
+            && !trimmed.contains("Regex::new(")
+            && !trimmed.contains("#[test]")
+        {
+            hits.push(DomainLintHit {
+                severity: LintSeverity::Warn,
+                code: "ENG_UNSAFE_UNWRAP",
+                title: "生产代码片段出现无兜底 `.unwrap()`".into(),
+                fix_hint: "建议改用 `?`、`ok_or_else(...)` 或 `.unwrap_or_else(...)` 显式处理错误分支".into(),
+            });
+        }
+        if (trimmed.contains("SELECT ") || trimmed.contains("DELETE FROM ") || trimmed.contains("UPDATE "))
+            && (trimmed.contains("format!(") || trimmed.contains("${"))
+            && !trimmed.contains("?1")
+        {
+            hits.push(DomainLintHit {
+                severity: LintSeverity::High,
+                code: "ENG_SQL_INJECTION",
+                title: "疑似 SQL 字符串拼接注入风险".into(),
+                fix_hint: "请改用参数化绑定 (`params![]` / prepared statement) 替代字符串拼接".into(),
+            });
+        }
+    }
+
     if matches!(domain, ProfessionDomain::DesignVisual) || pid.contains("frontend") || pid.contains("ui") {
         if (trimmed.contains("组件") || trimmed.contains("页面") || low.contains("tsx") || low.contains("vue"))
             && !low.contains("loading")

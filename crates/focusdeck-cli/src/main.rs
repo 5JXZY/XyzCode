@@ -1,925 +1,122 @@
-//! XyzCode First-Class Pure-Rust CLI (`xyzcode` — XyzCode CLI Parity!).
+//! XyzCode First-Class Pure-Rust CLI (`xyzcode`).
 //!
-//! Commands:
-//!   xyzcode status            - Show workspace, mode, active tasks, L2 queue & Real ROI
-//!   xyzcode chat <message>    - Send a message on the permanent continuous Steward/Direct thread
-//!   xyzcode recall <query>    - Search SQLite FTS5 verbatim history across months
-//!   xyzcode decay             - Run Harness Decay Subtraction Audit (Goldmine #5)
-//!   xyzcode evolve            - Run L5 Self-Harness Proposal from execution traces
-//!   xyzcode digest            - Generate 0-Token Markdown Work Digest
-//!   xyzcode drivers           - Detect installed local external CLIs (dsh/codex/gemini/opencode)
+//! Modular command dispatch:
+//! - `cli_common.rs`: global flags (`--state-dir`, `--workspace`/`-C`), parsers, exit & vault helpers
+//! - `cmd_ops.rs`: status, doctor, workspace, profession, mode, models, chat/run/side, git, rules, selftest
+//! - `cmd_gateway.rs`: bank, oracle, pack, vault, gateway, pair, notify, mcp-client
+//! - `cmd_knowledge.rs`: github, review, memory, lens, wellness, vocab
+//! - `cmd_pet.rs`: pet, pet-float, metaverse
+//! - `cmd_plugin.rs`: plugin marketplace
 
+mod cli_common;
+mod cmd_gateway;
 mod cmd_knowledge;
+mod cmd_ops;
 mod cmd_pet;
 mod cmd_plugin;
 
 use anyhow::Result;
-use focusdeck_core::agent::discover_cli_drivers;
-use focusdeck_core::capabilities::PackMode;
-use focusdeck_core::context_bank::{distill_context_l0, BankCategory};
-use focusdeck_core::git::{create_named_worktree, git_commit_all, list_git_worktrees};
-use focusdeck_core::local_gateway::{
-    create_scoped_api_token, generate_remote_pairing_code, list_api_tokens, list_paired_devices,
-    revoke_api_token, revoke_paired_device, DEFAULT_GATEWAY_PORT,
-};
-use focusdeck_core::notify::NotifyEventKind;
-use focusdeck_core::oracle::{format_eta_range, MoveCondition, MoveStatus};
+use cli_common::{fail_usage, parse_global_opts, resolve_existing_dir};
 use focusdeck_core::orchestrator::FocusOrchestrator;
-use focusdeck_core::tools::{
-    browser::{find_local_chromium, run_browser_fetch, run_browser_inspect},
-    desktop::{run_desktop_action, run_desktop_clipboard, run_desktop_screenshot, run_desktop_windows},
-    execute_sandboxed_shell_with_timeout, load_image_attachment,
-};
-use focusdeck_core::types::COORDINATOR_SESSION_ID;
-use serde_json::json;
+
+fn print_help() {
+    println!("XyzCode CLI (100% Pure Rust v{})", env!("CARGO_PKG_VERSION"));
+    println!("全局选项: [--state-dir <DIR>] [--workspace <DIR> | -C <DIR>] [--help | --version]");
+    println!("环境变量: XYZCODE_STATE_DIR / FOCUSDECK_STATE_DIR (隔离状态库) | XYZCODE_VAULT_PASSPHRASE (保险箱主口令)");
+    println!("子命令: status | doctor | workspace [show|set <dir>] | profession [list|set <id>] | mode [status|steward|direct]");
+    println!("        run [--json] <prompt> | chat <msg> | side <q> | new-part [title] | recall <query>");
+    println!("        bank [list|search|add|distill|pack|dedup|export|import] | bank-stats");
+    println!("        memory [status|retain|recall|reflect|retract|restore|pages [slug]|sync|archeology|export|import|connect <agent>]");
+    println!("        review [workspace|compare|estimate|delegate|scan [dir]]");
+    println!("        github [status|token <pat|clear>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|reset-mutes|user <login>|demo]");
+    println!("        oracle [status|compare <prompt>|pack <target> [title]|queue <target> <cond> <cmd>] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
+    println!("        pet [status|adopt <family> [name]|hatch|dex [family|all]|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz|react|quests|metaverse] | pet-float [status|desktop|window|off]");
+    println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
+    println!("        notify [inbox|policy|test] | wellness [status|break|snooze [min]|mute] | lens [list|set <id>|base <id>|clear|handbook|sync|ablation]");
+    println!("        plugin [catalog [q]|list|audit <id-or-src>|install <id-or-src> [--allow-unreviewed] [--sandbox]|toggle <id>|export|remove <id>]");
+    println!("        vocab [list|upgrade <draft>|lint <sample>|bible [get|set <text>|clear]]");
+    println!("        pack [list|set <id> <always|manifest|off>] | vault [status|set|list|delete] | gateway [start [--port <N>]|token|tokens|revoke] | pair [code|list|revoke]");
+    println!("        models [list|import-env] | drivers | worktrees | new-worktree <branch> [setup] | commit <msg>");
+    println!("        export-settings [path] | import-settings [path] | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let opts = parse_global_opts(&raw_args).unwrap_or_else(|e| fail_usage(&e));
+    let args = opts.cmd_args;
     let cmd = args.first().map(String::as_str).unwrap_or("status");
+
     if matches!(cmd, "--version" | "-V" | "version") {
         println!("xyzcode v{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let print_help = || {
-        println!("XyzCode CLI (100% Pure Rust v{})", env!("CARGO_PKG_VERSION"));
-        println!("子命令: status | doctor | run [--json] <prompt> | chat <msg> | side <q> | new-part [title] | recall <query>");
-        println!("        bank [list|search|add|distill|pack|dedup|export|import] | bank-stats");
-        println!("        memory [status|retain|recall|reflect|retract|restore|pages|sync|archeology|export|import|connect <agent>]");
-        println!("        review [workspace|compare|estimate|delegate|scan [dir]]");
-        println!("        github [status|token <pat>|watch <owner/repo>|unwatch <owner/repo>|sync [--notify]|list [p0|p1|all|muted]|snooze <repo#n> [24h|7d]|mute <repo#n>|unmute <repo#n>|demo]");
-        println!("        oracle [status|compare <prompt>|pack <target> [title]] | queue <target> <on_success|on_fail|hold> <cmd> | draft-oracle <prompt>");
-        println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
-        println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
-        println!("        notify [inbox|policy|test] | wellness [status|break|snooze <min>|mute] | lens [list|set <id>|base <id>|clear|handbook|sync]");
-        println!("        plugin [catalog [q]|list|audit <id-or-src>|install <id-or-src> [--allow-unreviewed] [--sandbox]|toggle <id>|remove <id>] | vocab [list|upgrade <draft>]");
-        println!("        pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke]");
-        println!("        models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
-    };
     if matches!(cmd, "--help" | "-h" | "help") {
         print_help();
         return Ok(());
     }
-    let orch = FocusOrchestrator::open(None, None)?;
+
+    let resolved_ws = match opts.workspace_dir {
+        Some(ref ws) => Some(resolve_existing_dir(ws).unwrap_or_else(|e| fail_usage(&e))),
+        None => None,
+    };
+    let orch = FocusOrchestrator::open(opts.state_dir, resolved_ws.clone())?;
+    if let Some(ref ws) = resolved_ws {
+        if orch.workspace_dir() != *ws {
+            orch.set_workspace_dir(ws)?;
+        }
+    }
 
     match cmd {
-        "status" => {
-            let tasks = orch.store.list_tasks();
-            let active = tasks.iter().filter(|t| t.status.is_active()).count();
-            let unread_l2 = orch.store.list_outbox(true).len();
-            let roi = orch.compute_roi();
-            let tel = orch.get_decoupled_telemetry();
-            let spec = orch.default_compute_spec();
-            println!("XyzCode (Pure Rust v{} · MIT)", env!("CARGO_PKG_VERSION"));
-            println!("工作区: {}", orch.workspace_dir().display());
-            println!("模式: {:?} | 职业包: {} | 默认算力: {}", orch.mode(), orch.profession_id(), spec.profile.label());
-            println!("活跃 Worker: {} | 待拍板 L2: {} | 总任务: {}", active, unread_l2, tasks.len());
-            println!(
-                "真实 ROI: 一次通过率 {}% | 单次成功成本 {} τ | 浪费率 {}% | ACI 节省 {} chars",
-                roi.first_pass_rate_pct, roi.avg_tau_per_accepted, roi.waste_ratio_pct, roi.aci_chars_saved
-            );
-            println!(
-                "存算分离遥测: FS-Direct 零进程占比 {}% ({}/{}) | Attach {}ms | Handoff {}ms",
-                tel.fs_direct_ratio_pct,
-                tel.fs_direct_calls,
-                tel.fs_direct_calls + tel.compute_exec_calls,
-                tel.avg_attach_ms,
-                tel.avg_handoff_ms
-            );
-        }
-        "chat" => {
-            let text = args[1..].join(" ");
-            if text.trim().is_empty() {
-                eprintln!("用法: xyzcode chat <你的指令>");
-                std::process::exit(1);
-            }
-            let reply = orch.send_chat(&text, None, None).await?;
-            println!("[{}] {}", reply.model_label.unwrap_or_default(), reply.content);
-        }
-        "run" => {
-            // XyzCode robustness upgrade: Non-interactive scriptable single-turn execution mode (`xyzcode run [--json] <prompt>`)
-            let mut json_mode = false;
-            let mut prompt_parts = Vec::new();
-            for a in &args[1..] {
-                if a == "--json" {
-                    json_mode = true;
-                } else {
-                    prompt_parts.push(a.as_str());
-                }
-            }
-            let prompt = prompt_parts.join(" ");
-            if prompt.trim().is_empty() {
-                eprintln!("用法: xyzcode run [--json] <单轮任务指令>");
-                std::process::exit(2);
-            }
-            match orch.send_chat(&prompt, None, None).await {
-                Ok(reply) => {
-                    let (_, branch, diffs) = focusdeck_core::git::get_workspace_diff(&orch.workspace_dir());
-                    if json_mode {
-                        let out = json!({
-                            "ok": true,
-                            "exit_code": 0,
-                            "workspace": orch.workspace_dir().to_string_lossy(),
-                            "branch": branch,
-                            "model": reply.model_label,
-                            "turn": reply.turn,
-                            "content": reply.content,
-                            "reasoning_summary": reply.reasoning_summary,
-                            "plan_steps": reply.plan_steps,
-                            "artifacts": reply.artifacts,
-                            "turn_metrics": reply.turn_metrics,
-                            "tool_calls": reply.tool_calls.len(),
-                            "changed_files": diffs.iter().map(|d| d.path.clone()).collect::<Vec<_>>()
-                        });
-                        println!("{}", serde_json::to_string_pretty(&out)?);
-                    } else {
-                        println!("{}", reply.content);
-                    }
-                }
-                Err(e) => {
-                    if json_mode {
-                        println!("{}", serde_json::to_string_pretty(&json!({ "ok": false, "exit_code": 1, "error": e.to_string() }))?);
-                    } else {
-                        eprintln!("执行失败: {}", e);
-                    }
-                    std::process::exit(1);
-                }
-            }
-        }
-        "recall" => {
-            let q = args[1..].join(" ");
-            let hits = orch.store.search_recall(&q, Some(COORDINATOR_SESSION_ID), 2);
-            if hits.is_empty() {
-                println!("未检索到匹配「{}」的历史原文。", q);
-            } else {
-                for h in hits {
-                    println!("--- Turn #{} ({}) ---\n{}\n", h.turn, h.role, h.snippet);
-                }
-            }
-        }
-        "decay" => {
-            let items = orch.run_decay_audit();
-            if items.is_empty() {
-                println!("规则防腐体检通过：当前无过期/零命中冗余自然语言规则。");
-            } else {
-                println!("发现 {} 条建议精简或升格的腐化规则：", items.len());
-                for it in items {
-                    println!("- [{} · {}天 · 命中{}次] {} -> {}", it.target_kind, it.age_days, it.hit_count, it.label, it.recommendation);
-                }
-            }
-        }
-        "evolve" => {
-            match orch.trigger_l5_evolution() {
-                Some(p) => {
-                    println!("已生成 L5 自进化提案并推入 L2 人工拍板队列：");
-                    println!("标题: {}", p.title);
-                    println!("层级: {} | 故障 #{} (出现 {} 次)", p.pyramid_level, p.top_failure_code, p.occurrence_count);
-                    println!("建议动作: {}", p.suggested_action);
-                }
-                None => println!("当前无足够失败 Trace 生成新的 L5 改进提案。"),
-            }
-        }
-        "digest" => {
-            println!("{}", orch.generate_zero_token_digest());
-        }
-        "drivers" => {
-            for d in discover_cli_drivers() {
-                println!(
-                    "- {:24} [{}] {}",
-                    d.name,
-                    if d.installed { "已就绪" } else { "未安装" },
-                    d.resolved_path.unwrap_or_default()
-                );
-            }
-        }
-        "telemetry" => {
-            let tel = orch.get_decoupled_telemetry();
-            println!("存算分离双北极星遥测 (Durable FS × On-Demand OS):");
-            println!("- FS-Direct 零进程直连调用: {} 次 (占比 {}%)", tel.fs_direct_calls, tel.fs_direct_ratio_pct);
-            println!("- Compute 按需附着执行:     {} 次", tel.compute_exec_calls);
-            println!("- 平均附着延迟 (Attach):    {} ms (最近 {} ms)", tel.avg_attach_ms, tel.last_attach_ms);
-            println!("- 平均交接延迟 (Handoff):   {} ms (最近 {} ms)", tel.avg_handoff_ms, tel.last_handoff_ms);
-        }
-        "fork" => {
-            let turn: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
-            match orch.atomic_fork_at_turn(turn) {
-                Ok(res) => println!("{}", res.summary),
-                Err(e) => eprintln!("原子分叉失败: {}", e),
-            }
-        }
-        "gc-checkpoints" => {
-            let keep: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(12);
-            let rpt = orch.run_checkpoint_flat_gc(keep, true);
-            println!("{}", rpt.summary);
-        }
-        "doctor" => {
-            let cwd = orch.workspace_dir();
-            let wts = list_git_worktrees(&cwd);
-            let provs = orch.store.list_providers();
-            let drivers = discover_cli_drivers();
-            let installed_clis = drivers.iter().filter(|d| d.installed).count();
-            let decay = orch.run_decay_audit();
-            let tel = orch.get_decoupled_telemetry();
-            let ckpts = orch.store.list_checkpoints(None);
-            let meta = orch.ensure_active_memory_bank();
-            let mem_units = orch.store.list_memory_units(&meta.bank_id, 500).len();
-            let pages = orch.store.list_living_pages(&meta.bank_id).len();
-            let last_rev = orch.latest_review_session();
-            let (gh_ok, gh_src, _) = orch.github_token_status();
-            let gh_snap = orch.latest_github_radar_snapshot();
-            println!("=== XyzCode 全链路健康体检 (Pure Rust v{}) ===", env!("CARGO_PKG_VERSION"));
-            println!("[OK] 工作区: {} (Git Worktrees: {})", cwd.display(), wts.len());
-            println!("[{}] BYOK 模型提供商: {} 个已配置", if provs.is_empty() { "WARN" } else { "OK" }, provs.len());
-            println!("[OK] 本机外部 CLI 驱动: {} / {} 已就绪", installed_clis, drivers.len());
-            println!("[{}] 规则防腐减法体检: {} 条待精简规则", if decay.is_empty() { "OK" } else { "WARN" }, decay.len());
-            println!("[OK] 认识论记忆大脑: {} 条记忆 · {} 张活体知识页 ({})", mem_units, pages, meta.bank_id);
-            println!(
-                "[OK] 确定性混合审阅: {}",
-                last_rev
-                    .map(|r| format!("最近 {} · {} 分组 / {} 发现", r.id, r.groups.len(), r.findings.len()))
-                    .unwrap_or_else(|| "尚未运行（可执行 `xyzcode review`）".into())
-            );
-            println!(
-                "[{}] GitHub 防漏雷达: {} ({}) · {}",
-                if gh_ok { "OK" } else { "INFO" },
-                if gh_ok { "凭证已就绪" } else { "未配置凭证" },
-                gh_src,
-                gh_snap
-                    .map(|s| format!("P0 {} / P1 {} / 智能降噪 {}", s.p0_count, s.p1_count, s.muted_count))
-                    .unwrap_or_else(|| "尚未扫描（`xyzcode github sync`）".into())
-            );
-            println!("[OK] 隐式检查点总数: {} (其中钉选 {} 枚)", ckpts.len(), ckpts.iter().filter(|c| c.pinned).count());
-            println!("[OK] 存算分离遥测: FS-Direct {}% | Attach {}ms | Handoff {}ms", tel.fs_direct_ratio_pct, tel.avg_attach_ms, tel.avg_handoff_ms);
-        }
-        "models" => {
-            let provs = orch.store.list_providers();
-            let effort = orch.reasoning_effort();
-            println!("当前推理档位: {}", effort.label());
-            if provs.is_empty() {
-                println!("尚未配置 BYOK 模型提供商（可运行 GUI 填入 Key，或配置 DEEPSEEK_API_KEY 等环境变量后导入）。");
-            } else {
-                for p in provs {
-                    println!(
-                        "- [{}] {} | 旗舰: {} | 轻量: {} | Key: {} | {}",
-                        if p.is_default { "主力" } else { "备用" },
-                        p.name,
-                        p.default_model,
-                        p.fast_model,
-                        p.masked_key(),
-                        p.base_url
-                    );
-                }
-            }
-        }
-        "worktrees" => {
-            let wts = list_git_worktrees(&orch.workspace_dir());
-            if wts.is_empty() {
-                println!("当前工作区不是 Git 仓库或无活跃 Worktree。");
-            } else {
-                for wt in wts {
-                    println!(
-                        "- [{}] {} -> {} ({})",
-                        if wt.is_primary { "主仓" } else { "隔离" },
-                        wt.branch,
-                        wt.path,
-                        &wt.head[..7.min(wt.head.len())]
-                    );
-                }
-            }
-        }
-        "new-worktree" => {
-            let Some(branch) = args.get(1) else {
-                eprintln!("用法: xyzcode new-worktree <branch_name> [setup_cmd]");
-                std::process::exit(1);
-            };
-            let setup = if args.len() > 2 { Some(args[2..].join(" ")) } else { None };
-            match create_named_worktree(&orch.workspace_dir(), branch, None, setup.as_deref()) {
-                Ok((wt, setup_msg)) => {
-                    println!("已创建隔离 Worktree: {} ({})", wt.branch, wt.worktree_path);
-                    if let Some(m) = setup_msg {
-                        println!("{}", m);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("创建 Worktree 失败: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        }
-        "commit" => {
-            let msg = args[1..].join(" ");
-            match git_commit_all(&orch.workspace_dir(), &msg) {
-                Ok(out) => println!("{}", out),
-                Err(e) => {
-                    eprintln!("提交失败: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        }
-        "export-settings" => {
-            let path = orch.export_portable_settings(args.get(1).map(std::path::Path::new))?;
-            println!("已导出无密便携配置 (XyzCode Dotfiles 规范): {}", path.display());
-        }
-        "import-settings" => {
-            let s = orch.import_portable_settings(args.get(1).map(std::path::Path::new))?;
-            println!("已导入便携配置 v{}（职业包: {} · 推理档位: {}）", s.version, s.profession_id, s.reasoning_effort.label());
-        }
-        "oracle" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("status");
-            match sub {
-                "compare" => {
-                    let prompt = args[2..].join(" ");
-                    if prompt.trim().is_empty() {
-                        eprintln!("用法: xyzcode oracle compare <任务描述>");
-                        std::process::exit(1);
-                    }
-                    let scs = orch.compare_oracle_scenarios(&prompt, &[], &[]);
-                    println!("=== XyzCode 预言机 3 策略对比 (0 Token) ===");
-                    for sc in scs {
-                        println!(
-                            "- [{}] ETA ~{}s | ~{:.1}k τ | 预计通过 {}% — {}",
-                            sc.label,
-                            sc.eta_p50_secs,
-                            sc.expected_tau as f64 / 1000.0,
-                            sc.pass_pct,
-                            sc.note
-                        );
-                    }
-                }
-                "pack" => {
-                    let target = args.get(2).map(String::as_str).unwrap_or("coordinator");
-                    let title = if args.len() > 3 { args[3..].join(" ") } else { String::new() };
-                    match orch.save_speculative_queue_to_bank(target, &title) {
-                        Ok(e) => println!("已将 `{}` 的预排连招打包存入上下文银行: #{} ({})", target, e.shortcut, e.title),
-                        Err(e) => {
-                            eprintln!("打包失败: {}", e);
-                            std::process::exit(1);
-                        }
-                    }
-                }
-                "queue" => {
-                    if args.len() < 5 {
-                        eprintln!("用法: xyzcode oracle queue <task_id|coordinator> <on_success|on_fail|hold> <下轮指令>");
-                        std::process::exit(1);
-                    }
-                    let target = &args[2];
-                    let Some(cond) = MoveCondition::from_cli(&args[3]) else {
-                        eprintln!("触发条件必须为 on_success | on_fail | hold");
-                        std::process::exit(1);
-                    };
-                    let prompt = args[4..].join(" ");
-                    let mv = orch.enqueue_speculative_move(target, cond, &prompt)?;
-                    println!(
-                        "已挂入提前出招队列 Step +{} [{}] -> {}: {}",
-                        mv.step_order,
-                        mv.condition.label(),
-                        mv.target_id,
-                        mv.prompt
-                    );
-                }
-                _ => {
-                    let cal = orch.oracle_calibration();
-                    let tasks = orch.store.list_tasks();
-                    let moves = orch.list_speculative_moves(None);
-                    let pending_moves = moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
-                    println!(
-                        "=== XyzCode 任务预言机 & 提前出招雷达 (样本 {} · 误差 ±{:.0}s · 命中率 {}%) ===",
-                        cal.samples,
-                        cal.mae_secs,
-                        cal.accuracy_pct()
-                    );
-                    println!("待触发预出招总数: {}", pending_moves);
-                    for t in tasks.iter().take(10) {
-                        let pred = orch.predict_task_oracle(t);
-                        let q_cnt = moves
-                            .iter()
-                            .filter(|m| m.target_id == t.id && m.status == MoveStatus::Pending)
-                            .count();
-                        println!(
-                            "- [{}] {} | ETA {} | 一次通过预估 {}% ({}) | 已预排 {} 招",
-                            t.status.as_str(),
-                            t.title,
-                            format_eta_range(pred.remaining_p50_secs, pred.remaining_p90_secs),
-                            pred.predicted_pass_pct,
-                            pred.risk_level.label(),
-                            q_cnt
-                        );
-                    }
-                }
-            }
-        }
-        "queue" => {
-            if args.len() < 4 {
-                eprintln!("用法: xyzcode queue <task_id|coordinator> <on_success|on_fail|hold> <下轮指令>");
-                std::process::exit(1);
-            }
-            let target = &args[1];
-            let Some(cond) = MoveCondition::from_cli(&args[2]) else {
-                eprintln!("触发条件必须为 on_success | on_fail | hold");
-                std::process::exit(1);
-            };
-            let prompt = args[3..].join(" ");
-            let mv = orch.enqueue_speculative_move(target, cond, &prompt)?;
-            println!(
-                "已挂入提前出招队列 Step +{} [{}] -> {}: {}",
-                mv.step_order,
-                mv.condition.label(),
-                mv.target_id,
-                mv.prompt
-            );
-        }
-        "bank" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("list");
-            match sub {
-                "list" => {
-                    let list = orch.list_bank_entries();
-                    println!("=== XyzCode 上下文银行 ({} 条可复用资产) ===", list.len());
-                    for e in list {
-                        let pin = if e.pinned { "★ " } else { "" };
-                        println!(
-                            "- {}#{:<14} [{}] {} (使用 {} 次)",
-                            pin,
-                            e.shortcut,
-                            e.category.label(),
-                            e.title,
-                            e.use_count
-                        );
-                    }
-                    let habits = orch.list_habit_candidates();
-                    if !habits.is_empty() {
-                        println!("\n[习惯候选 ({} 条重复 ≥3 次)]", habits.len());
-                        for h in habits {
-                            println!("- ({}次) #{} -> {}", h.count, h.suggested_shortcut, h.phrase);
-                        }
-                    }
-                }
-                "search" => {
-                    let q = args[2..].join(" ");
-                    let hits = orch.search_bank_entries(&q, 10);
-                    for e in hits {
-                        println!("#{} [{}] {}\n  {}\n", e.shortcut, e.category.label(), e.title, e.content);
-                    }
-                }
-                "add" => {
-                    if args.len() < 4 {
-                        eprintln!("用法: xyzcode bank add <shortcut> <title> <content>");
-                        std::process::exit(1);
-                    }
-                    let sc = &args[2];
-                    let title = &args[3];
-                    let body = if args.len() > 4 { args[4..].join(" ") } else { title.clone() };
-                    let e = orch.save_bank_entry(None, sc, title, BankCategory::Snippet, &body, false, vec![], false, 0)?;
-                    println!("已存入上下文银行: #{} ({})", e.shortcut, e.title);
-                }
-                "distill" => {
-                    let raw = args[2..].join(" ");
-                    let rpt = distill_context_l0(&raw);
-                    println!(
-                        "抽丝剥茧完成: {} -> {} 字符 (压缩 {}% · 省约 {} Token)\n{}",
-                        rpt.original_chars, rpt.distilled_chars, rpt.saved_pct, rpt.estimated_tokens_saved, rpt.distilled_text
-                    );
-                }
-                "export" => {
-                    let p = orch.export_bank_json(args.get(2).map(std::path::Path::new))?;
-                    println!("已导出团队共享上下文银行: {}", p.display());
-                }
-                "pack" | "packs" | "install-pack" => {
-                    let pid = args.get(2).map(String::as_str).unwrap_or("list");
-                    if pid == "list" {
-                        println!("=== 精选行业上下文资产包 (4 套) ===");
-                        for pk in focusdeck_core::context_bank::builtin_domain_packs() {
-                            println!("- {:<16} {} ({} 条) — {}", pk.id, pk.name, pk.entries.len(), pk.tagline);
-                        }
-                    } else {
-                        match orch.install_bank_domain_pack(pid) {
-                            Ok(n) => println!("已从行业包 `{}` 导入 {} 条上下文资产", pid, n),
-                            Err(e) => {
-                                eprintln!("导入失败: {}", e);
-                                std::process::exit(1);
-                            }
-                        }
-                    }
-                }
-                "dedup" | "dups" => {
-                    let dups = orch.find_bank_duplicates();
-                    if dups.is_empty() {
-                        println!("0-Token 语义体检通过：上下文银行中无高度重复资产。");
-                    } else {
-                        println!("发现 {} 组高度相似资产 (Jaccard ≥ 58%):", dups.len());
-                        for d in dups {
-                            println!("- 保留 #{} vs 重复 #{} (相似度 {}%)", d.keep_shortcut, d.drop_shortcut, d.similarity_pct);
-                        }
-                    }
-                }
-                "import" => {
-                    let n = orch.import_bank_json(args.get(2).map(std::path::Path::new))?;
-                    println!("已导入 {} 条上下文银行资产", n);
-                }
-                _ => println!("用法: xyzcode bank [list | search <q> | add <shortcut> <title> <text> | distill <text> | pack [list|<id>] | dedup | export | import]"),
-            }
-        }
+        "status" => cmd_ops::handle_status(&orch, &args),
+        "doctor" => cmd_ops::handle_doctor(&orch, &args),
+        "workspace" => cmd_ops::handle_workspace(&orch, &args)?,
+        "profession" => cmd_ops::handle_profession(&orch, &args)?,
+        "mode" => cmd_ops::handle_mode(&orch, &args)?,
+        "chat" => cmd_ops::handle_chat(&orch, &args).await?,
+        "run" => cmd_ops::handle_run(&orch, &args).await?,
+        "side" | "btw" => cmd_ops::handle_side(&orch, &args).await,
+        "new-part" => cmd_ops::handle_new_part(&orch, &args)?,
+        "recall" => cmd_ops::handle_recall(&orch, &args),
+        "models" => cmd_ops::handle_models(&orch, &args)?,
+        "drivers" => cmd_ops::handle_drivers(&args),
+        "telemetry" => cmd_ops::handle_telemetry(&orch, &args),
+        "decay" => cmd_ops::handle_decay(&orch, &args),
+        "evolve" => cmd_ops::handle_evolve(&orch, &args),
+        "digest" => cmd_ops::handle_digest(&orch, &args),
+        "fork" => cmd_ops::handle_fork(&orch, &args),
+        "gc-checkpoints" => cmd_ops::handle_gc_checkpoints(&orch, &args),
+        "worktrees" => cmd_ops::handle_worktrees(&orch, &args),
+        "new-worktree" => cmd_ops::handle_new_worktree(&orch, &args),
+        "commit" => cmd_ops::handle_commit(&orch, &args),
+        "export-settings" => cmd_ops::handle_export_settings(&orch, &args)?,
+        "import-settings" => cmd_ops::handle_import_settings(&orch, &args)?,
+        "rules" => cmd_ops::handle_rules(&orch, &args),
+        "pr-draft" => cmd_ops::handle_pr_draft(&orch, &args),
+        "role" => cmd_ops::handle_role(&orch, &args),
+        "arena" => cmd_ops::handle_arena(&orch, &args),
+        "repomap" => cmd_ops::handle_repomap(&orch, &args),
+        "selftest" => cmd_ops::handle_selftest(&orch, &args)?,
+        "oracle" => cmd_gateway::handle_oracle(&orch, &args)?,
+        "queue" => cmd_gateway::handle_queue(&orch, &args)?,
+        "draft-oracle" => cmd_gateway::handle_draft_oracle(&orch, &args),
+        "bank" => cmd_gateway::handle_bank(&orch, &args)?,
+        "bank-stats" => cmd_gateway::handle_bank_stats(&orch, &args),
+        "pack" => cmd_gateway::handle_pack(&orch, &args)?,
+        "vault" => cmd_gateway::handle_vault(&orch, &args)?,
+        "gateway" => cmd_gateway::handle_gateway(&orch, &args).await?,
+        "pair" => cmd_gateway::handle_pair(&orch, &args)?,
+        "notify" => cmd_gateway::handle_notify(&orch, &args),
+        "mcp-client" => cmd_gateway::handle_mcp_client(&orch, &args)?,
         "pet" => cmd_pet::handle_pet_cmd(&orch, &args)?,
-        "selftest" => {
-            println!("=== XyzCode 五大核心能力生产环境实测 ===");
-            let cwd = orch.workspace_dir();
-
-            // 1. Model + Compaction Waterline
-            let provs = orch.store.list_providers();
-            let wl = orch.context_waterline();
-            println!(
-                "[1/5 模型与上下文] BYOK 提供商: {} 个 | 水位: {:.1}% ({}) | 推理档位: {}",
-                provs.len(),
-                wl.ratio * 100.0,
-                wl.zone.label(),
-                orch.reasoning_effort().label()
-            );
-
-            // 2. Vision Pipeline (generate tiny valid 1x1 PNG in temp and verify parser + base64)
-            let tmp_png = std::env::temp_dir().join("focusdeck_selftest_1x1.png");
-            let tiny_png: &[u8] = &[
-                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
-                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
-                0x00, 0x90, 0x77, 0x53, 0xDE,
-            ];
-            let _ = std::fs::write(&tmp_png, tiny_png);
-            match load_image_attachment(&tmp_png, Some("selftest.png")) {
-                Ok(att) => println!(
-                    "[2/5 视觉识别链路] PASS ({} · {}x{} · data_uri={} chars)",
-                    att.mime,
-                    att.width,
-                    att.height,
-                    att.data_uri.len()
-                ),
-                Err(e) => println!("[2/5 视觉识别链路] FAIL ({})", e),
-            }
-            let _ = std::fs::remove_file(&tmp_png);
-
-            // 3. Browser Operations (spin up real local HTML+JS server -> test browser_fetch & browser_inspect)
-            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-            let addr = listener.local_addr()?;
-            let srv = std::thread::spawn(move || {
-                use std::io::{Read, Write};
-                for _ in 0..12 {
-                    let Ok((mut s, _)) = listener.accept() else { break };
-                    let mut buf = [0u8; 1024];
-                    let _ = s.read(&mut buf);
-                    let html = "<!doctype html><html><head><title>XyzCode Live</title></head><body><div id=\"dyn\">init</div><script>document.getElementById('dyn').textContent='JS_OK';</script></body></html>";
-                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
-                    let _ = s.write_all(resp.as_bytes());
-                }
-            });
-            let url = format!("http://{}/", addr);
-            let f_out = run_browser_fetch(&json!({ "url": url }));
-            let chrome = find_local_chromium();
-            let d_out = run_browser_inspect(&cwd, &json!({ "url": url, "screenshot": true }));
-            println!(
-                "[3/5 浏览器操作]   browser_fetch={} | 无头浏览器={} | JS渲染={} | 网页截图={}",
-                if f_out.ok && f_out.output_for_model.contains("XyzCode Live") { "PASS" } else { "FAIL" },
-                chrome.as_ref().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).unwrap_or_else(|| "未检测到".into()),
-                if d_out.ok && d_out.output_for_model.contains("JS_OK") { "PASS(JS_OK)" } else { "WARN" },
-                if !d_out.attached_images.is_empty() {
-                    format!("PASS({}x{})", d_out.attached_images[0].width, d_out.attached_images[0].height)
-                } else {
-                    "SKIP".into()
-                }
-            );
-            drop(srv);
-
-            // 4. Shell Command Operations (normal + secret strip + guardrail + timeout kill)
-            let sh_ok = execute_sandboxed_shell_with_timeout(&cwd, "Write-Output 'SHELL_LIVE_OK'", true, 10);
-            let sh_blk = execute_sandboxed_shell_with_timeout(&cwd, "rm -rf /", true, 5);
-            let sh_to = execute_sandboxed_shell_with_timeout(&cwd, "Start-Sleep -Seconds 8", true, 1);
-            println!(
-                "[4/5 命令操作]     沙盒执行={} | 高危红线拦截={} | 超时强杀={}",
-                if sh_ok.ok && sh_ok.raw_output_for_human.contains("SHELL_LIVE_OK") { "PASS" } else { "FAIL" },
-                if sh_blk.blocked_high_stakes.is_some() { "PASS" } else { "FAIL" },
-                if !sh_to.ok && sh_to.summary.contains("超时强杀") { "PASS(1s)" } else { "FAIL" }
-            );
-
-            // 5. Desktop / Computer Operations (windows + clipboard + screenshot + dry_run & hotkey guardrail)
-            let win_out = run_desktop_windows();
-            let clip_out = run_desktop_clipboard(&json!({ "action": "read" }));
-            let scr_out = run_desktop_screenshot(&cwd, &json!({ "filename": "selftest_screen.png" }));
-            let act_dry = run_desktop_action(&json!({ "action": "click", "x": 100, "y": 100, "dry_run": true }), true);
-            let act_blk = run_desktop_action(&json!({ "action": "hotkey", "keys": "Alt+F4" }), true);
-            println!(
-                "[5/5 电脑桌面操作] 窗口枚举={}({}) | 剪贴板={} | 桌面截屏={} | 交互演练={} | 热键红线拦截={}",
-                if win_out.ok { "PASS" } else { "FAIL" },
-                win_out.summary,
-                if clip_out.ok { "PASS" } else { "WARN" },
-                if scr_out.ok { scr_out.summary } else { format!("WARN({})", scr_out.output_for_model.chars().take(42).collect::<String>()) },
-                if act_dry.ok { "PASS" } else { "FAIL" },
-                if act_blk.blocked_high_stakes.is_some() { "PASS" } else { "FAIL" }
-            );
-            let _ = std::fs::remove_dir_all(cwd.join(".focusdeck-captures"));
-        }
-        "side" | "btw" => {
-            let q = args[1..].join(" ");
-            if q.trim().is_empty() {
-                eprintln!("用法: xyzcode side <零污染临时旁问>");
-                std::process::exit(1);
-            }
-            let ans = orch.ask_side_question_sync_fallback(&q).await;
-            println!("{}", ans);
-        }
-        "new-part" => {
-            let title = args[1..].join(" ");
-            let opt = if title.trim().is_empty() { None } else { Some(title.as_str()) };
-            println!("{}", orch.start_new_conversation_part(opt)?);
-        }
-        "pack" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("list");
-            match sub {
-                "set" => {
-                    let id = args.get(2).map(String::as_str).unwrap_or("");
-                    let mode_s = args.get(3).map(String::as_str).unwrap_or("manifest");
-                    let Some(mode) = PackMode::parse_loose(mode_s) else {
-                        eprintln!("无效模式（支持 always / manifest / off）: {}", mode_s);
-                        std::process::exit(1);
-                    };
-                    orch.set_capability_pack_mode(id, mode)?;
-                    println!("已将能力包 `{}` 设置为 {}", id, mode.label_zh());
-                }
-                _ => {
-                    println!("=== 能力包三态加载清单 ===");
-                    for pk in orch.list_capability_packs() {
-                        println!(
-                            "- {:22} [{}] {} — {}",
-                            pk.def.id,
-                            pk.mode.label_zh(),
-                            pk.def.title,
-                            pk.def.one_line_summary
-                        );
-                    }
-                }
-            }
-        }
-        "vault" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("status");
-            match sub {
-                "set" => {
-                    let pass = args.get(2).map(String::as_str).unwrap_or("");
-                    let name = args.get(3).map(String::as_str).unwrap_or("");
-                    let val = args.get(4).map(String::as_str).unwrap_or("");
-                    if pass.is_empty() || name.is_empty() || val.is_empty() {
-                        eprintln!("用法: xyzcode vault set <passphrase> <NAME> <VALUE>");
-                        std::process::exit(1);
-                    }
-                    orch.vault_unlock(pass)?;
-                    let meta = orch.vault_set_secret(name, val, "cli")?;
-                    println!("已加密存入 $XYZ_SECRET_{} ({})", meta.name, meta.masked_preview);
-                }
-                "list" => {
-                    let pass = args.get(2).map(String::as_str).unwrap_or("");
-                    if pass.is_empty() {
-                        eprintln!("用法: xyzcode vault list <passphrase>");
-                        std::process::exit(1);
-                    }
-                    orch.vault_unlock(pass)?;
-                    for m in orch.vault_list_meta() {
-                        println!("- $XYZ_SECRET_{}  {}  ({})", m.name, m.masked_preview, m.updated_at);
-                    }
-                }
-                _ => {
-                    println!(
-                        "加密保险箱: {} | 路径: {}",
-                        if orch.vault_exists() { "已初始化" } else { "未创建" },
-                        orch.state_dir.join("secrets.vault").display()
-                    );
-                }
-            }
-        }
-        "gateway" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("tokens");
-            match sub {
-                "start" => {
-                    let bind = match args.get(2).map(String::as_str) {
-                        Some(raw) if raw.chars().all(|c| c.is_ascii_digit()) && !raw.is_empty() => {
-                            format!("127.0.0.1:{}", raw)
-                        }
-                        Some(raw) => raw.to_string(),
-                        None => format!("127.0.0.1:{}", DEFAULT_GATEWAY_PORT),
-                    };
-                    let addr = orch.start_gateway(Some(&bind)).await?;
-                    println!("XyzCode 本地 API & MCP 网关已启动: http://{} (按 Ctrl+C 停止)", addr);
-                    tokio::signal::ctrl_c().await?;
-                    orch.stop_gateway();
-                }
-                "token" => {
-                    let label = args.get(2).map(String::as_str).unwrap_or("cli-client");
-                    let created = create_scoped_api_token(
-                        &orch.state_dir,
-                        label,
-                        vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()],
-                    )?;
-                    println!("令牌 ID: {}", created.record.id);
-                    println!("一次性明文（请立即保存）: {}", created.plaintext_token);
-                }
-                "revoke" => {
-                    let id = args.get(2).map(String::as_str).unwrap_or("");
-                    let ok = revoke_api_token(&orch.state_dir, id)?;
-                    println!("{}", if ok { "已吊销" } else { "未找到该令牌" });
-                }
-                _ => {
-                    let tokens = list_api_tokens(&orch.state_dir);
-                    println!("=== 本地 API/MCP 网关令牌 ({} 个) ===", tokens.len());
-                    for t in tokens {
-                        println!(
-                            "- {} | {} | {} | scopes={:?} | {}",
-                            t.id,
-                            t.label,
-                            t.token_prefix,
-                            t.scopes,
-                            if t.revoked { "已吊销" } else { "有效" }
-                        );
-                    }
-                }
-            }
-        }
-        "pair" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("code");
-            match sub {
-                "list" => {
-                    let (ticket, devs) = list_paired_devices(&orch.state_dir);
-                    if let Some(tk) = ticket {
-                        println!("当前有效 6 位配对码: {} (过期: {})", tk.code, tk.expires_at);
-                    }
-                    for d in devs {
-                        println!("- {} | {} | {}", d.device_id, d.device_name, if d.revoked { "已吊销" } else { "已配对" });
-                    }
-                }
-                "revoke" => {
-                    let id = args.get(2).map(String::as_str).unwrap_or("");
-                    let ok = revoke_paired_device(&orch.state_dir, id)?;
-                    println!("{}", if ok { "已吊销远端设备" } else { "未找到该设备" });
-                }
-                _ => {
-                    let tk = generate_remote_pairing_code(&orch.state_dir)?;
-                    println!("6 位一次性配对码 (5 分钟有效): {}", tk.code);
-                }
-            }
-        }
-        "notify" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("inbox");
-            match sub {
-                "test" => {
-                    let rec = orch.dispatch_notification(
-                        NotifyEventKind::SystemTest,
-                        "XyzCode CLI 提醒自测",
-                        "站内箱、桌面弹窗与外部渠道策略联调完成。",
-                    );
-                    println!("已发送测试提醒 (#{}) -> {}", rec.id, rec.delivery_results.join(" | "));
-                }
-                "policy" => {
-                    let pol = orch.notify_policy();
-                    println!(
-                        "提醒策略: 桌面弹窗={} | 站内箱={} | L2={} | 高危={} | 免打扰={} ({:02}:00-{:02}:00, 高危穿透={})",
-                        pol.desktop_popup_enabled,
-                        pol.in_app_feed_enabled,
-                        pol.on_l2_decision,
-                        pol.on_high_stakes,
-                        pol.quiet_hours_enabled,
-                        pol.quiet_start_hour,
-                        pol.quiet_end_hour,
-                        pol.urgent_bypass_quiet
-                    );
-                }
-                _ => {
-                    let inbox = orch.list_notifications();
-                    println!("=== 站内通知箱 ({} 条，未读 {} 条) ===", inbox.len(), orch.unread_notification_count());
-                    for n in inbox.iter().take(10) {
-                        println!("- [{}|{}] {} — {}", n.kind.label_zh(), if n.read { "已读" } else { "未读" }, n.title, n.body);
-                    }
-                }
-            }
-        }
-        "draft-oracle" => {
-            let prompt = args[1..].join(" ");
-            if prompt.trim().is_empty() {
-                eprintln!("用法: xyzcode draft-oracle <打算执行的任务描述>");
-                std::process::exit(1);
-            }
-            let pred = orch.predict_draft_oracle(&prompt, &[], &[], orch.default_compute_spec().profile);
-            let scenarios = orch.compare_oracle_scenarios(&prompt, &[], &[]);
-            println!("=== 派单前 0-Token 草案预言 (v2.3) ===");
-            println!(
-                "预估 ETA: {} | 可信度: {}% | 一次通过率: {}% ({}) | 预计消耗: ~{:.1}k τ",
-                format_eta_range(pred.eta_p50_secs, pred.eta_p90_secs),
-                pred.confidence_pct,
-                pred.predicted_pass_pct,
-                pred.risk_level.label(),
-                pred.expected_tau as f64 / 1000.0
-            );
-            println!("推荐模式: {} · 推荐步数上限: {} 步", pred.recommended_mode, pred.recommended_steps);
-            let stages: Vec<String> = pred.stage_eta.iter().map(|(k, v)| format!("{} ~{}s", k, v)).collect();
-            println!("阶段拆解: {}", stages.join(" -> "));
-            println!("结论: {}", pred.expected_outcome);
-            for sc in scenarios {
-                println!("  [{}] {} | ETA ~{}s | {:.1}k τ | 通过 {}% — {}", sc.label, sc.badge, sc.eta_p50_secs, sc.expected_tau as f64 / 1000.0, sc.pass_pct, sc.note);
-            }
-            for r in pred.risk_reasons {
-                println!("- 风险/建议: {}", r);
-            }
-        }
-        "bank-stats" => {
-            let st = orch.bank_stats();
-            println!(
-                "上下文银行统计: 资产 {} 条（置顶 {} / 本仓 {}）| 累计复用 {} 次 | 预计节省 ~{} Token",
-                st.total_entries, st.pinned_count, st.repo_scoped_count, st.total_uses, st.estimated_tokens_saved
-            );
-        }
         "pet-float" => cmd_pet::handle_pet_float_cmd(&orch, &args)?,
-        "mcp-client" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("list");
-            match sub {
-                "import" => {
-                    let file = args.get(2).map(String::as_str).unwrap_or("");
-                    let raw = std::fs::read_to_string(file)?;
-                    match orch.import_external_mcp_json(&raw) {
-                        Ok(added) => println!("已导入 {} 个外部 MCP Server", added.len()),
-                        Err(e) => eprintln!("导入失败: {}", e),
-                    }
-                }
-                "probe" => {
-                    let id = args.get(2).map(String::as_str).unwrap_or("");
-                    match orch.probe_external_mcp(id) {
-                        Ok(u) => println!("MCP「{}」探测成功：{}", u.name, u.last_status),
-                        Err(e) => eprintln!("探测失败: {}", e),
-                    }
-                }
-                _ => {
-                    let list = orch.list_external_mcp_servers();
-                    println!("=== 外部 MCP Client ({} 个) ===", list.len());
-                    for s in list {
-                        println!("- [{}|{}] {} ({}) | {} 工具 | {}", s.id, s.mode.label_zh(), s.name, s.transport.label(), s.cached_tools.len(), s.last_status);
-                    }
-                }
-            }
-        }
-        "rules" => {
-            let rep = orch.evaluate_workspace_rules(&[]);
-            println!(
-                "=== 仓库原生规则引擎 (发现 {} 条 · 激活 {} 条 · ~{} tok / 预算 {} 字) ===",
-                rep.discovered.len(),
-                rep.active_count,
-                rep.estimated_tokens,
-                rep.budget_chars
-            );
-            for r in rep.discovered {
-                println!(
-                    "- [{}|{}] {} ({}) — {} 字",
-                    if r.active { "激活" } else { "待命" },
-                    r.trigger.label(),
-                    r.rel_path,
-                    r.source_format,
-                    r.char_count
-                );
-            }
-        }
-        "pr-draft" => {
-            let draft = orch.generate_workspace_pr_draft();
-            println!("# {}\n\n{}", draft.title, draft.body_markdown);
-        }
-        "role" => {
-            if let Some(target) = args.get(1) {
-                match orch.set_active_role_mode(target) {
-                    Ok(m) => println!("已切换角色模式：{} ({})", m.name, m.tagline),
-                    Err(e) => eprintln!("{}", e),
-                }
-            } else {
-                let cur = orch.active_role_mode();
-                println!("当前角色模式: {} ({})", cur.name, cur.tagline);
-                for m in orch.list_role_modes() {
-                    println!("- {:10} | {} | shell={} | read_only={} | globs={:?}", m.id, m.name, m.allow_shell, m.read_only, m.write_globs);
-                }
-            }
-        }
-        "arena" => {
-            let races = orch.list_arena_races();
-            let lb = orch.arena_leaderboard();
-            println!("=== 多模型同题赛马 Arena ({} 场) ===", races.len());
-            for r in races.iter().take(5) {
-                println!("- [{}] {} | A: {} vs B: {} | 胜者: {}", r.id, r.title, r.contender_a.model_label, r.contender_b.model_label, r.winner_slot.as_deref().unwrap_or("待裁定"));
-            }
-            if !lb.is_empty() {
-                println!("--- 本仓模型排行榜 ---");
-                for st in lb {
-                    println!("- {} | 胜率 {}% ({}/{}) | 平均 {} τ", st.model_label, st.win_rate_pct(), st.wins, st.races, st.avg_tau());
-                }
-            }
-        }
         "github" => cmd_knowledge::handle_github_cmd(&orch, &args).await?,
         "review" => cmd_knowledge::handle_review_cmd(&orch, &args),
-        "repomap" => {
-            let rm = orch.build_workspace_repo_map();
-            println!("=== 纯 Rust RepoMap ({} 扫描 / {} 收录 / {} 符号 / ~{} tok) ===", rm.files_scanned, rm.files_included, rm.symbols_extracted, rm.estimated_tokens);
-            println!("{}", rm.markdown);
-        }
         "memory" => cmd_knowledge::handle_memory_cmd(&orch, &args)?,
         "lens" => cmd_knowledge::handle_lens_cmd(&orch, &args)?,
         "wellness" => cmd_knowledge::handle_wellness_cmd(&orch, &args),
         "plugin" => cmd_plugin::handle_plugin_cmd(&orch, &args)?,
-        "vocab" => cmd_knowledge::handle_vocab_cmd(&orch, &args),
+        "vocab" => cmd_knowledge::handle_vocab_cmd(&orch, &args)?,
         _ => {
             eprintln!("未知子命令: `{}`", cmd);
             print_help();
@@ -927,4 +124,114 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cli_common::{
+        is_help_flag, parse_gateway_bind_args, parse_global_opts, parse_positive_i64,
+        parse_positive_u32, parse_positive_usize, parse_snooze_hours,
+    };
+    use std::path::PathBuf;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn global_opts_parse_state_dir_and_workspace_forms() {
+        let g = parse_global_opts(&vec_s(&[
+            "--state-dir", "/tmp/st", "-C", "/tmp/ws", "status",
+        ]))
+        .expect("should parse separate flags");
+        assert_eq!(g.state_dir, Some(PathBuf::from("/tmp/st")));
+        assert_eq!(g.workspace_dir, Some(PathBuf::from("/tmp/ws")));
+        assert_eq!(g.cmd_args, vec_s(&["status"]));
+
+        let g2 = parse_global_opts(&vec_s(&[
+            "--state-dir=/tmp/s2",
+            "--workspace=/tmp/w2",
+            "gateway",
+            "start",
+            "--port",
+            "17830",
+        ]))
+        .expect("should parse equals flags and preserve subcmd flags");
+        assert_eq!(g2.state_dir, Some(PathBuf::from("/tmp/s2")));
+        assert_eq!(g2.workspace_dir, Some(PathBuf::from("/tmp/w2")));
+        assert_eq!(g2.cmd_args, vec_s(&["gateway", "start", "--port", "17830"]));
+    }
+
+    #[test]
+    fn global_opts_reject_missing_values_and_unknown_flags() {
+        assert!(parse_global_opts(&vec_s(&["--state-dir"])).is_err());
+        assert!(parse_global_opts(&vec_s(&["-C"])).is_err());
+        assert!(parse_global_opts(&vec_s(&["--workspace="])).is_err());
+        assert!(parse_global_opts(&vec_s(&["--unknown-flag", "status"])).is_err());
+        // Help/version remain valid top-level flags
+        let h = parse_global_opts(&vec_s(&["--help"])).expect("help allowed");
+        assert_eq!(h.cmd_args, vec_s(&["--help"]));
+    }
+
+    #[test]
+    fn gateway_bind_parser_accepts_port_flags_and_rejects_invalid() {
+        assert_eq!(parse_gateway_bind_args(&[]).unwrap(), "127.0.0.1:17830");
+        assert_eq!(
+            parse_gateway_bind_args(&vec_s(&["--port", "19410"])).unwrap(),
+            "127.0.0.1:19410"
+        );
+        assert_eq!(
+            parse_gateway_bind_args(&vec_s(&["-p", "8080"])).unwrap(),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            parse_gateway_bind_args(&vec_s(&["--port=17831"])).unwrap(),
+            "127.0.0.1:17831"
+        );
+        assert_eq!(
+            parse_gateway_bind_args(&vec_s(&["18000"])).unwrap(),
+            "127.0.0.1:18000"
+        );
+        assert_eq!(
+            parse_gateway_bind_args(&vec_s(&["--bind", "127.0.0.1:18001"])).unwrap(),
+            "127.0.0.1:18001"
+        );
+        assert_eq!(
+            parse_gateway_bind_args(&vec_s(&["127.0.0.1:18002"])).unwrap(),
+            "127.0.0.1:18002"
+        );
+
+        assert!(parse_gateway_bind_args(&vec_s(&["--port"])).is_err());
+        assert!(parse_gateway_bind_args(&vec_s(&["--port", "0"])).is_err());
+        assert!(parse_gateway_bind_args(&vec_s(&["--port", "abc"])).is_err());
+        assert!(parse_gateway_bind_args(&vec_s(&["--port", "70000"])).is_err());
+        assert!(parse_gateway_bind_args(&vec_s(&["--bogus", "17830"])).is_err());
+        assert!(parse_gateway_bind_args(&vec_s(&["not-an-addr"])).is_err());
+    }
+
+    #[test]
+    fn numeric_and_snooze_validators_reject_invalid_inputs() {
+        assert_eq!(parse_positive_u32("3", "turn").unwrap(), 3);
+        assert!(parse_positive_u32("0", "turn").is_err());
+        assert!(parse_positive_u32("invalid", "turn").is_err());
+
+        assert_eq!(parse_positive_usize("12", "keep").unwrap(), 12);
+        assert!(parse_positive_usize("0", "keep").is_err());
+        assert!(parse_positive_usize("abc", "keep").is_err());
+
+        assert_eq!(parse_positive_i64("30", "mins").unwrap(), 30);
+        assert!(parse_positive_i64("-5", "mins").is_err());
+
+        assert_eq!(parse_snooze_hours("24h").unwrap(), 24);
+        assert_eq!(parse_snooze_hours("7d").unwrap(), 168);
+        assert_eq!(parse_snooze_hours("12").unwrap(), 12);
+        assert!(parse_snooze_hours("0h").is_err());
+        assert!(parse_snooze_hours("abc").is_err());
+        assert!(parse_snooze_hours("-3d").is_err());
+
+        assert!(is_help_flag("--help"));
+        assert!(is_help_flag("-h"));
+        assert!(is_help_flag("help"));
+        assert!(!is_help_flag("status"));
+    }
 }

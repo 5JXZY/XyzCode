@@ -12,8 +12,8 @@ pub mod shell;
 pub mod vision;
 
 pub use shell::{
-    execute_sandboxed_shell, execute_sandboxed_shell_with_secrets,
-    execute_sandboxed_shell_with_timeout,
+    execute_sandboxed_shell, execute_sandboxed_shell_with_env,
+    execute_sandboxed_shell_with_secrets, execute_sandboxed_shell_with_timeout,
 };
 pub use vision::{load_image_attachment, ImageAttachment};
 
@@ -115,6 +115,9 @@ pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String>
     } else {
         canonicalize_with_existing_ancestor(&clean_root.join(raw_trimmed))
     };
+    if let Some(fence_reason) = check_storage_privacy_fence(&candidate.to_string_lossy()) {
+        return Err(fence_reason);
+    }
     let rel = candidate
         .strip_prefix(&clean_root)
         .map_err(|_| format!("路径越界拦截：{} 超出工作区边界", raw))?
@@ -276,11 +279,11 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
             "type": "function",
             "function": {
                 "name": "desktop_clipboard",
-                "description": "读取或写入系统剪贴板文本（action: read | write）。",
+                "description": if read_only { "读取系统剪贴板文本（只读模式仅支持 action: read）。" } else { "读取或写入系统剪贴板文本（action: read | write）。" },
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["read", "write"] },
+                        "action": { "type": "string", "enum": if read_only { json!(["read"]) } else { json!(["read", "write"]) } },
                         "text": { "type": "string" }
                     },
                     "required": ["action"]
@@ -314,22 +317,6 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
         json!({
             "type": "function",
             "function": {
-                "name": "mcp_call",
-                "description": "调用已连接的外部 MCP Server 工具（先查看外部 MCP 清单或通过 use_pack(\"mcp:<id>\") 展开）。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "server_id": { "type": "string" },
-                        "tool_name": { "type": "string" },
-                        "arguments": { "type": "object" }
-                    },
-                    "required": ["server_id", "tool_name"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
                 "name": "update_steps",
                 "description": "向用户展示实时多步骤执行进度清单（XyzCode Live Checklist）。复杂任务分 3~8 步并在推进时实时更新状态。",
                 "parameters": {
@@ -351,7 +338,29 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
                 }
             }
         }),
-        json!({
+    ];
+
+    if !read_only || allow_shell {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "mcp_call",
+                "description": "调用已连接的外部 MCP Server 工具（先查看外部 MCP 清单或通过 use_pack(\"mcp:<id>\") 展开）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "server_id": { "type": "string" },
+                        "tool_name": { "type": "string" },
+                        "arguments": { "type": "object" }
+                    },
+                    "required": ["server_id", "tool_name"]
+                }
+            }
+        }));
+    }
+
+    if !read_only {
+        tools.push(json!({
             "type": "function",
             "function": {
                 "name": "create_artifact",
@@ -367,8 +376,8 @@ pub fn workspace_tool_schemas(read_only: bool, allow_shell: bool, allow_dispatch
                     "required": ["title", "content"]
                 }
             }
-        }),
-    ];
+        }));
+    }
 
     if allow_shell {
         tools.push(json!({
@@ -485,7 +494,12 @@ pub fn execute_workspace_tool(
         "browser_open" => browser::run_browser_open(args),
         "desktop_windows" => desktop::run_desktop_windows(),
         "desktop_screenshot" => desktop::run_desktop_screenshot(cwd, args),
-        "desktop_clipboard" => desktop::run_desktop_clipboard(args),
+        "desktop_clipboard" => {
+            if read_only && args.get("action").and_then(|v| v.as_str()) == Some("write") {
+                return err_outcome("当前只读边界禁止写入系统剪贴板。".into());
+            }
+            desktop::run_desktop_clipboard(args)
+        }
         "desktop_action" => {
             if !allow_shell {
                 return err_outcome("当前只读阶段禁止执行桌面交互操作。".into());

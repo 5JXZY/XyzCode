@@ -559,14 +559,10 @@ impl FocusDeckApp {
         let Some((spec, audit, raw_src)) = self.plugin_pending_risk.clone() else {
             return;
         };
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.plugin_pending_risk = None;
-            return;
-        }
 
         let vp = ctx.screen_rect();
-        let modal_w = (vp.width() - 96.0).clamp(520.0, 680.0);
-        let modal_h = (vp.height() - 96.0).clamp(400.0, 560.0);
+        let modal_w = (vp.width() - 96.0).clamp(580.0, 760.0);
+        let modal_h = (vp.height() - 96.0).clamp(430.0, 580.0);
         let mut close = false;
 
         // Subtle backdrop scrim
@@ -624,123 +620,154 @@ impl FocusDeckApp {
                         .inner_margin(Margin::same(16))
                         .show(ui, |ui| {
                             let content_w = modal_w - 32.0;
-                            ui.set_min_size(Vec2::new(content_w, modal_h - 32.0));
-                            ui.vertical(|ui| {
-                                ui.set_width(content_w);
-                                // Header
-                                ui.horizontal(|ui| {
-                                    let title = if is_high_risk {
-                                        "⛔ 高危插件安全预警（安装前确认）"
-                                    } else if is_unreviewed {
-                                        "⚠ 安全提醒：该插件未经官方审查"
-                                    } else {
-                                        "✓ 插件安全审计详情"
-                                    };
-                                    ui.label(RichText::new(title).color(banner_fg).strong().size(15.2));
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        if btn_ghost(ui, p, "×").clicked() {
-                                            close = true;
-                                        }
-                                    });
-                                });
-                                ui.add_space(8.0);
-
-                                // Alert Banner
-                                Frame::NONE
-                                    .fill(banner_bg)
-                                    .corner_radius(CornerRadius::same(10))
-                                    .stroke(Stroke::new(1.0_f32, banner_fg))
-                                    .inner_margin(Margin::symmetric(12, 9))
-                                    .show(ui, |ui| {
-                                        ui.set_width((content_w - 24.0).max(200.0));
-                                        ui.label(RichText::new(&audit.summary_zh).color(banner_fg).size(11.8));
-                                    });
-                                ui.add_space(10.0);
-
-                                // Plugin Metadata & Permissions
-                                Frame::NONE
-                                    .fill(p.card)
-                                    .corner_radius(CornerRadius::same(10))
-                                    .stroke(Stroke::new(1.0_f32, p.border))
-                                    .inner_margin(Margin::symmetric(12, 9))
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(RichText::new(&spec.name).color(p.fg).strong().size(13.0));
-                                            pill_badge(ui, p, spec.format.compat_badge(), Tone::Neutral);
-                                            pill_badge(
-                                                ui,
-                                                p,
-                                                &format!("风险评分 {}/100", audit.risk_score),
-                                                trust_tone(audit.trust_status),
-                                            );
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "生态来源：{} · 作者：{} · 版本：{}",
-                                                spec.source_ecosystem, spec.author, spec.version
-                                            ))
-                                            .color(p.fg_muted)
-                                            .size(11.0),
-                                        );
-                                        ui.add_space(5.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(RichText::new("申请权限：").color(p.fg_subtle).size(10.8));
-                                            for perm in &audit.requested_permissions {
-                                                pill_badge(ui, p, perm, Tone::Neutral);
-                                            }
-                                        });
-                                    });
-                                ui.add_space(8.0);
-
-                                // Detailed Audit Findings
-                                ui.label(
-                                    RichText::new(format!("静态安全审计明细 ({} 项)", audit.findings.len()))
-                                        .color(p.fg)
-                                        .strong()
-                                        .size(12.0),
-                                );
-                                ui.add_space(4.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("xyz_plugin_risk_findings_scroll")
-                                    .max_height((modal_h - 295.0).max(110.0))
-                                    .show(ui, |ui| {
-                                        if audit.findings.is_empty() {
-                                            ui.label(
-                                                RichText::new("✓ 未检测到危险命令、明文传输、未锁定供应链或提示词注入特征。")
-                                                    .color(p.success_fg)
-                                                    .size(11.5),
-                                            );
+                            let content_h = modal_h - 32.0;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(content_w, content_h),
+                                egui::Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_min_size(Vec2::new(content_w, content_h));
+                                    ui.set_max_width(content_w);
+                                    // Header (flush right to content_w)
+                                    ui.horizontal(|ui| {
+                                        let title = if is_high_risk {
+                                            "⛔ 高危插件安全预警（安装前确认）"
+                                        } else if is_unreviewed {
+                                            "⚠ 安全提醒：该插件未经官方审查"
                                         } else {
-                                            for f in &audit.findings {
-                                                let f_tone = match f.severity {
-                                                    FindingSeverity::Critical => Tone::Danger,
-                                                    FindingSeverity::Warn => Tone::Warning,
-                                                    FindingSeverity::Info => Tone::Neutral,
-                                                };
-                                                Frame::NONE
-                                                    .fill(p.card)
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .stroke(Stroke::new(1.0_f32, p.border))
-                                                    .inner_margin(Margin::symmetric(10, 7))
-                                                    .show(ui, |ui| {
-                                                        ui.set_width((content_w - 32.0).max(200.0));
-                                                        ui.horizontal(|ui| {
-                                                            pill_badge(ui, p, f.severity.label_zh(), f_tone);
-                                                            ui.label(RichText::new(&f.title).color(p.fg).strong().size(11.6));
-                                                        });
-                                                        ui.add_space(2.0);
-                                                        ui.label(RichText::new(&f.detail).color(p.fg_muted).size(10.8));
-                                                        ui.label(
-                                                            RichText::new(format!("安全建议：{}", f.mitigation))
-                                                                .color(p.fg_subtle)
-                                                                .size(10.4),
-                                                        );
-                                                    });
-                                                ui.add_space(5.0);
+                                            "✓ 插件安全审计详情"
+                                        };
+                                        ui.label(RichText::new(title).color(banner_fg).strong().size(15.2));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "×").clicked() {
+                                                close = true;
                                             }
-                                        }
+                                        });
                                     });
+                                    ui.add_space(8.0);
+
+                                    // Alert Banner (exact outer width == content_w!)
+                                    Frame::NONE
+                                        .fill(banner_bg)
+                                        .corner_radius(CornerRadius::same(10))
+                                        .stroke(Stroke::new(1.0_f32, banner_fg))
+                                        .inner_margin(Margin::symmetric(12, 9))
+                                        .show(ui, |ui| {
+                                            let w = (content_w - 24.0).max(200.0);
+                                            ui.set_width(w);
+                                            ui.set_max_width(w);
+                                            ui.add(egui::Label::new(RichText::new(&audit.summary_zh).color(banner_fg).size(11.8)).wrap());
+                                        });
+                                    ui.add_space(10.0);
+
+                                    // Plugin Metadata & Permissions (exact outer width == content_w; 3 pills/row never stretches!)
+                                    Frame::NONE
+                                        .fill(p.card)
+                                        .corner_radius(CornerRadius::same(10))
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .inner_margin(Margin::symmetric(12, 9))
+                                        .show(ui, |ui| {
+                                            let card_inner_w = (content_w - 24.0).max(200.0);
+                                            ui.set_width(card_inner_w);
+                                            ui.set_max_width(card_inner_w);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(RichText::new(&spec.name).color(p.fg).strong().size(13.0));
+                                                pill_badge(ui, p, spec.format.compat_badge(), Tone::Neutral);
+                                                pill_badge(
+                                                    ui,
+                                                    p,
+                                                    &format!("风险评分 {}/100", audit.risk_score),
+                                                    trust_tone(audit.trust_status),
+                                                );
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "生态来源：{} · 作者：{} · 版本：{}",
+                                                        spec.source_ecosystem, spec.author, spec.version
+                                                    ))
+                                                    .color(p.fg_muted)
+                                                    .size(11.0),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.add_space(5.0);
+                                            for (row_i, chunk) in audit.requested_permissions.chunks(3).enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    if row_i == 0 {
+                                                        ui.label(RichText::new("申请权限：").color(p.fg_subtle).size(10.8));
+                                                    } else {
+                                                        ui.add_space(58.0);
+                                                    }
+                                                    for perm in chunk {
+                                                        pill_badge(ui, p, perm, Tone::Neutral);
+                                                    }
+                                                });
+                                                if row_i + 1 < audit.requested_permissions.chunks(3).len() {
+                                                    ui.add_space(4.0);
+                                                }
+                                            }
+                                        });
+                                    ui.add_space(8.0);
+
+                                    // Detailed Audit Findings (exact outer width == content_w!)
+                                    ui.label(
+                                        RichText::new(format!("静态安全审计明细 ({} 项)", audit.findings.len()))
+                                            .color(p.fg)
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.add_space(4.0);
+                                    let findings_h = (ui.available_height() - 48.0).max(110.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("xyz_plugin_risk_findings_scroll")
+                                        .auto_shrink([false, false])
+                                        .max_height(findings_h)
+                                        .show(ui, |ui| {
+                                            ui.set_width(content_w);
+                                            ui.set_max_width(content_w);
+                                            if audit.findings.is_empty() {
+                                                ui.label(
+                                                    RichText::new("✓ 未检测到危险命令、明文传输、未锁定供应链或提示词注入特征。")
+                                                        .color(p.success_fg)
+                                                        .size(11.5),
+                                                );
+                                            } else {
+                                                let finding_inner_w = (content_w - 20.0).max(200.0);
+                                                for f in &audit.findings {
+                                                    let f_tone = match f.severity {
+                                                        FindingSeverity::Critical => Tone::Danger,
+                                                        FindingSeverity::Warn => Tone::Warning,
+                                                        FindingSeverity::Info => Tone::Neutral,
+                                                    };
+                                                    Frame::NONE
+                                                        .fill(p.card)
+                                                        .corner_radius(CornerRadius::same(8))
+                                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                                        .inner_margin(Margin::symmetric(10, 7))
+                                                        .show(ui, |ui| {
+                                                            ui.set_width(finding_inner_w);
+                                                            ui.set_max_width(finding_inner_w);
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                pill_badge(ui, p, f.severity.label_zh(), f_tone);
+                                                                ui.label(RichText::new(&f.title).color(p.fg).strong().size(11.6));
+                                                            });
+                                                            ui.add_space(2.0);
+                                                            ui.add(egui::Label::new(RichText::new(&f.detail).color(p.fg_muted).size(10.8)).wrap());
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(format!("安全建议：{}", f.mitigation))
+                                                                        .color(p.fg_subtle)
+                                                                        .size(10.4),
+                                                                )
+                                                                .wrap(),
+                                                            );
+                                                        });
+                                                    ui.add_space(5.0);
+                                                }
+                                            }
+                                        });
 
                                 ui.add_space(8.0);
                                 hairline_divider(ui, p);

@@ -170,14 +170,6 @@ impl FocusStore {
                 updated_at TEXT NOT NULL
             );
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS context_bank_fts USING fts5(
-                entry_id UNINDEXED,
-                shortcut,
-                title,
-                content,
-                tokenize='unicode61'
-            );
-
             CREATE TABLE IF NOT EXISTS habit_phrases (
                 phrase_key TEXT PRIMARY KEY,
                 phrase TEXT NOT NULL,
@@ -332,8 +324,30 @@ impl FocusStore {
         })
     }
 
+    /// Unified poison-safe SQLite lock helper (zero `.unwrap()` in production!).
+    fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Storage-level Read-Only Knowledge Bank write guard.
+    fn ensure_bank_writable(&self, bank_id: &str) -> Result<()> {
+        let conn = self.lock_conn();
+        let is_ro: i64 = conn
+            .query_row(
+                "SELECT read_only FROM memory_banks WHERE bank_id = ?1",
+                params![bank_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if is_ro != 0 {
+            anyhow::bail!("只读标准知识库 '{}' 禁止写入或修改", bank_id);
+        }
+        Ok(())
+    }
+
     pub fn get_meta(&self, key: &str) -> Option<String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
             .optional()
             .ok()
@@ -341,7 +355,7 @@ impl FocusStore {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, value],
@@ -362,30 +376,19 @@ impl FocusStore {
     // ---- Durable Command Idempotency (Failure #14 defense) ----
 
     pub fn claim_command(&self, command_id: &str, kind: &str) -> bool {
-        let conn = self.conn.lock().unwrap();
-        let existing: Option<String> = conn
-            .query_row(
-                "SELECT status FROM command_receipts WHERE command_id = ?1",
-                params![command_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        if existing.is_some() {
-            return false;
-        }
-        let _ = conn.execute(
-            "INSERT INTO command_receipts(command_id, kind, status, created_at) VALUES(?1, ?2, 'accepted', ?3)",
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT OR IGNORE INTO command_receipts(command_id, kind, status, created_at) VALUES(?1, ?2, 'accepted', ?3)",
             params![command_id, kind, Utc::now().to_rfc3339()],
-        );
-        true
+        )
+        .map(|rows| rows == 1)
+        .unwrap_or(false)
     }
 
     // ---- BYOK Providers ----
 
     pub fn upsert_provider(&self, p: &ProviderConfig) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         if p.is_default {
             conn.execute("UPDATE providers SET is_default = 0", [])?;
             // Also sync json flags on other providers
@@ -414,7 +417,7 @@ impl FocusStore {
     }
 
     pub fn list_providers(&self) -> Vec<ProviderConfig> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM providers ORDER BY is_default DESC, updated_at DESC") else {
             return vec![];
         };
@@ -435,7 +438,7 @@ impl FocusStore {
     }
 
     pub fn delete_provider(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM providers WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -443,7 +446,7 @@ impl FocusStore {
     // ---- Permanent Continuous Chat + SQLite FTS5 Verbatim Recall ----
 
     pub fn next_turn(&self, session_id: &str) -> u32 {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mx: u32 = conn
             .query_row(
                 "SELECT COALESCE(MAX(turn), 0) FROM chat_messages WHERE session_id = ?1",
@@ -455,7 +458,7 @@ impl FocusStore {
     }
 
     pub fn append_message(&self, msg: &ChatMessage) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let raw = serde_json::to_string(msg)?;
         conn.execute(
             "INSERT INTO chat_messages(id, session_id, turn, role, content, compacted, json, created_at)
@@ -483,7 +486,7 @@ impl FocusStore {
     }
 
     pub fn list_messages(&self, session_id: &str, only_active: bool, limit: usize) -> Vec<ChatMessage> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let sql = if only_active {
             "SELECT json FROM (SELECT json, turn, created_at FROM chat_messages WHERE session_id = ?1 AND compacted = 0 ORDER BY turn DESC, created_at DESC LIMIT ?2) ORDER BY turn ASC, created_at ASC"
         } else {
@@ -500,7 +503,7 @@ impl FocusStore {
     }
 
     pub fn count_messages(&self, session_id: &str) -> usize {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.query_row(
             "SELECT COUNT(*) FROM chat_messages WHERE session_id = ?1",
             params![session_id],
@@ -511,7 +514,7 @@ impl FocusStore {
     }
 
     pub fn soft_compact(&self, session_id: &str, keep_recent_turns: u32) -> usize {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let max_turn: u32 = conn
             .query_row(
                 "SELECT COALESCE(MAX(turn), 0) FROM chat_messages WHERE session_id = ?1",
@@ -559,7 +562,7 @@ impl FocusStore {
         if q.is_empty() {
             return vec![];
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let fts_expr: String = q
             .split_whitespace()
             .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
@@ -641,7 +644,7 @@ impl FocusStore {
     // ---- Tasks ----
 
     pub fn save_task(&self, task: &Task) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO tasks(id, status, json, updated_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET status=excluded.status, json=excluded.json, updated_at=excluded.updated_at",
@@ -651,7 +654,7 @@ impl FocusStore {
     }
 
     pub fn get_task(&self, id: &str) -> Option<Task> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.query_row("SELECT json FROM tasks WHERE id = ?1", params![id], |r| r.get::<_, String>(0))
             .optional()
             .ok()
@@ -660,7 +663,7 @@ impl FocusStore {
     }
 
     pub fn list_tasks(&self) -> Vec<Task> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM tasks ORDER BY updated_at DESC LIMIT 120") else {
             return vec![];
         };
@@ -676,7 +679,7 @@ impl FocusStore {
     // ---- Outbox L2 ----
 
     pub fn save_outbox(&self, item: &OutboxItem) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let lvl = match item.level {
             OutboxLevel::L0 => "L0",
             OutboxLevel::L1 => "L1",
@@ -691,7 +694,7 @@ impl FocusStore {
     }
 
     pub fn get_outbox(&self, id: &str) -> Option<OutboxItem> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.query_row("SELECT json FROM outbox_items WHERE id = ?1", params![id], |r| r.get::<_, String>(0))
             .optional()
             .ok()
@@ -700,7 +703,7 @@ impl FocusStore {
     }
 
     pub fn list_outbox(&self, unread_only: bool) -> Vec<OutboxItem> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let sql = if unread_only {
             "SELECT json FROM outbox_items WHERE status = 'unread' ORDER BY updated_at DESC LIMIT 80"
         } else {
@@ -719,7 +722,7 @@ impl FocusStore {
     // ---- 70/30 Ledger (with Decay hit tracking) ----
 
     pub fn save_ledger(&self, entry: &LedgerEntry) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO ledger_entries(id, status, json, created_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET status=excluded.status, json=excluded.json",
@@ -729,7 +732,7 @@ impl FocusStore {
     }
 
     pub fn list_ledger(&self, active_only: bool) -> Vec<LedgerEntry> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let sql = if active_only {
             "SELECT json FROM ledger_entries WHERE status = 'active' ORDER BY created_at DESC LIMIT 100"
         } else {
@@ -755,7 +758,7 @@ impl FocusStore {
             return;
         }
         let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let rows: Vec<(String, String)> = conn
             .prepare("SELECT id, json FROM ledger_entries WHERE status = 'active'")
             .ok()
@@ -766,29 +769,30 @@ impl FocusStore {
             })
             .unwrap_or_default();
         let now = Utc::now().to_rfc3339();
-        let _ = conn.execute_batch("BEGIN IMMEDIATE;");
-        for (id, raw) in rows {
-            if !id_set.contains(id.as_str()) {
-                continue;
-            }
-            if let Ok(mut e) = serde_json::from_str::<LedgerEntry>(&raw) {
-                e.hit_count += 1;
-                e.last_hit_at = Some(now.clone());
-                if let Ok(updated) = serde_json::to_string(&e) {
-                    let _ = conn.execute(
-                        "UPDATE ledger_entries SET json = ?1 WHERE id = ?2",
-                        params![updated, id],
-                    );
+        if let Ok(tx) = conn.unchecked_transaction() {
+            for (id, raw) in rows {
+                if !id_set.contains(id.as_str()) {
+                    continue;
+                }
+                if let Ok(mut e) = serde_json::from_str::<LedgerEntry>(&raw) {
+                    e.hit_count += 1;
+                    e.last_hit_at = Some(now.clone());
+                    if let Ok(updated) = serde_json::to_string(&e) {
+                        let _ = tx.execute(
+                            "UPDATE ledger_entries SET json = ?1 WHERE id = ?2",
+                            params![updated, id],
+                        );
+                    }
                 }
             }
+            let _ = tx.commit();
         }
-        let _ = conn.execute_batch("COMMIT;");
     }
 
     // ---- Dead-End Negative Samples ----
 
     pub fn save_dead_end(&self, entry: &DeadEndEntry) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO dead_ends(id, cwd, json, created_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET json=excluded.json",
@@ -798,7 +802,7 @@ impl FocusStore {
     }
 
     pub fn list_dead_ends(&self) -> Vec<DeadEndEntry> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM dead_ends ORDER BY created_at DESC LIMIT 100") else {
             return vec![];
         };
@@ -812,7 +816,7 @@ impl FocusStore {
     }
 
     pub fn delete_dead_end(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM dead_ends WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -820,7 +824,7 @@ impl FocusStore {
     // ---- Hidden Git Checkpoints ----
 
     pub fn add_checkpoint(&self, ckpt: &GitCheckpoint) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO git_checkpoints(id, task_id, turn, json, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
             params![ckpt.id, ckpt.task_id, ckpt.turn, serde_json::to_string(ckpt)?, ckpt.created_at],
@@ -829,7 +833,7 @@ impl FocusStore {
     }
 
     pub fn list_checkpoints(&self, task_id: Option<&str>) -> Vec<GitCheckpoint> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let sql = if task_id.is_some() {
             "SELECT json FROM git_checkpoints WHERE task_id = ?1 ORDER BY turn DESC, created_at DESC LIMIT 40"
         } else {
@@ -857,7 +861,7 @@ impl FocusStore {
     }
 
     pub fn toggle_checkpoint_pin(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Some(raw) = conn
             .query_row("SELECT json FROM git_checkpoints WHERE id = ?1", params![id], |r| r.get::<_, String>(0))
             .optional()?
@@ -874,7 +878,7 @@ impl FocusStore {
     }
 
     pub fn delete_checkpoints_by_ids(&self, ids: &[String]) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mut count = 0usize;
         for id in ids {
             count += conn.execute("DELETE FROM git_checkpoints WHERE id = ?1", params![id])?;
@@ -939,7 +943,7 @@ impl FocusStore {
     }
 
     pub fn compute_decoupled_telemetry(&self) -> DecoupledTelemetry {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let fs_direct_calls: u64 = conn
             .query_row("SELECT COUNT(*) FROM compute_telemetry WHERE kind = 'fs_direct'", [], |r| r.get::<_, i64>(0))
             .unwrap_or(0)
@@ -992,7 +996,7 @@ impl FocusStore {
     // ---- 5-Minute Execution Traces & L5 Proposals ----
 
     pub fn add_trace(&self, tr: &TaskTrace) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO task_traces(id, task_id, json, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![tr.id, tr.task_id, serde_json::to_string(tr)?, tr.created_at],
@@ -1001,7 +1005,7 @@ impl FocusStore {
     }
 
     pub fn list_traces(&self, limit: usize) -> Vec<TaskTrace> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM task_traces ORDER BY created_at DESC LIMIT ?1") else {
             return vec![];
         };
@@ -1015,7 +1019,7 @@ impl FocusStore {
     }
 
     pub fn save_l5_proposal(&self, p: &L5Proposal) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO l5_proposals(id, status, json, created_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET status=excluded.status, json=excluded.json",
@@ -1025,7 +1029,7 @@ impl FocusStore {
     }
 
     pub fn list_l5_proposals(&self) -> Vec<L5Proposal> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM l5_proposals ORDER BY created_at DESC LIMIT 30") else {
             return vec![];
         };
@@ -1041,7 +1045,7 @@ impl FocusStore {
     // ---- Custom Workflows & Notification Channels ----
 
     pub fn save_workflow(&self, wf: &CustomWorkflow) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO custom_workflows(id, json, created_at) VALUES(?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET json=excluded.json",
@@ -1051,7 +1055,7 @@ impl FocusStore {
     }
 
     pub fn list_workflows(&self) -> Vec<CustomWorkflow> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM custom_workflows ORDER BY created_at DESC LIMIT 60") else {
             return vec![];
         };
@@ -1065,13 +1069,13 @@ impl FocusStore {
     }
 
     pub fn delete_workflow(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM custom_workflows WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     pub fn save_notify_channel(&self, ch: &NotifyChannelConfig) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO notify_channels(id, json, created_at) VALUES(?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET json=excluded.json",
@@ -1081,7 +1085,7 @@ impl FocusStore {
     }
 
     pub fn list_notify_channels(&self) -> Vec<NotifyChannelConfig> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare("SELECT json FROM notify_channels ORDER BY created_at DESC LIMIT 40") else {
             return vec![];
         };
@@ -1095,7 +1099,7 @@ impl FocusStore {
     }
 
     pub fn delete_notify_channel(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -1103,7 +1107,7 @@ impl FocusStore {
     // ---- Context Bank (SQLite WAL + FTS5 + 0-Token Habit Phrases) ----
 
     pub fn upsert_bank_entry(&self, entry: &BankEntry) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let raw = serde_json::to_string(entry)?;
         conn.execute(
             "INSERT INTO context_bank(id, shortcut, pinned, use_count, json, updated_at)
@@ -1118,16 +1122,11 @@ impl FocusStore {
                 entry.updated_at
             ],
         )?;
-        conn.execute("DELETE FROM context_bank_fts WHERE entry_id = ?1", params![entry.id])?;
-        conn.execute(
-            "INSERT INTO context_bank_fts(entry_id, shortcut, title, content) VALUES(?1, ?2, ?3, ?4)",
-            params![entry.id, entry.shortcut, entry.title, entry.content],
-        )?;
         Ok(())
     }
 
     pub fn list_bank_entries(&self) -> Vec<BankEntry> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT json FROM context_bank ORDER BY pinned DESC, use_count DESC, updated_at DESC LIMIT 200",
         ) else {
@@ -1143,9 +1142,8 @@ impl FocusStore {
     }
 
     pub fn delete_bank_entry(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM context_bank WHERE id = ?1", params![id])?;
-        conn.execute("DELETE FROM context_bank_fts WHERE entry_id = ?1", params![id])?;
         Ok(())
     }
 
@@ -1169,7 +1167,7 @@ impl FocusStore {
             return;
         }
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let _ = conn.execute(
             "INSERT INTO habit_phrases(phrase_key, phrase, count, dismissed, last_seen_at)
              VALUES(?1, ?2, 1, 0, ?3)
@@ -1179,7 +1177,7 @@ impl FocusStore {
     }
 
     pub fn list_habit_candidates(&self, min_count: u32) -> Vec<HabitCandidate> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT phrase, count, last_seen_at FROM habit_phrases WHERE dismissed = 0 AND count >= ?1 ORDER BY count DESC, last_seen_at DESC LIMIT 8",
         ) else {
@@ -1205,7 +1203,7 @@ impl FocusStore {
 
     pub fn dismiss_habit_phrase(&self, phrase: &str) -> Result<()> {
         let key = phrase.trim().to_lowercase();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("UPDATE habit_phrases SET dismissed = 1 WHERE phrase_key = ?1", params![key])?;
         Ok(())
     }
@@ -1213,7 +1211,7 @@ impl FocusStore {
     // ---- Task Oracle Speculative Next-Move Queue ----
 
     pub fn save_speculative_move(&self, mv: &SpeculativeMove) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO speculative_moves(id, target_id, step_order, status, json, updated_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)
@@ -1231,7 +1229,7 @@ impl FocusStore {
     }
 
     pub fn list_speculative_moves(&self, target_id: Option<&str>) -> Vec<SpeculativeMove> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let rows: Vec<String> = if let Some(tid) = target_id {
             let Ok(mut stmt) = conn.prepare(
                 "SELECT json FROM speculative_moves WHERE target_id = ?1 ORDER BY step_order ASC, updated_at ASC LIMIT 40",
@@ -1263,7 +1261,7 @@ impl FocusStore {
     }
 
     pub fn delete_speculative_move(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM speculative_moves WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -1303,7 +1301,7 @@ impl FocusStore {
             updated_at: now.clone(),
         };
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             conn.execute(
                 "INSERT INTO memory_banks(bank_id, generation_id, read_only, json, updated_at) VALUES(?1, ?2, ?3, ?4, ?5)",
                 params![bank_id, gen_id, if read_only { 1 } else { 0 }, serde_json::to_string(&meta)?, now],
@@ -1331,7 +1329,7 @@ impl FocusStore {
     }
 
     pub fn get_memory_bank(&self, bank_id: &str) -> Option<MemoryBankMeta> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM memory_banks WHERE bank_id = ?1",
@@ -1345,7 +1343,7 @@ impl FocusStore {
     }
 
     pub fn list_memory_banks(&self) -> Vec<MemoryBankMeta> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) =
             conn.prepare("SELECT json FROM memory_banks ORDER BY read_only DESC, updated_at DESC")
         else {
@@ -1364,7 +1362,7 @@ impl FocusStore {
         if let Some(mut meta) = self.get_memory_bank(bank_id) {
             meta.read_only = read_only;
             meta.updated_at = Utc::now().to_rfc3339();
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             conn.execute(
                 "UPDATE memory_banks SET read_only = ?2, json = ?3, updated_at = ?4 WHERE bank_id = ?1",
                 params![bank_id, if read_only { 1 } else { 0 }, serde_json::to_string(&meta)?, meta.updated_at],
@@ -1373,28 +1371,31 @@ impl FocusStore {
         Ok(())
     }
 
-    /// Deletes a bank and all its data (any in-flight background job holding an older `generation_id`
-    /// will immediately fail `assert_bank_generation` instead of resurrecting ghost rows!).
+    /// Deletes a bank and all its data atomically (any in-flight background job holding an older
+    /// `generation_id` will immediately fail `assert_bank_generation` instead of resurrecting ghost rows!).
     pub fn delete_memory_bank(&self, bank_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM memory_units_fts WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM memory_edges WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM archived_causal_links WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute(
+        self.ensure_bank_writable(bank_id)?;
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM memory_units_fts WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_edges WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM archived_causal_links WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute(
             "DELETE FROM memory_unit_entities WHERE unit_id IN (SELECT id FROM memory_units WHERE bank_id = ?1)",
             params![bank_id],
         )?;
-        conn.execute("DELETE FROM memory_entity_aliases WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM memory_entities WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM memory_observations WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM memory_units WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM bank_directives WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute(
+        tx.execute("DELETE FROM memory_entity_aliases WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_entities WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_observations WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_units WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM bank_directives WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute(
             "DELETE FROM living_page_history WHERE page_id IN (SELECT id FROM living_pages WHERE bank_id = ?1)",
             params![bank_id],
         )?;
-        conn.execute("DELETE FROM living_pages WHERE bank_id = ?1", params![bank_id])?;
-        conn.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM living_pages WHERE bank_id = ?1", params![bank_id])?;
+        tx.execute("DELETE FROM memory_banks WHERE bank_id = ?1", params![bank_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1463,7 +1464,7 @@ impl FocusStore {
         // reinforce its `proof_count` instead of inserting duplicate rows!
         // IMPORTANT: drop the `conn` MutexGuard BEFORE calling `self.list_memory_units` (no re-entrant lock!).
         let existing_dup_id: Option<String> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             let dup_id: Option<String> = conn
                 .query_row(
                     "SELECT id FROM memory_units WHERE bank_id = ?1 AND fact_type = ?2 AND content = ?3 AND status = 'live' LIMIT 1",
@@ -1520,7 +1521,7 @@ impl FocusStore {
         };
 
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             conn.execute(
                 "INSERT INTO memory_units(
                     id, bank_id, fact_type, content, context, tags_json,
@@ -1563,7 +1564,7 @@ impl FocusStore {
         }
         // Connect co-occurring units sharing an entity (graph arm!)
         if !linked_entity_ids.is_empty() {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             for eid in &linked_entity_ids {
                 if let Ok(mut stmt) = conn.prepare(
                     "SELECT unit_id FROM memory_unit_entities WHERE entity_id = ?1 AND unit_id != ?2 LIMIT 6",
@@ -1647,7 +1648,7 @@ impl FocusStore {
         if link.from_unit_id == link.to_unit_id {
             return Ok(()); // Double-guard against self-loops
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO memory_edges(src_id, dst_id, bank_id, link_type, weight, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)
@@ -1665,7 +1666,7 @@ impl FocusStore {
     }
 
     pub fn list_memory_edges(&self, bank_id: &str) -> Vec<CausalLinkDescriptor> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT src_id, dst_id, link_type, weight FROM memory_edges WHERE bank_id = ?1 LIMIT 400",
         ) else {
@@ -1693,7 +1694,7 @@ impl FocusStore {
     pub fn retract_memory_unit(&self, unit_id: &str) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
         let bank_id: String = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             let bid: Option<String> = conn
                 .query_row(
                     "SELECT bank_id FROM memory_units WHERE id = ?1",
@@ -1802,7 +1803,7 @@ impl FocusStore {
     pub fn restore_memory_unit(&self, unit_id: &str) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
         let (bank_id, content, restored_links): (String, String, usize) = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             let row: Option<(String, String, String, String)> = conn
                 .query_row(
                     "SELECT bank_id, content, context, status FROM memory_units WHERE id = ?1",
@@ -1884,7 +1885,7 @@ impl FocusStore {
     }
 
     pub fn live_memory_id_set(&self, bank_id: &str) -> std::collections::HashSet<String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mut set = std::collections::HashSet::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT id FROM memory_units WHERE bank_id = ?1 AND status = 'live'",
@@ -1904,7 +1905,7 @@ impl FocusStore {
     }
 
     pub fn list_memory_units(&self, bank_id: &str, limit: usize) -> Vec<MemoryUnit> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, bank_id, fact_type, content, context, tags_json, occurred_start, occurred_end,
                     mentioned_at, source_session_id, source_turn, confidence, proof_count, generation_id,
@@ -1996,15 +1997,17 @@ impl FocusStore {
         let query_terms = extract_multilingual_terms(query);
         let selective_terms = select_idf_selective_terms(&query_terms, &doc_freqs, 6, 0.65);
 
-        // --- Arm 1: IDF-Selective BM25 / FTS5 ---
+        // --- Arm 1: IDF-Selective BM25 / FTS5 (+ CJK substring/TF-IDF fallback because `unicode61`
+        // treats unspaced Chinese clauses as single tokens and misses 2-gram queries!) ---
         let mut bm25_arm = Vec::new();
+        let mut bm25_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         if !selective_terms.is_empty() {
             let fts_query = selective_terms
                 .iter()
                 .map(|t| format!("\"{}\"", t.replace('"', "")))
                 .collect::<Vec<_>>()
                 .join(" OR ");
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT unit_id, bm25(memory_units_fts) AS rank_score
                  FROM memory_units_fts
@@ -2015,7 +2018,7 @@ impl FocusStore {
                     Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
                 }) {
                     for (uid, raw_bm25) in rows.flatten() {
-                        if by_id.contains_key(&uid) {
+                        if by_id.contains_key(&uid) && bm25_seen.insert(uid.clone()) {
                             bm25_arm.push(ArmCandidate {
                                 unit_id: uid,
                                 arm: RetrievalArm::Bm25,
@@ -2023,6 +2026,39 @@ impl FocusStore {
                             });
                         }
                     }
+                }
+            }
+            drop(conn);
+
+            // CJK-aware IDF-weighted lexical fallback for continuous Chinese phrases missed by `unicode61`
+            let has_cjk_term = selective_terms
+                .iter()
+                .any(|t| t.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)));
+            if bm25_arm.is_empty() || has_cjk_term {
+                let mut cjk_scored: Vec<(String, f64)> = Vec::new();
+                for u in &scoped {
+                    if bm25_seen.contains(&u.id) {
+                        continue;
+                    }
+                    let hay = format!("{} {}", u.content, u.context).to_lowercase();
+                    let mut score = 0.0f64;
+                    for term in &selective_terms {
+                        if hay.contains(term.as_str()) {
+                            let df = doc_freqs.get(term).copied().unwrap_or(0.05).clamp(0.01, 1.0);
+                            score += (1.0 / df).ln_1p();
+                        }
+                    }
+                    if score > 0.0 {
+                        cjk_scored.push((u.id.clone(), score));
+                    }
+                }
+                cjk_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                for (uid, sc) in cjk_scored.into_iter().take(40usize.saturating_sub(bm25_arm.len())) {
+                    bm25_arm.push(ArmCandidate {
+                        unit_id: uid,
+                        arm: RetrievalArm::Bm25,
+                        raw_score: sc,
+                    });
                 }
             }
         }
@@ -2211,7 +2247,7 @@ impl FocusStore {
     // ---- Observations ----
 
     pub fn upsert_observation(&self, obs: &MemoryObservation) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO memory_observations(
                 id, bank_id, claim, proof_count, confidence, evidence_json, tags_json,
@@ -2239,7 +2275,7 @@ impl FocusStore {
     }
 
     pub fn list_observations(&self, bank_id: &str) -> Vec<MemoryObservation> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, bank_id, claim, proof_count, confidence, evidence_json, tags_json,
                     last_mentioned_at, retracted_at, updated_at
@@ -2273,7 +2309,7 @@ impl FocusStore {
 
     pub fn reinforce_observation(&self, obs_id: &str, quote: EvidenceQuote) -> Result<()> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let row: Option<(u32, f64, String)> = conn
             .query_row(
                 "SELECT proof_count, confidence, evidence_json FROM memory_observations WHERE id = ?1",
@@ -2305,7 +2341,7 @@ impl FocusStore {
         quote: EvidenceQuote,
     ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let row: Option<(f64, String)> = conn
             .query_row(
                 "SELECT confidence, evidence_json FROM memory_observations WHERE id = ?1",
@@ -2347,7 +2383,7 @@ impl FocusStore {
         let trimmed = name.trim();
         let lower = trimmed.to_lowercase();
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         // Check alias map first so `rust-lang` resolves straight to canonical `Rust`
         let resolved: Option<String> = conn
             .query_row(
@@ -2398,7 +2434,7 @@ impl FocusStore {
     }
 
     pub fn list_entities(&self, bank_id: &str) -> Vec<MemoryEntity> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, bank_id, canonical_name, label, mention_count FROM memory_entities
              WHERE bank_id = ?1 ORDER BY mention_count DESC LIMIT 80",
@@ -2447,8 +2483,9 @@ impl FocusStore {
         if source_entity_id == target_entity_id {
             return Ok(());
         }
+        self.ensure_bank_writable(bank_id)?;
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let src_name: Option<String> = conn
             .query_row(
                 "SELECT canonical_name FROM memory_entities WHERE id = ?1 AND bank_id = ?2",
@@ -2493,7 +2530,8 @@ impl FocusStore {
     // ---- Hard Directives ----
 
     pub fn upsert_directive(&self, d: &BankDirective) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        self.ensure_bank_writable(&d.bank_id)?;
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO bank_directives(id, bank_id, priority, enabled, json, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)
@@ -2511,7 +2549,7 @@ impl FocusStore {
     }
 
     pub fn list_directives(&self, bank_id: &str) -> Vec<BankDirective> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT json FROM bank_directives WHERE bank_id = ?1 ORDER BY priority DESC, created_at ASC",
         ) else {
@@ -2527,7 +2565,19 @@ impl FocusStore {
     }
 
     pub fn delete_directive(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let bank_id: Option<String> = {
+            let conn = self.lock_conn();
+            conn.query_row(
+                "SELECT bank_id FROM bank_directives WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        if let Some(bid) = bank_id {
+            self.ensure_bank_writable(&bid)?;
+        }
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM bank_directives WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -2539,7 +2589,7 @@ impl FocusStore {
         page: &LivingPage,
         prev_snapshot: Option<(&str, &str)>,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         if let Some((prev_content, note)) = prev_snapshot {
             let _ = conn.execute(
                 "INSERT INTO living_page_history(page_id, version, previous_content, change_note, changed_at)
@@ -2550,14 +2600,14 @@ impl FocusStore {
         conn.execute(
             "INSERT INTO living_pages(id, bank_id, slug, json, updated_at)
              VALUES(?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
+             ON CONFLICT(bank_id, slug) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
             params![page.id, page.bank_id, page.slug, serde_json::to_string(page)?, page.updated_at],
         )?;
         Ok(())
     }
 
     pub fn list_living_pages(&self, bank_id: &str) -> Vec<LivingPage> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT json FROM living_pages WHERE bank_id = ?1 ORDER BY slug ASC",
         ) else {
@@ -2573,7 +2623,7 @@ impl FocusStore {
     }
 
     pub fn list_living_page_history(&self, page_id: &str) -> Vec<LivingPageRevision> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, page_id, version, previous_content, change_note, changed_at
              FROM living_page_history WHERE page_id = ?1 ORDER BY id DESC LIMIT 20",
@@ -2599,6 +2649,7 @@ impl FocusStore {
 
     /// Deterministically refreshes all Living Pages in a bank within hard `max_tokens` budgets.
     pub fn refresh_living_pages(&self, bank_id: &str, note: &str) -> Result<usize> {
+        self.ensure_bank_writable(bank_id)?;
         let units = self.list_memory_units(bank_id, 200);
         let obs = self.list_observations(bank_id);
         let pages = self.list_living_pages(bank_id);
@@ -2622,10 +2673,11 @@ impl FocusStore {
 
     /// Promotes verified branch-scoped memories (`branch:<name>`) into `scope:main` upon PR/Cockpit approval!
     pub fn merge_branch_memories_to_main(&self, bank_id: &str, branch_tag: &str) -> Result<usize> {
+        self.ensure_bank_writable(bank_id)?;
         let units = self.list_memory_units(bank_id, 300);
         let now = Utc::now().to_rfc3339();
         let mut promoted = 0usize;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         for mut u in units {
             if u.tags.iter().any(|t| t == branch_tag) && !u.tags.iter().any(|t| t == "scope:main") {
                 u.tags.push("scope:main".to_string());
@@ -2696,16 +2748,16 @@ impl FocusStore {
         meta.bank_id = new_bank_id.clone();
         meta.generation_id = format!("gen_{}", &uuid::Uuid::new_v4().to_string()[..8]);
         meta.updated_at = now.clone();
+        let final_read_only = meta.read_only;
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             conn.execute(
                 "INSERT INTO memory_banks(bank_id, generation_id, read_only, json, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(bank_id) DO UPDATE SET generation_id=excluded.generation_id, read_only=excluded.read_only, json=excluded.json, updated_at=excluded.updated_at",
+                 VALUES(?1, ?2, 0, ?3, ?4)
+                 ON CONFLICT(bank_id) DO UPDATE SET generation_id=excluded.generation_id, read_only=0, json=excluded.json, updated_at=excluded.updated_at",
                 params![
                     meta.bank_id,
                     meta.generation_id,
-                    if meta.read_only { 1 } else { 0 },
                     serde_json::to_string(&meta)?,
                     now
                 ],
@@ -2728,7 +2780,7 @@ impl FocusStore {
         }
         // Also restore exported canonical entities + aliases (previously dropped on `.xyzbrain` import!)
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             for e in safe.entities {
                 let eid = format!("ent_{}", &uuid::Uuid::new_v4().to_string()[..8]);
                 let _ = conn.execute(
@@ -2757,6 +2809,12 @@ impl FocusStore {
                     }
                 }
             }
+            if final_read_only {
+                let _ = conn.execute(
+                    "UPDATE memory_banks SET read_only = 1 WHERE bank_id = ?1",
+                    params![new_bank_id],
+                );
+            }
         }
         Ok(meta)
     }
@@ -2767,7 +2825,7 @@ impl FocusStore {
         &self,
         snap: &crate::hybrid_review::ReviewSessionSnapshot,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO review_sessions(id, workspace, rule_sha, json, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5)
@@ -2788,7 +2846,7 @@ impl FocusStore {
         workspace: Option<&str>,
         limit: usize,
     ) -> Vec<crate::hybrid_review::ReviewSessionSnapshot> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let rows: Vec<String> = if let Some(ws) = workspace {
             let Ok(mut stmt) = conn.prepare(
                 "SELECT json FROM review_sessions WHERE workspace = ?1 ORDER BY created_at DESC LIMIT ?2",

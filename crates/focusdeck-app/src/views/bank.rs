@@ -29,6 +29,8 @@ impl FocusDeckApp {
         };
         let header_sub = if self.bank_show_lenses {
             "9 大经典认知与排查原理（3 阶段折叠）· 个人跨模型复利手册 · 对话中 L0 零成本智能提醒".to_string()
+        } else if self.bank_show_epistemic {
+            "5 层记忆单元 · 4 路召回 X 光透视 · 0-LLM 活体知识页 · .xyzbrain 无密便携导出".to_string()
         } else {
             format!(
                 "{} 条资产 · 累计复用 {} 次 · 约节省 {} Token · 支持 #快捷词 与 {{{{变量}}}} 插槽",
@@ -49,29 +51,30 @@ impl FocusDeckApp {
                     if btn_ghost(ui, p, "全部展开").clicked() {
                         set_collapsible_sections_open(ui.ctx(), bank_sections, true);
                     }
-                }
-                if !self.bank_show_lenses && btn_secondary(ui, p, "导出 JSON")
-                    .on_hover_text("选择路径导出上下文银行供团队共享")
-                    .clicked()
-                {
-                    let picked = rfd::FileDialog::new()
-                        .set_file_name("xyzcode-context-bank.json")
-                        .add_filter("JSON", &["json"])
-                        .save_file();
-                    let res = self.orch.export_bank_json(picked.as_deref());
-                    match res {
-                        Ok(path) => self.set_toast(format!("已导出上下文银行: {}", path.display())),
-                        Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                    if btn_secondary(ui, p, "导出 JSON")
+                        .on_hover_text("选择路径导出上下文银行供团队共享")
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("xyzcode-context-bank.json")
+                            .add_filter("JSON", &["json"])
+                            .save_file()
+                        {
+                            match self.orch.export_bank_json(Some(&path)) {
+                                Ok(saved) => self.set_toast(format!("已导出上下文银行: {}", saved.display())),
+                                Err(e) => self.set_toast(format!("导出失败: {}", e)),
+                            }
+                        }
                     }
-                }
-                if !self.bank_show_lenses && btn_ghost(ui, p, "导入 JSON").clicked() {
-                    let picked = rfd::FileDialog::new()
-                        .add_filter("JSON", &["json"])
-                        .pick_file();
-                    if let Some(path) = picked {
-                        match self.orch.import_bank_json(Some(&path)) {
-                            Ok(n) => self.set_toast(format!("已导入 {} 条上下文银行资产", n)),
-                            Err(e) => self.set_toast(format!("导入失败: {}", e)),
+                    if btn_ghost(ui, p, "导入 JSON").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .pick_file()
+                        {
+                            match self.orch.import_bank_json(Some(&path)) {
+                                Ok(n) => self.set_toast(format!("已导入 {} 条上下文银行资产", n)),
+                                Err(e) => self.set_toast(format!("导入失败: {}", e)),
+                            }
                         }
                     }
                 }
@@ -266,7 +269,7 @@ impl FocusDeckApp {
                         let ready = !self.bank_content.trim().is_empty();
                         let save_lbl = if self.bank_editing_id.is_some() { "更新资产" } else { "存入上下文银行" };
                         if btn_primary(ui, p, save_lbl).clicked() && ready {
-                            let eid = self.bank_editing_id.take();
+                            let eid = self.bank_editing_id.clone();
                             match self.orch.save_bank_entry(
                                 eid.as_deref(),
                                 &self.bank_shortcut,
@@ -279,6 +282,7 @@ impl FocusDeckApp {
                                 0,
                             ) {
                                 Ok(e) => {
+                                    self.bank_editing_id = None;
                                     self.bank_shortcut.clear();
                                     self.bank_title.clear();
                                     self.bank_content.clear();
@@ -514,6 +518,8 @@ impl FocusDeckApp {
                                     self.bank_content = entry.content.clone();
                                     self.bank_scope_repo = entry.scope_workspace.is_some();
                                     self.bank_pinned = entry.pinned;
+                                    set_collapsible_sections_open(ui.ctx(), &[bank_sections[0]], true);
+                                    self.set_toast(format!("已载入 #{} 到上方提纯工坊进行编辑", entry.shortcut));
                                 }
                                 if btn_ghost(ui, p, "派单")
                                     .on_hover_text("带入后台任务派单弹窗 (Ctrl+K)")

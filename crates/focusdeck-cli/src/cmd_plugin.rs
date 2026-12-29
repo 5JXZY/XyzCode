@@ -1,5 +1,6 @@
 //! `xyzcode plugin ...` CLI subcommand handler (catalog, list, audit, install, toggle, export, remove).
 
+use crate::cli_common::{check_subcmd_help, fail_usage, require_joined, require_non_empty};
 use anyhow::Result;
 use focusdeck_core::orchestrator::FocusOrchestrator;
 use focusdeck_core::plugin_marketplace::{
@@ -23,9 +24,12 @@ fn resolve_plugin_target(
 }
 
 pub fn handle_plugin_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()> {
-    let sub = args.get(1).map(String::as_str).unwrap_or("list");
-    match sub {
-        "catalog" => {
+    const USAGE: &str = "用法: xyzcode plugin [catalog [q] | list | audit <id-or-src> | install <id-or-src> [--allow-unreviewed] [--sandbox] | toggle <id> | export | remove <id>]";
+    if check_subcmd_help(args, USAGE) {
+        return Ok(());
+    }
+    match args.get(1).map(String::as_str) {
+        Some("catalog") => {
             let q = args.get(2).map(|s| s.to_lowercase()).unwrap_or_default();
             let cat = orch.marketplace_catalog();
             println!(
@@ -48,7 +52,7 @@ pub fn handle_plugin_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 );
             }
         }
-        "list" => {
+        None | Some("list") => {
             let list = orch.installed_plugins();
             println!("已安装插件 ({} 个)：", list.len());
             for p in list {
@@ -63,8 +67,8 @@ pub fn handle_plugin_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 );
             }
         }
-        "audit" => {
-            let target = args[2..].join(" ");
+        Some("audit") => {
+            let target = require_joined(&args[2..], "用法: xyzcode plugin audit <id-or-src>");
             let (spec, audit) = resolve_plugin_target(orch, &target)?;
             println!("插件安全审计报告：{} ({})", spec.name, spec.source_ecosystem);
             println!(
@@ -79,7 +83,7 @@ pub fn handle_plugin_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 println!("    - [{}] {}: {}（建议：{}）", f.severity.label_zh(), f.title, f.detail, f.mitigation);
             }
         }
-        "install" => {
+        Some("install") => {
             let allow_unreviewed = args.iter().any(|a| a == "--allow-unreviewed");
             let force_sandbox = args.iter().any(|a| a == "--sandbox");
             let target: String = args[2..]
@@ -88,6 +92,9 @@ pub fn handle_plugin_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(" ");
+            if target.trim().is_empty() {
+                fail_usage("用法: xyzcode plugin install <id-or-src> [--allow-unreviewed] [--sandbox]");
+            }
             let (spec, audit) = resolve_plugin_target(orch, &target)?;
             let sb = if force_sandbox { PluginSandboxLevel::StrictSandbox } else { audit.recommended_sandbox };
             match orch.install_marketplace_plugin(spec, &target, sb, allow_unreviewed) {
@@ -102,18 +109,18 @@ pub fn handle_plugin_cmd(orch: &FocusOrchestrator, args: &[String]) -> Result<()
                 }
             }
         }
-        "toggle" => {
-            let id = args.get(2).map(String::as_str).unwrap_or("");
+        Some("toggle") => {
+            let id = require_non_empty(args.get(2), "用法: xyzcode plugin toggle <plugin_id>");
             let rec = orch.toggle_marketplace_plugin(id)?;
             println!("插件「{}」已切换为：{}", rec.spec.name, if rec.enabled { "启用" } else { "停用" });
         }
-        "export" => println!("{}", orch.export_plugins_stack_json()),
-        "remove" => {
-            let id = args.get(2).map(String::as_str).unwrap_or("");
+        Some("export") => println!("{}", orch.export_plugins_stack_json()),
+        Some("remove") => {
+            let id = require_non_empty(args.get(2), "用法: xyzcode plugin remove <plugin_id>");
             let name = orch.uninstall_marketplace_plugin(id)?;
             println!("已卸载并清理插件「{}」", name);
         }
-        _ => println!("用法: xyzcode plugin [catalog [q]|list|audit <id-or-src>|install <id-or-src> [--allow-unreviewed] [--sandbox]|toggle <id>|export|remove <id>]"),
+        Some(other) => fail_usage(&format!("未知 plugin 子命令 `{}`\n{}", other, USAGE)),
     }
     Ok(())
 }

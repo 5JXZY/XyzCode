@@ -284,10 +284,17 @@ impl FocusDeckApp {
         let ab_badge = if ab_rep.prune_count == 0 && ab_rep.hook_upgrade_count == 0 {
             format!("{} 条全健康", ab_rep.total_audited)
         } else {
-            format!(
-                "删减 {} · 转Hook {} · 省 ~{} tok",
-                ab_rep.prune_count, ab_rep.hook_upgrade_count, ab_rep.estimated_tokens_reclaimable
-            )
+            let mut parts = Vec::new();
+            if ab_rep.prune_count > 0 {
+                parts.push(format!("删减 {}", ab_rep.prune_count));
+            }
+            if ab_rep.hook_upgrade_count > 0 {
+                parts.push(format!("转Hook {}", ab_rep.hook_upgrade_count));
+            }
+            if ab_rep.estimated_tokens_reclaimable > 0 {
+                parts.push(format!("省 ~{} tok", ab_rep.estimated_tokens_reclaimable));
+            }
+            parts.join(" · ")
         };
         let ab_tone = if ab_rep.hook_upgrade_count > 0 || ab_rep.prune_count > 0 {
             Tone::Warning

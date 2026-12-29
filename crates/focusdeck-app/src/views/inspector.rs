@@ -7,7 +7,7 @@ use crate::widgets::{
     studio_text_input, truncate_chars, NavIcon,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
-use focusdeck_core::git::{create_github_pr, create_hidden_checkpoint, git_commit_all, git_push_current};
+use focusdeck_core::git::{create_hidden_checkpoint, git_commit_all, git_push_current};
 use focusdeck_core::tools::{desktop::reveal_in_file_manager, load_image_attachment};
 use std::fs;
 
@@ -124,20 +124,8 @@ impl FocusDeckApp {
                                 Err(e) => self.set_toast(format!("Push 失败: {}", e)),
                             }
                         }
-                        if btn_secondary(ui, p, "PR").on_hover_text("调用本机 gh CLI 创建 GitHub Pull Request").clicked() {
-                            let title = if self.git_commit_msg.trim().is_empty() {
-                                format!("feat: {}", branch)
-                            } else {
-                                self.git_commit_msg.trim().to_string()
-                            };
-                            match create_github_pr(
-                                &self.orch.workspace_dir(),
-                                &title,
-                                "Created via XyzCode (100% Pure Rust).",
-                            ) {
-                                Ok(url) => self.set_toast(format!("PR 已创建: {}", url)),
-                                Err(e) => self.set_toast(e),
-                            }
+                        if btn_secondary(ui, p, "PR").on_hover_text("生成结构化 PR 摘要并预览提交").clicked() {
+                            self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
                         }
                     });
                 }
@@ -151,6 +139,9 @@ impl FocusDeckApp {
                             self.selected_diff_file = None;
                             self.tab = MainTab::Chat;
                             self.split_diff_open = true;
+                            self.show_hybrid_review_pane = false;
+                            self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
+                            self.save_ui_prefs();
                         }
                     });
                 });
@@ -255,6 +246,9 @@ impl FocusDeckApp {
                                 self.selected_diff_file = Some(f.path.clone());
                                 self.tab = MainTab::Chat;
                                 self.split_diff_open = true;
+                                self.show_hybrid_review_pane = false;
+                                self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
+                                self.save_ui_prefs();
                             }
                         }
                     }
@@ -459,6 +453,7 @@ impl FocusDeckApp {
                         if btn_ghost(ui, p, "大脑面板").clicked() {
                             self.tab = MainTab::Bank;
                             self.bank_show_epistemic = true;
+                            self.bank_show_lenses = false;
                         }
                     });
                 });

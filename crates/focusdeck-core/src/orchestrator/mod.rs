@@ -154,9 +154,10 @@ impl FocusOrchestrator {
         std::fs::create_dir_all(&dir)?;
         let store = Arc::new(FocusStore::open(&dir.join("focusdeck.sqlite"))?);
 
-        if store.get_meta("workspace_dir").is_none() {
-            let ws = default_workspace
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        if let Some(ws) = default_workspace {
+            store.set_meta("workspace_dir", &ws.to_string_lossy())?;
+        } else if store.get_meta("workspace_dir").is_none() {
+            let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             store.set_meta("workspace_dir", &ws.to_string_lossy())?;
         }
         if store.get_meta("interaction_mode").is_none() {

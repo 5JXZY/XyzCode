@@ -29,10 +29,43 @@ impl FocusOrchestrator {
         let Some(mut item) = self.store.get_outbox(outbox_id) else {
             return Ok("未找到该拍板卡片".into());
         };
-        item.status = if decision == "dismiss" { "dismissed" } else { "acted" }.into();
-        item.action_note = Some(note.to_string());
-        item.updated_at = Utc::now().to_rfc3339();
-        self.store.save_outbox(&item)?;
+
+        // L5 Self-Harness Proposal approval/rejection closed loop!
+        if item.kind == "l5_proposal" {
+            let next_prop_status = if decision == "approve" { "accepted" } else { "rejected" };
+            let mut matched_title: Option<String> = None;
+            let proposals = self.store.list_l5_proposals();
+            let target_prop = proposals
+                .iter()
+                .find(|p| p.status == "pending" && item.title.contains(&p.title))
+                .or_else(|| proposals.iter().find(|p| p.status == "pending"))
+                .cloned();
+            if let Some(mut prop) = target_prop {
+                prop.status = next_prop_status.into();
+                matched_title = Some(prop.title.clone());
+                self.store.save_l5_proposal(&prop)?;
+            }
+            item.status = if decision == "dismiss" { "dismissed" } else { "acted" }.into();
+            item.action_note = Some(note.to_string());
+            item.updated_at = Utc::now().to_rfc3339();
+            self.store.save_outbox(&item)?;
+            if decision == "approve" {
+                self.record_companion_merit(
+                    CompanionAction::Celebrating,
+                    20,
+                    GeneAxis::Guard,
+                    Some("采纳 L5 护栏自进化提案"),
+                );
+                return Ok(format!(
+                    "已采纳 L5 护栏提案「{}」",
+                    matched_title.unwrap_or(item.title)
+                ));
+            }
+            return Ok(format!(
+                "已驳回 L5 护栏提案「{}」",
+                matched_title.unwrap_or(item.title)
+            ));
+        }
 
         if let Some(tid) = item.task_id.clone() {
             if let Some(mut task) = self.store.get_task(&tid) {
@@ -54,10 +87,28 @@ impl FocusOrchestrator {
                                             }
                                         }
                                     }
-                                    Err(e) => extra = format!("；Worktree 合并提示: {}", e),
+                                    Err(e) => {
+                                        // NEVER mark task as Done or outbox as acted when Worktree merge fails!
+                                        task.status = TaskStatus::NeedsReview;
+                                        task.last_summary = format!("Worktree 合并失败（请先解决冲突再拍板）：{}", e);
+                                        task.updated_at = Utc::now().to_rfc3339();
+                                        let _ = self.store.save_task(&task);
+                                        item.action_note = Some(format!("合并冲突未完成: {}", e));
+                                        item.updated_at = Utc::now().to_rfc3339();
+                                        let _ = self.store.save_outbox(&item);
+                                        return Err(anyhow::anyhow!(
+                                            "Worktree 合并失败，任务「{}」保持待拍板状态，未标为 Done：{}",
+                                            task.title,
+                                            e
+                                        ));
+                                    }
                                 }
                             }
                         }
+                        item.status = "acted".into();
+                        item.action_note = Some(note.to_string());
+                        item.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_outbox(&item)?;
                         task.status = TaskStatus::Done;
                         task.updated_at = Utc::now().to_rfc3339();
                         self.store.save_task(&task)?;
@@ -70,6 +121,10 @@ impl FocusOrchestrator {
                         return Ok(format!("已拍板放行「{}」{}", task.title, extra));
                     }
                     "rework" => {
+                        item.status = "acted".into();
+                        item.action_note = Some(note.to_string());
+                        item.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_outbox(&item)?;
                         task.rework_count += 1;
                         task.escalated = true;
                         task.status = TaskStatus::Reworking;
@@ -94,6 +149,10 @@ impl FocusOrchestrator {
                         return Ok(format!("已打回并升模返工「{}」", task.title));
                     }
                     _ => {
+                        item.status = "dismissed".into();
+                        item.action_note = Some(note.to_string());
+                        item.updated_at = Utc::now().to_rfc3339();
+                        self.store.save_outbox(&item)?;
                         // XyzCode defense: dismissing a stale L2 card MUST NOT kill an already-restarted active worker!
                         if task.status.is_active() {
                             return Ok(format!(
@@ -117,6 +176,10 @@ impl FocusOrchestrator {
                 }
             }
         }
+        item.status = if decision == "dismiss" { "dismissed" } else { "acted" }.into();
+        item.action_note = Some(note.to_string());
+        item.updated_at = Utc::now().to_rfc3339();
+        self.store.save_outbox(&item)?;
         Ok("已处理".into())
     }
 
@@ -380,7 +443,13 @@ impl FocusOrchestrator {
 
     pub fn compute_roi(&self) -> RealRoiSummary {
         let tasks = self.store.list_tasks();
-        let de_hits: u32 = self.store.list_dead_ends().iter().map(|d| d.hit_count).sum();
+        let de_hits: u32 = self
+            .store
+            .list_dead_ends()
+            .iter()
+            .map(|d| d.hit_count)
+            .sum::<u32>()
+            .saturating_add(self.total_dead_end_intercepts.load(Ordering::Relaxed) as u32);
         compute_real_roi(&tasks, de_hits, self.aci_chars_saved.load(Ordering::Relaxed))
     }
 

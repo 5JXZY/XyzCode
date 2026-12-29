@@ -36,8 +36,8 @@ impl FocusOrchestrator {
     pub fn adopt_companion(&self, archetype: EggArchetype, nickname: String) -> Result<CompanionState> {
         let fam = match archetype {
             EggArchetype::EmberDragon => PetFamily::Ember,
-            EggArchetype::ZenCat => PetFamily::Astral,
-            EggArchetype::StarFox => PetFamily::Frost,
+            EggArchetype::ZenCat => PetFamily::Frost,
+            EggArchetype::StarFox => PetFamily::Astral,
             EggArchetype::IronGolem => PetFamily::Iron,
         };
         self.adopt_egg_family(fam, nickname)
@@ -690,10 +690,13 @@ impl FocusOrchestrator {
         if sd > 0 || xp > 0 || chest {
             let mut st = self.companion_state();
             st.stardust = st.stardust.saturating_add(sd);
-            st.xp = st.xp.saturating_add(xp);
             if chest {
                 st.pending_chests = st.pending_chests.saturating_add(1);
             }
+            if xp > 0 {
+                let _ = st.award_merit(CompanionAction::Celebrating, xp, GeneAxis::Guard, None);
+            }
+            let _ = evaluate_pet_achievements(&mut st);
             let _ = self.save_companion_state(&st);
         }
         note
@@ -715,17 +718,26 @@ impl FocusOrchestrator {
             crate::pet_reactions::local_now_hour(),
         );
         if st.adopted {
-            st.xp = st.xp.saturating_add(reaction.xp_bonus);
             st.stardust = st.stardust.saturating_add(reaction.stardust_bonus);
-            st.mood = ((st.mood as i32) + reaction.mood_delta).clamp(20, 100) as u8;
+            st.mood = ((st.mood as i32) + reaction.mood_delta).clamp(40, 100) as u8;
+            let (evolved, evo_line) = if reaction.xp_bonus > 0 {
+                st.award_merit(reaction.action, reaction.xp_bonus, GeneAxis::Coding, None)
+            } else {
+                (false, String::new())
+            };
+            let _ = evaluate_pet_achievements(&mut st);
             let _ = self.save_companion_state(&st);
             if let Ok(mut rt) = self.companion_rt.lock() {
-                let bubble = format!("【{}】{}", reaction.stance_badge, reaction.speech);
+                let bubble = if evolved {
+                    evo_line
+                } else {
+                    format!("【{}】{}", reaction.stance_badge, reaction.speech)
+                };
                 rt.trigger_action(
-                    reaction.action,
+                    if evolved { CompanionAction::Celebrating } else { reaction.action },
                     Some(bubble),
                     reaction.xp_bonus,
-                    false,
+                    evolved,
                     12,
                 );
                 if reaction.heart_pop {
@@ -748,10 +760,13 @@ impl FocusOrchestrator {
         if q_sd > 0 || q_xp > 0 || q_chest {
             let mut st2 = self.companion_state();
             st2.stardust = st2.stardust.saturating_add(q_sd);
-            st2.xp = st2.xp.saturating_add(q_xp);
             if q_chest {
                 st2.pending_chests = st2.pending_chests.saturating_add(1);
             }
+            if q_xp > 0 {
+                let _ = st2.award_merit(CompanionAction::Celebrating, q_xp, GeneAxis::Guard, None);
+            }
+            let _ = evaluate_pet_achievements(&mut st2);
             let _ = self.save_companion_state(&st2);
         }
         reaction
@@ -760,18 +775,18 @@ impl FocusOrchestrator {
     /// User taps "回应它" on the pet's command stance bubble -> instant bond, mood & quest progress!
     pub fn reply_to_pet_stance(&self) -> String {
         let mut st = self.companion_state();
-        st.mood = st.mood.saturating_add(4).min(100);
-        st.xp = st.xp.saturating_add(5);
-        st.interactions = st.interactions.saturating_add(1);
+        st.boost_mood(4);
+        let (evolved, evo_line) = st.award_merit(CompanionAction::Celebrating, 5, GeneAxis::Explore, None);
+        let _ = evaluate_pet_achievements(&mut st);
         let nick = st.nickname.clone();
         let _ = self.save_companion_state(&st);
         let quest_note = self.advance_pet_daily_quest(crate::pet_reactions::DailyQuestKind::BondOrSocial);
         if let Ok(mut rt) = self.companion_rt.lock() {
             rt.trigger_action(
                 CompanionAction::Celebrating,
-                Some("嘿嘿，主人回应我啦！状态直接拉满~".into()),
+                Some(if evolved { evo_line } else { "嘿嘿，主人回应我啦！状态直接拉满~".into() }),
                 5,
-                false,
+                evolved,
                 8,
             );
             rt.heart_pop_until =

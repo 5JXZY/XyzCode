@@ -182,7 +182,7 @@ impl FocusDeckApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!(
-                            "当前凭证来源：{} ({}) · 优先读取本机保险箱 / 环境变量 / `gh auth token`，绝不外泄给模型。",
+                            "当前凭证来源：{} ({}) · 优先读取本机保险箱 / 环境变量 / gh auth token，绝不外泄给模型。",
                             tok_src, tok_preview
                         ))
                         .color(p.fg_muted)
@@ -327,7 +327,7 @@ impl FocusDeckApp {
                     ui,
                     p,
                     "点名 Review & 指派强追踪",
-                    "优先捕获 `review-requested:@me` 与 `assignee:@me`，防阻塞队友",
+                    "优先捕获 review-requested:@me 与 assignee:@me，防阻塞队友",
                     &mut cfg.include_review_requests,
                 ) {
                     cfg.include_assigned = cfg.include_review_requests;
@@ -497,7 +497,7 @@ impl FocusDeckApp {
                     ui.add(
                         egui::Label::new(
                             RichText::new(
-                                "尚未执行 GitHub 防漏扫描。配置 PAT（或直接复用本机 `gh auth login`）后点击「↻ 立即扫描」，或点击「体验演示」立即预览 7 维判断引擎与 1 键接管效果。",
+                                "尚未执行 GitHub 防漏扫描。配置 PAT（或直接复用本机 gh auth login）后点击「↻ 立即扫描」，或点击「体验演示」立即预览 7 维判断引擎与 1 键接管效果。",
                             )
                             .color(p.fg_subtle)
                             .size(11.4),

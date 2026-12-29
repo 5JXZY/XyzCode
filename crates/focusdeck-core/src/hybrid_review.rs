@@ -794,6 +794,27 @@ pub fn protected_subjects_for_domain(domain: ProfessionDomain) -> &'static [&'st
     }
 }
 
+/// Strict test-file classifier so production files containing "test" in unrelated words
+/// (e.g. `latest.rs`, `attestation.rs`, `contest.rs`, `protest.rs`) are NEVER skipped by security/panic scans.
+pub fn is_test_source_path(path: &str) -> bool {
+    let norm = path.replace('\\', "/").trim_start_matches("./").to_ascii_lowercase();
+    let base = norm.rsplit('/').next().unwrap_or(norm.as_str());
+    norm.starts_with("tests/")
+        || norm.contains("/tests/")
+        || norm.contains("/__tests__/")
+        || norm.starts_with("spec/")
+        || norm.contains("/spec/")
+        || base == "tests.rs"
+        || base == "test.rs"
+        || base.starts_with("test_")
+        || base.ends_with("_test.rs")
+        || base.ends_with("_tests.rs")
+        || base.ends_with("_test.go")
+        || base.ends_with("_test.py")
+        || base.contains(".test.")
+        || base.contains(".spec.")
+}
+
 /// L0 0-Token deterministic static prescan over changed diff hunks (<3ms!).
 /// Catches high-precision blocking defects BEFORE spending a single LLM token.
 pub fn run_l0_static_prescan(
@@ -808,7 +829,7 @@ pub fn run_l0_static_prescan(
         if is_unconditional_secret_path(&d.path) || is_internal_xyzcode_path(&d.path) {
             continue;
         }
-        let is_test_file = d.path.contains("test") || d.path.ends_with("_test.rs") || d.path.ends_with(".test.ts");
+        let is_test_file = is_test_source_path(&d.path);
         let lang = sniff_language_for_path(&d.path, None);
         let mut cur_new_line: u32 = 0;
 
@@ -894,8 +915,8 @@ pub fn run_l0_static_prescan(
                         );
                     }
                     if trimmed.contains(".unwrap()")
-                        && !trimmed.contains(".lock().unwrap()")
                         && !trimmed.contains("Regex::new(")
+                        && !trimmed.contains("OnceLock")
                         && !trimmed.contains("allow-unwrap")
                     {
                         let sug = trimmed.replace(".unwrap()", "?");
@@ -1251,7 +1272,7 @@ pub fn build_behavior_impact_brief(
         ),
         scenarios,
         decisions,
-        declared_completion: if diffs.is_empty() { "complete".into() } else { "complete".into() },
+        declared_completion: "complete".into(),
     }
 }
 

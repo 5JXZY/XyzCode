@@ -215,6 +215,9 @@ impl FocusDeckApp {
                                                 let full = self.orch.workspace_dir().join(&art.path);
                                                 let md = std::fs::read_to_string(&full)
                                                     .unwrap_or_else(|e| format!("无法读取文档 `{}`: {}", art.path, e));
+                                                self.artifact_inline_comments.clear();
+                                                self.artifact_comment_target = None;
+                                                self.artifact_comment_draft.clear();
                                                 self.artifact_reader_modal = Some((art.title.clone(), art.path.clone(), md));
                                             }
                                         });

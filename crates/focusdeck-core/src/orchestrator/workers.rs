@@ -18,12 +18,43 @@ use crate::types::{
 };
 use anyhow::Result;
 use chrono::Utc;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use std::time::Instant;
 use uuid::Uuid;
 
+fn worker_cancel_registry() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static REG: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn acquire_worker_cancel_flag(task_id: &str) -> Arc<AtomicBool> {
+    let mut reg = worker_cancel_registry().lock().unwrap_or_else(|e| e.into_inner());
+    let flag = Arc::new(AtomicBool::new(false));
+    reg.insert(task_id.to_string(), Arc::clone(&flag));
+    flag
+}
+
+fn release_worker_cancel_flag(task_id: &str) {
+    let mut reg = worker_cancel_registry().lock().unwrap_or_else(|e| e.into_inner());
+    reg.remove(task_id);
+}
+
 impl FocusOrchestrator {
+    /// Signals a running background Worker task to abort cleanly at the next stream/tool boundary.
+    pub fn cancel_worker_task(&self, task_id: &str) -> bool {
+        let reg = worker_cancel_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flag) = reg.get(task_id) {
+            flag.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
     /// Dispatches a background isolated Worker task (with explicit ComputeSpec, Worktree isolation & 7 Goldmines).
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_task(
@@ -333,7 +364,17 @@ impl FocusOrchestrator {
         let _ = self.store.save_task(&task);
 
         let cwd = PathBuf::from(&task.cwd);
+        let worker_cancel = acquire_worker_cancel_flag(task_id);
         let dead_ends = self.store.list_dead_ends();
+        let task_prompt_low = task.prompt.to_lowercase();
+        for mut de in dead_ends.iter().take(4).cloned() {
+            let sig = de.problem.to_lowercase();
+            let kw: String = sig.chars().take(10).collect();
+            if kw.chars().count() >= 3 && task_prompt_low.contains(&kw) {
+                de.hit_count = de.hit_count.saturating_add(1);
+                let _ = self.store.save_dead_end(&de);
+            }
+        }
         let de_block = if dead_ends.is_empty() {
             String::new()
         } else {
@@ -412,7 +453,7 @@ impl FocusOrchestrator {
                 desktop_paused: Some(Arc::clone(&self.desktop_control_paused)),
                 write_globs: vec![],
                 mcp_store: Some(Arc::clone(&self.store)),
-                cancel_flag: None,
+                cancel_flag: Some(Arc::clone(&worker_cancel)),
                 reasoning_sink: None,
                 live_tool_calls: None,
                 live_steps: None,
@@ -445,6 +486,17 @@ impl FocusOrchestrator {
             }
         } else {
             run_err = Some("未配置可用的 BYOK 模型提供商，请先在「模型 & CLI」填入 API Key。".into());
+        }
+
+        // If cancelled mid-flight by user/orchestrator, stop cleanly without verification or auto-rework!
+        if worker_cancel.load(Ordering::SeqCst) {
+            release_worker_cancel_flag(task_id);
+            task.status = TaskStatus::Stopped;
+            task.live_heartbeat = None;
+            task.last_summary = "任务已被手动中止".into();
+            task.updated_at = Utc::now().to_rfc3339();
+            let _ = self.store.save_task(&task);
+            return;
         }
 
         // Capture Hidden Git Ref Checkpoint after turn
@@ -660,7 +712,9 @@ impl FocusOrchestrator {
                 provider_override_id,
             ))
             .await;
+            return;
         }
+        release_worker_cancel_flag(task_id);
     }
 
     #[allow(clippy::too_many_arguments)]

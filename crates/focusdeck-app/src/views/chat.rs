@@ -26,7 +26,7 @@ impl FocusDeckApp {
         let total_h = ui.available_height();
 
         if !self.split_diff_open || total_w < 720.0 {
-            self.render_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, total_w, total_h);
+            self.render_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, total_w, total_h, false);
             return;
         }
 
@@ -44,7 +44,7 @@ impl FocusDeckApp {
                 |ui| {
                     ui.set_min_size(Vec2::new(left_w, total_h));
                     ui.set_max_width(left_w);
-                    self.render_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, left_w, total_h);
+                    self.render_chat_pane(ui, ctx, p, is_busy, no_providers, tasks, l2_count, left_w, total_h, true);
                 },
             );
 
@@ -83,6 +83,7 @@ impl FocusDeckApp {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_chat_pane(
         &mut self,
         ui: &mut egui::Ui,
@@ -94,11 +95,12 @@ impl FocusDeckApp {
         l2_count: usize,
         pane_w: f32,
         pane_h: f32,
+        split_visible: bool,
     ) {
         // 36px Airy Pane Tab Strip (harmonized 14px outer radius matching Diff pane)
         Frame::NONE
             .fill(p.tab_strip)
-            .corner_radius(CornerRadius { nw: 14, ne: if self.split_diff_open { 0 } else { 14 }, sw: 0, se: 0 })
+            .corner_radius(CornerRadius { nw: 14, ne: if split_visible { 0 } else { 14 }, sw: 0, se: 0 })
             .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
@@ -147,8 +149,7 @@ impl FocusDeckApp {
                                 .on_hover_text("全局命令面板 (Ctrl+P · 快速检索所有功能)")
                                 .clicked()
                             {
-                                self.show_cmd_palette = true;
-                                self.cmd_palette_query.clear();
+                                self.open_command_palette();
                             }
                             let tool_btn = if self.show_expert_strip {
                                 ui.add(
@@ -285,16 +286,17 @@ impl FocusDeckApp {
 
         let side_h = if self.show_side_drawer { 206.0 } else { 0.0 };
         let pii_h = if self.show_pii_popover { 74.0 } else { 0.0 };
+        let pop_max = (pane_h - 320.0).clamp(180.0, 470.0);
         let pop_h = if self.show_composer_lenses {
-            let extra = (if self.lens_popover_quick_compound { 38.0 } else { 0.0 })
+            let extra: f32 = (if self.lens_popover_quick_compound { 38.0 } else { 0.0 })
                 + (if self.lens_popover_ablation_line.is_some() { 26.0 } else { 0.0 });
-            416.0 + extra
+            (436.0_f32 + extra).min(pop_max)
         } else if self.show_composer_vocab {
             let kit = self.orch.active_domain_vocab();
             let slot_cnt = kit.items_in_slot(self.vocab_active_slot).len();
             let rows = slot_cnt.div_ceil(2).max(1) as f32;
-            let target_h = if kit.targets.is_empty() { 0.0 } else { 38.0 };
-            212.0 + target_h + rows * 60.0
+            let target_h: f32 = if kit.targets.is_empty() { 0.0 } else { 36.0 };
+            (204.0_f32 + target_h + (rows * 62.0_f32).min(240.0)).min(pop_max)
         } else if self.show_composer_attach {
             38.0
         } else {
@@ -325,15 +327,22 @@ impl FocusDeckApp {
         };
         let col_w = (pane_w - pad_x * 2.0).max(200.0);
 
+        let col_h = (pane_h - 37.0 - banner_h - 22.0).max(220.0);
         Frame::NONE
             .inner_margin(Margin { left: 0, right: 0, top: 12, bottom: 10 })
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(pad_x);
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        ui.set_max_width(col_w);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(pane_w, col_h),
+                    egui::Layout::left_to_right(Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(pad_x);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(col_w, col_h),
+                            egui::Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(col_w);
+                                ui.set_max_width(col_w);
 
                 egui::ScrollArea::vertical()
                     .id_salt("xyz_chat_stream")
@@ -525,7 +534,7 @@ impl FocusDeckApp {
                         if is_fresh_welcome {
                             let top_pad = if self.show_composer_lenses || self.show_composer_vocab {
                                 8.0
-                            } else if no_providers && self.onboarding_dismissed {
+                            } else if no_providers && self.show_byok_quick_form {
                                 18.0
                             } else {
                                 ((feed_h - 270.0) * 0.42).clamp(28.0, 136.0)
@@ -643,7 +652,7 @@ impl FocusDeckApp {
 
                         // Framed whisper BYOK bar (aligned cleanly with starter cards; expands on click)
                         if no_providers {
-                            if !self.onboarding_dismissed {
+                            if !self.show_byok_quick_form {
                                 Frame::NONE
                                     .fill(p.tab_strip)
                                     .corner_radius(CornerRadius::same(10))
@@ -663,7 +672,7 @@ impl FocusDeckApp {
                                                     self.tab = MainTab::Providers;
                                                 }
                                                 if btn_secondary(ui, p, "快捷填入 Key").clicked() {
-                                                    self.onboarding_dismissed = true;
+                                                    self.show_byok_quick_form = true;
                                                 }
                                             });
                                         });
@@ -682,7 +691,7 @@ impl FocusDeckApp {
                                                 ui.label(RichText::new("快捷连接主力模型 (BYOK)").color(p.fg).strong().size(12.2));
                                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                     if btn_ghost(ui, p, "收起").clicked() {
-                                                        self.onboarding_dismissed = false;
+                                                        self.show_byok_quick_form = false;
                                                     }
                                                     if btn_ghost(ui, p, "更多模型 →").clicked() {
                                                         self.tab = MainTab::Providers;
@@ -726,7 +735,7 @@ impl FocusDeckApp {
                                                         true,
                                                     );
                                                     self.ob_api_key.clear();
-                                                    self.onboarding_dismissed = false;
+                                                    self.show_byok_quick_form = false;
                                                     self.set_toast(format!("已激活 {} ({})", pr.name, pr.default_model));
                                                 }
                                             });

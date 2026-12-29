@@ -281,9 +281,7 @@ impl FocusDeckApp {
                             match create_named_worktree(&self.orch.workspace_dir(), &b, None, sc_opt) {
                                 Ok((wt, setup_msg)) => {
                                     let _ = self.orch.set_workspace_dir(std::path::Path::new(&wt.worktree_path));
-                                    self.rel_dir.clear();
-                                    self.selected_diff_file = None;
-                                    self.refresh_workspace_views();
+                                    self.reset_workspace_view_state();
                                     self.show_worktree_modal = false;
                                     let extra = setup_msg.map(|m| format!(" · {}", m)).unwrap_or_default();
                                     self.set_toast(format!("已创建并切入 Worktree「{}」{}", wt.branch, extra));
@@ -389,11 +387,17 @@ impl FocusDeckApp {
                     ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
                     ("toggle_theme", "切换明暗主题：晴空瓷白 ↔ 星夜冰川（含双主题徽标）", "/theme"),
                     ("open_cockpit", "打开专注拍板台与任务预言机", "Ctrl 2"),
-                    ("open_goldmines", "打开质量与安全体检", "Ctrl 4"),
-                    ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 6"),
-                    ("open_providers", "打开模型与驱动配置", "Ctrl 7"),
-                    ("open_plugins", "打开全生态插件市场（兼容 MCP / plugin.json / SKILL.md / VSIX）", "PLUGINS"),
-                    ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
+                    ("open_workers", "打开后台隔离任务池", "Ctrl 7"),
+                    ("open_goldmines", "打开质量与安全体检", "AUDIT"),
+                    ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 3"),
+                    ("open_brain", "打开长期记忆认识论大脑", "/brain"),
+                    ("open_workflows", "打开职业场景与自定义工作流", "Ctrl 8"),
+                    ("open_intent", "打开全职业读心启动台「你想做什么？」", "/intent"),
+                    ("open_review", "运行混合精准审阅与行为影响简报", "/review"),
+                    ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 4"),
+                    ("open_github_radar", "打开 GitHub PR/Issue 智能防漏雷达", "RADAR"),
+                    ("open_providers", "打开模型与本机 CLI 配置", "Ctrl 5"),
+                    ("open_plugins", "打开全生态插件市场（兼容 MCP / plugin.json / SKILL.md / VSIX）", "Ctrl 6"),
                     ("open_vocab", "打开当前职业行家积木与参考辞典（组件/条款/镜头/参考系）", "/vocab"),
                     ("open_lenses", "打开 9 大思维法与个人复利手册", "/lens"),
                     ("lens_first_principles", "启用思维透镜：第一性原理（复现找根因）", "/第一性"),
@@ -530,18 +534,39 @@ impl FocusDeckApp {
                             Ok(path) => self.set_toast(format!("已导出无密配置: {}", path.display())),
                             Err(e) => self.set_toast(format!("导出失败: {}", e)),
                         },
-                        "open_notify" => self.tab = MainTab::Notify,
+                        "open_notify" => {
+                            self.tab = MainTab::Notify;
+                            self.notify_show_github = false;
+                        }
+                        "open_github_radar" => {
+                            self.tab = MainTab::Notify;
+                            self.notify_show_github = true;
+                        }
                         "open_providers" => self.tab = MainTab::Providers,
+                        "open_workers" => self.tab = MainTab::Workers,
+                        "open_workflows" => self.tab = MainTab::Workflows,
+                        "open_intent" => self.show_intent_launchpad = true,
+                        "open_review" => {
+                            let snap = self.orch.run_hybrid_workspace_review();
+                            self.tab = MainTab::Chat;
+                            self.split_diff_open = true;
+                            self.show_hybrid_review_pane = true;
+                            self.latest_review_snap = Some(snap);
+                        }
                         "open_bank" => {
                             self.tab = MainTab::Bank;
                             self.bank_show_epistemic = false;
                             self.bank_show_lenses = false;
                         }
+                        "open_brain" => {
+                            self.tab = MainTab::Bank;
+                            self.bank_show_epistemic = true;
+                            self.bank_show_lenses = false;
+                        }
                         "open_vocab" => {
                             self.tab = MainTab::Chat;
+                            self.close_all_composer_popovers();
                             self.show_composer_vocab = true;
-                            self.show_composer_lenses = false;
-                            self.show_composer_attach = false;
                         }
                         "open_lenses" => {
                             self.tab = MainTab::Bank;
@@ -969,6 +994,9 @@ impl FocusDeckApp {
                                     .join("\n");
                                 self.redline_old_text = md.clone();
                                 self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc;
+                                self.show_hybrid_review_pane = false;
+                                self.split_diff_open = true;
+                                self.tab = MainTab::Chat;
                                 self.chat_input = format!(
                                     "[Artifact 批量段落批注精修 · {}]\n请严格基于以下批注输出修订新版，其余段落保持不变：\n{}",
                                     title, summary
@@ -1003,7 +1031,9 @@ impl FocusDeckApp {
                         if btn_secondary(ui, p, "载入红蓝对照").clicked() {
                             self.redline_old_text = md.clone();
                             self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc;
+                            self.show_hybrid_review_pane = false;
                             self.split_diff_open = true;
+                            self.tab = MainTab::Chat;
                             close = true;
                             self.set_toast("已载入右侧 Redline 红蓝对照底稿");
                         }
@@ -1024,6 +1054,8 @@ impl FocusDeckApp {
             if close {
                 self.artifact_reader_modal = None;
                 self.artifact_comment_target = None;
+                self.artifact_comment_draft.clear();
+                self.artifact_inline_comments.clear();
             }
         }
     }

@@ -32,11 +32,22 @@ impl FocusDeckApp {
             "xyz_ntf_add_ch",
             "xyz_ntf_wellness",
         ];
+        let (hdr_title, hdr_sub) = if self.notify_show_github {
+            (
+                "GitHub 防漏雷达",
+                "7 维确定性智能分诊 · P0 高危穿透提醒 · P1 防漏简报 · 一键派主控接管",
+            )
+        } else {
+            (
+                "消息提醒中心",
+                "站内实时通知箱 · 免打扰策略 · 14 开放渠道 · 贴心作息守护（按类折叠）",
+            )
+        };
         page_header(
             ui,
             p,
-            "消息提醒中心",
-            "站内实时通知箱 · GitHub PR/Issue 防漏雷达 · 免打扰策略 · 14 开放渠道（按类折叠）",
+            hdr_title,
+            hdr_sub,
             |ui| {
                 if !self.notify_show_github {
                     if btn_ghost(ui, p, "全部收起").clicked() {
@@ -45,21 +56,21 @@ impl FocusDeckApp {
                     if btn_ghost(ui, p, "全部展开").clicked() {
                         set_collapsible_sections_open(ui.ctx(), notify_sections, true);
                     }
-                }
-                if btn_primary(ui, p, "全链路自测").clicked() {
-                    let rec = self.orch.dispatch_notification(
-                        NotifyEventKind::SystemTest,
-                        "XyzCode 提醒链路自测",
-                        "站内通知箱、原生桌面弹窗与已启用外部渠道均已按当前策略完成派发。",
-                    );
-                    self.set_toast(format!(
-                        "自测已发出（{}）",
-                        rec.delivery_results.join(" / ")
-                    ));
-                }
-                if unread_n > 0 && btn_secondary(ui, p, "全部标记已读").clicked() {
-                    let _ = self.orch.mark_all_notifications_read();
-                    self.set_toast("已将全部站内通知标记为已读");
+                    if btn_primary(ui, p, "全链路自测").clicked() {
+                        let rec = self.orch.dispatch_notification(
+                            NotifyEventKind::SystemTest,
+                            "XyzCode 提醒链路自测",
+                            "站内通知箱、原生桌面弹窗与已启用外部渠道均已按当前策略完成派发。",
+                        );
+                        self.set_toast(format!(
+                            "自测已发出（{}）",
+                            rec.delivery_results.join(" / ")
+                        ));
+                    }
+                    if unread_n > 0 && btn_secondary(ui, p, "全部标记已读").clicked() {
+                        let _ = self.orch.mark_all_notifications_read();
+                        self.set_toast("已将全部站内通知标记为已读");
+                    }
                 }
             },
         );
@@ -164,7 +175,9 @@ impl FocusDeckApp {
                                     pol.quiet_end_hour = (pol.quiet_end_hour + 1) % 24;
                                     dirty = true;
                                 }
-                                ui.checkbox(&mut pol.urgent_bypass_quiet, "高危穿透");
+                                if ui.checkbox(&mut pol.urgent_bypass_quiet, "高危穿透").changed() {
+                                    dirty = true;
+                                }
                             });
                             ui.add_space(4.0);
                         }
@@ -296,13 +309,21 @@ impl FocusDeckApp {
                         }
                         ui.add_space(6.0);
                         if btn_primary(ui, p, "保存并启用渠道").clicked() {
-                            let _ = self.orch.save_notify_channel(
-                                self.ch_name.clone(),
-                                sp.channel_type.into(),
-                                self.ch_two_way,
-                                self.ch_fields.clone(),
-                            );
-                            self.set_toast(format!("已保存并启用提醒渠道「{}」", self.ch_name));
+                            let has_any_val = sp
+                                .fields
+                                .iter()
+                                .any(|(fk, _, _)| !self.ch_fields.get(*fk).map(|v| v.trim().is_empty()).unwrap_or(true));
+                            if self.ch_name.trim().is_empty() || (!sp.fields.is_empty() && !has_any_val) {
+                                self.set_toast("请先填写渠道名称和至少一项接入参数（如 Webhook URL / Token）");
+                            } else {
+                                let _ = self.orch.save_notify_channel(
+                                    self.ch_name.trim().to_string(),
+                                    sp.channel_type.into(),
+                                    self.ch_two_way,
+                                    self.ch_fields.clone(),
+                                );
+                                self.set_toast(format!("已保存并启用提醒渠道「{}」", self.ch_name.trim()));
+                            }
                         }
                     });
 

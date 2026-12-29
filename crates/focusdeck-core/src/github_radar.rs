@@ -18,6 +18,23 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
+
+fn shared_github_http_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(14))
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .user_agent("XyzCode-GitHub-Radar/3.4")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| anyhow!("构建 GitHub HTTP 客户端失败: {}", e))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -984,10 +1001,7 @@ pub async fn fetch_live_github_items(
     cfg: &GitHubRadarConfig,
     workspace_repo: Option<&str>,
 ) -> Result<(String, Vec<RawGitHubItem>, Vec<String>)> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(14))
-        .user_agent("XyzCode-GitHub-Radar/3.3")
-        .build()?;
+    let client = shared_github_http_client()?;
 
     let auth_val = format!("Bearer {}", token.trim());
     let mut warnings = Vec::new();
@@ -1118,6 +1132,23 @@ pub async fn fetch_live_github_items(
             .or_insert(it);
     }
     let mut unique_items: Vec<RawGitHubItem> = dedup.into_values().collect();
+    // Sort deterministically by triage importance (review requests / authored PRs / mentions / assigned / freshest)
+    // BEFORE capped live enrichment so high-priority PRs/Issues are NEVER dropped by arbitrary HashMap order!
+    unique_items.sort_by(|a, b| {
+        let rank = |x: &RawGitHubItem| -> u8 {
+            let mut r = 0u8;
+            if x.review_requested_from_me { r += 8; }
+            if x.authored_by_me && x.kind == GitHubItemKind::PullRequest { r += 6; }
+            if x.mentions_me { r += 4; }
+            if x.assigned_to_me { r += 2; }
+            if has_security_or_critical_signal(x).is_some() { r += 10; }
+            r
+        };
+        rank(b)
+            .cmp(&rank(a))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.key().cmp(&b.key()))
+    });
 
     // Live Signal Enrichment (strictly capped to stay far below API rate limits!):
     // A) Up to 6 authored/involved PRs: mergeable_state (conflicts) + head check-runs (CI failed) + reviews (CHANGES_REQUESTED)

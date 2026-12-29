@@ -318,21 +318,16 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             items: AI_VIDEO_ITEMS,
         };
     }
-    // Frontend & UI/Visual Design get the dedicated Visual Component & Design-System Kit!
-    if matches!(domain, ProfessionDomain::DesignVisual)
-        || pid.contains("frontend")
-        || pid.contains("design")
-        || pid.contains("ui")
-        || pid.contains("indie")
-    {
-        return DomainVocabKit {
-            kit_id: "frontend_ui",
-            button_label: "前端积木",
-            title: "前端与界面设计 · 行家组件与参考辞典",
-            slot_labels: ["布局骨架", "标准组件", "标杆风格", "防漏边界"],
-            targets: TARGETS_FRONTEND,
-            items: FRONTEND_ITEMS,
-        };
+    let frontend_kit = || DomainVocabKit {
+        kit_id: "frontend_ui",
+        button_label: "前端积木",
+        title: "前端与界面设计 · 行家组件与参考辞典",
+        slot_labels: ["布局骨架", "标准组件", "标杆风格", "防漏边界"],
+        targets: TARGETS_FRONTEND,
+        items: FRONTEND_ITEMS,
+    };
+    if pid.contains("frontend") || pid.contains("design") || pid.contains("ui") || pid.contains("indie") {
+        return frontend_kit();
     }
 
     match domain {
@@ -384,14 +379,7 @@ pub fn resolve_domain_vocab(profession_id: &str, domain: ProfessionDomain) -> Do
             targets: TARGETS_GROWTH,
             items: GROWTH_ITEMS,
         },
-        ProfessionDomain::DesignVisual => DomainVocabKit {
-            kit_id: "frontend_ui",
-            button_label: "设计积木",
-            title: "界面与视觉设计 · 行家组件与参考辞典",
-            slot_labels: ["布局骨架", "标准组件", "标杆风格", "防漏边界"],
-            targets: TARGETS_FRONTEND,
-            items: FRONTEND_ITEMS,
-        },
+        ProfessionDomain::DesignVisual => frontend_kit(),
         ProfessionDomain::Custom => DomainVocabKit {
             kit_id: "universal_pro",
             button_label: "行家积木",
