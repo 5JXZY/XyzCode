@@ -1653,4 +1653,48 @@ impl FocusOrchestrator {
             }
         }
     }
+
+    // ========================================================================
+    // Pro Vocabulary & Reference Co-Pilot («行家积木与参考辞典»)
+    // ========================================================================
+
+    pub fn active_domain_vocab(&self) -> crate::domain_vocab::DomainVocabKit {
+        let prof = self.resolved_profession();
+        crate::domain_vocab::resolve_domain_vocab(&prof.id, prof.domain)
+    }
+
+    pub fn detect_input_vernacular_upgrade(
+        &self,
+        draft: &str,
+    ) -> Option<crate::domain_vocab::VernacularUpgradeSuggestion> {
+        let prof = self.resolved_profession();
+        crate::domain_vocab::detect_vernacular_upgrade(draft, &prof.id, prof.domain)
+    }
+
+    pub fn save_vocab_combo_to_bank(
+        &self,
+        kit_label: &str,
+        spec_text: &str,
+    ) -> Result<crate::context_bank::BankEntry> {
+        let existing = self.list_bank_entries();
+        let base_sc = format!("pro-{}", self.profession_id());
+        let mut sc = base_sc.clone();
+        let mut idx = 2usize;
+        while existing.iter().any(|e| e.shortcut == sc) {
+            sc = format!("{}-{}", base_sc, idx);
+            idx += 1;
+        }
+        let title = format!("{}行家组合", kit_label);
+        self.save_bank_entry(
+            None,
+            &sc,
+            &title,
+            crate::context_bank::BankCategory::SessionPattern,
+            spec_text.trim(),
+            false,
+            vec!["pro-vocab".into(), self.profession_id()],
+            false,
+            0,
+        )
+    }
 }

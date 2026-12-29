@@ -282,6 +282,12 @@ pub(crate) struct FocusDeckApp {
     pub(crate) show_expert_strip: bool,
     pub(crate) show_composer_attach: bool,
     pub(crate) show_composer_lenses: bool,
+    pub(crate) show_composer_vocab: bool,
+    pub(crate) vocab_active_slot: focusdeck_core::domain_vocab::VocabSlot,
+    pub(crate) vocab_selected_ids: Vec<String>,
+    pub(crate) vocab_hover_id: Option<String>,
+    pub(crate) vocab_undo_backup: Option<String>,
+    pub(crate) vocab_hint_dismissed_key: String,
     pub(crate) lens_popover_scenario: Option<String>,
     pub(crate) lens_popover_hover_id: Option<String>,
     pub(crate) lens_popover_quick_compound: bool,
@@ -439,6 +445,11 @@ impl FocusDeckApp {
                 let _ = orch.preview_wellness_care(true);
             }
             _ => {}
+        }
+        let snap_vocab = std::env::var("FOCUSDECK_SNAPSHOT_VOCAB").ok().as_deref() == Some("1");
+        let snap_vocab_upgrade = std::env::var("FOCUSDECK_SNAPSHOT_VOCAB_UPGRADE").ok().as_deref() == Some("1");
+        if snap_vocab || snap_vocab_upgrade {
+            let _ = orch.set_profession_id("frontend");
         }
         let snap_loading = std::env::var("FOCUSDECK_SNAPSHOT_LOADING").ok().as_deref() == Some("1");
         if snap_loading {
@@ -702,7 +713,11 @@ impl FocusDeckApp {
             onboarding_dismissed: demo_agy,
             ob_preset_idx: 0,
             ob_api_key: String::new(),
-            chat_input: saved_draft.clone(),
+            chat_input: if snap_vocab_upgrade {
+                "帮我做一个好看的页面，带个弹窗能筛选列表和切换导航".into()
+            } else {
+                saved_draft.clone()
+            },
             last_saved_draft: saved_draft,
             show_archived_chat: false,
             expanded_thinking_msgs: HashSet::new(),
@@ -877,6 +892,16 @@ impl FocusDeckApp {
             show_expert_strip: false,
             show_composer_attach: false,
             show_composer_lenses: std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1"),
+            show_composer_vocab: snap_vocab,
+            vocab_active_slot: focusdeck_core::domain_vocab::VocabSlot::Component,
+            vocab_selected_ids: if snap_vocab {
+                vec!["fe_bento".into(), "fe_cmdk".into(), "fe_seg".into(), "fe_ref_apple".into()]
+            } else {
+                Vec::new()
+            },
+            vocab_hover_id: None,
+            vocab_undo_backup: None,
+            vocab_hint_dismissed_key: String::new(),
             lens_popover_scenario: if std::env::var("FOCUSDECK_SNAPSHOT_LENS_POPOVER").ok().as_deref() == Some("1") {
                 Some("debug".into())
             } else {
@@ -1038,6 +1063,15 @@ impl FocusDeckApp {
                 self.tab = MainTab::Plugins;
                 true
             }
+            "/vocab" | "/积木" | "/组件" => {
+                self.tab = MainTab::Chat;
+                self.show_composer_vocab = !self.show_composer_vocab;
+                if self.show_composer_vocab {
+                    self.show_composer_lenses = false;
+                    self.show_composer_attach = false;
+                }
+                true
+            }
             "/metaverse" | "/meta" | "/元宇宙" => {
                 self.companion_hall_tab = CompanionHallTab::Metaverse;
                 self.show_companion_hall = true;
@@ -1085,6 +1119,7 @@ impl FocusDeckApp {
                     self.show_composer_lenses = !self.show_composer_lenses;
                     if self.show_composer_lenses {
                         self.show_composer_attach = false;
+                        self.show_composer_vocab = false;
                     }
                 } else if matches!(trimmed, "off" | "clear" | "关" | "清除") {
                     let _ = self.orch.set_turn_cognitive_lens(None);
@@ -1201,6 +1236,10 @@ impl FocusDeckApp {
     }
 
     pub(crate) fn send_chat_async(&mut self, prompt: String, ctx: &egui::Context) {
+        // Reset ephemeral vocab popover / undo strip upon sending
+        self.show_composer_vocab = false;
+        self.vocab_undo_backup = None;
+        self.vocab_hint_dismissed_key.clear();
         // Immediate <0.5ms pet stance reaction right as the user hits Enter (zero network wait!)
         let _ = self.orch.pet_react_to_command(&prompt, false);
         let orch = Arc::clone(&self.orch);

@@ -5288,3 +5288,102 @@ fn test_v34_universal_plugin_marketplace_all_formats_and_security_audit() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v35_domain_vocab_all_professions_wireframe_compose_and_vernacular_upgrade() {
+    use crate::domain_vocab::{
+        compose_pro_prompt_spec, detect_vernacular_upgrade, resolve_domain_vocab, VocabSlot,
+    };
+    use crate::professions::ProfessionDomain;
+
+    let state = make_temp_dir("xyz_v35_vocab_state");
+    let ws = make_temp_dir("xyz_v35_vocab_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Every profession domain resolves to a rich, tailored 4-slot vocabulary kit!
+    let cases = [
+        ("frontend", ProfessionDomain::Engineering, "前端积木"),
+        ("ui_designer", ProfessionDomain::DesignVisual, "前端积木"),
+        ("fullstack", ProfessionDomain::Engineering, "架构零件"),
+        ("director", ProfessionDomain::VideoCreative, "镜头美学"),
+        ("lawyer", ProfessionDomain::LegalCompliance, "法务条款"),
+        ("pm", ProfessionDomain::WritingProduct, "方案框架"),
+        ("finance", ProfessionDomain::FinanceAnalysis, "财投模型"),
+        ("growth", ProfessionDomain::GrowthOps, "增长工具"),
+        ("custom_unknown", ProfessionDomain::Custom, "行家积木"),
+    ];
+    for (pid, dom, expected_btn) in cases {
+        let kit = resolve_domain_vocab(pid, dom);
+        assert_eq!(kit.button_label, expected_btn, "kit button mismatch for {}", pid);
+        assert!(
+            kit.items.len() >= 6,
+            "kit {} should have >=6 terms across 4 slots, got {}",
+            kit.kit_id,
+            kit.items.len()
+        );
+        for slot in VocabSlot::ALL {
+            assert!(
+                kit.items.iter().any(|it| it.slot == slot),
+                "kit {} missing slot {:?}",
+                kit.kit_id,
+                slot
+            );
+        }
+    }
+
+    // 2. Orchestrator switches to Frontend -> multi-select chips -> compose clean structured prompt spec
+    let _ = orch.set_profession_id("frontend");
+    let fe_kit = orch.active_domain_vocab();
+    assert_eq!(fe_kit.kit_id, "frontend_ui");
+    let picked = vec![
+        "fe_bento".to_string(),
+        "fe_cmdk".to_string(),
+        "fe_ref_linear".to_string(),
+        "fe_b_states".to_string(),
+    ];
+    let spec = compose_pro_prompt_spec(&fe_kit, &picked);
+    assert!(spec.contains("[行家规格参考 · 前端积木]"));
+    assert!(spec.contains("Bento Grid"));
+    assert!(spec.contains("Command Palette"));
+    assert!(spec.contains("Linear"));
+    assert!(spec.contains("Loading 骨架态"));
+
+    // 3. 0-Token Vernacular-to-Pro Upgrade across Frontend, Legal & Video + Idempotency guard
+    let up_fe = orch
+        .detect_input_vernacular_upgrade("帮我做一个好看的弹窗筛选列表页面，加个高级感切换")
+        .expect("should detect vernacular UI wording");
+    assert!(up_fe.upgraded_prompt.contains("[行家规格参考"));
+    assert!(up_fe.upgraded_prompt.contains("Drawer"));
+    assert!(up_fe.upgraded_prompt.contains("Segmented Control"));
+    assert!(
+        orch.detect_input_vernacular_upgrade(&up_fe.upgraded_prompt).is_none(),
+        "already-upgraded prompt must not re-trigger"
+    );
+
+    let up_law = detect_vernacular_upgrade(
+        "帮我看看这份合同有没有坑，违约赔钱怎么办",
+        "lawyer",
+        ProfessionDomain::LegalCompliance,
+    )
+    .expect("should detect vernacular legal wording");
+    assert!(up_law.upgraded_prompt.contains("违约"));
+
+    let up_vid = detect_vernacular_upgrade(
+        "帮我拍一个高级点的开头镜头，不要平淡",
+        "director",
+        ProfessionDomain::VideoCreative,
+    )
+    .expect("should detect vernacular video wording");
+    assert!(up_vid.upgraded_prompt.contains("3 秒强钩子"));
+
+    // 4. Save composed combo into Context Bank for cross-session #pro-* reuse
+    let saved = orch
+        .save_vocab_combo_to_bank(fe_kit.button_label, &spec)
+        .unwrap();
+    assert!(saved.shortcut.starts_with("pro-"));
+    assert!(saved.content.contains("Bento Grid"));
+    assert!(orch.search_bank_entries("Bento", 5).iter().any(|e| e.id == saved.id));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

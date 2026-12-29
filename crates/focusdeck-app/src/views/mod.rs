@@ -8,6 +8,7 @@ mod chat_terminal;
 mod cockpit;
 mod cognitive_lenses_ui;
 mod diff;
+mod domain_vocab_ui;
 mod epistemic_brain;
 mod github_radar_ui;
 mod goldmines;

@@ -7,6 +7,7 @@ pub mod cognitive_lens;
 pub mod compaction;
 pub mod companion;
 pub mod context_bank;
+pub mod domain_vocab;
 pub mod epistemic_memory;
 pub mod git;
 pub mod github_radar;

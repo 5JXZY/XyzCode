@@ -394,6 +394,7 @@ impl FocusDeckApp {
                     ("open_providers", "打开模型与驱动配置", "Ctrl 7"),
                     ("open_plugins", "打开全生态插件市场（兼容 MCP / plugin.json / SKILL.md / VSIX）", "PLUGINS"),
                     ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 8"),
+                    ("open_vocab", "打开当前职业行家积木与参考辞典（组件/条款/镜头/参考系）", "/vocab"),
                     ("open_lenses", "打开 9 大思维法与个人复利手册", "/lens"),
                     ("lens_first_principles", "启用思维透镜：第一性原理（复现找根因）", "/第一性"),
                     ("lens_feynman", "启用思维透镜：费曼学习法（大白话讲透）", "/费曼"),
@@ -535,6 +536,12 @@ impl FocusDeckApp {
                             self.tab = MainTab::Bank;
                             self.bank_show_epistemic = false;
                             self.bank_show_lenses = false;
+                        }
+                        "open_vocab" => {
+                            self.tab = MainTab::Chat;
+                            self.show_composer_vocab = true;
+                            self.show_composer_lenses = false;
+                            self.show_composer_attach = false;
                         }
                         "open_lenses" => {
                             self.tab = MainTab::Bank;

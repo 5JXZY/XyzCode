@@ -289,17 +289,30 @@ impl FocusDeckApp {
             let extra = (if self.lens_popover_quick_compound { 38.0 } else { 0.0 })
                 + (if self.lens_popover_ablation_line.is_some() { 26.0 } else { 0.0 });
             416.0 + extra
+        } else if self.show_composer_vocab {
+            let slot_cnt = self.orch.active_domain_vocab().items_in_slot(self.vocab_active_slot).len();
+            let rows = slot_cnt.div_ceil(2).max(1) as f32;
+            204.0 + rows * 60.0
         } else if self.show_composer_attach {
             38.0
         } else {
             0.0
         };
-        let strip_h = if !self.show_composer_lenses && (!is_fresh_welcome || !self.chat_input.trim().is_empty()) {
-            40.0
+        let vocab_hint_h = if !self.show_composer_lenses
+            && !self.show_composer_vocab
+            && (self.vocab_undo_backup.is_some()
+                || self.orch.detect_input_vernacular_upgrade(&self.chat_input).is_some())
+        {
+            46.0
         } else {
             0.0
         };
-        let composer_h = 182.0 + pii_h + pop_h + strip_h;
+        let strip_h = if !self.show_composer_lenses && !self.show_composer_vocab && (!is_fresh_welcome || !self.chat_input.trim().is_empty()) {
+            if self.chat_input.trim().chars().count() >= 6 { 64.0 } else { 40.0 }
+        } else {
+            0.0
+        };
+        let composer_h = 186.0 + pii_h + pop_h + strip_h + vocab_hint_h;
         let feed_h = (pane_h - 37.0 - banner_h - side_h - composer_h - 24.0).max(96.0);
 
         // Spacious centered editorial column when in single-pane focus mode (works at any resolution, 1080p -> 4K!)
@@ -508,7 +521,7 @@ impl FocusDeckApp {
 
                         // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero visual bloat!)
                         if is_fresh_welcome {
-                            let top_pad = if self.show_composer_lenses {
+                            let top_pad = if self.show_composer_lenses || self.show_composer_vocab {
                                 8.0
                             } else if no_providers && self.onboarding_dismissed {
                                 18.0

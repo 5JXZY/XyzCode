@@ -51,7 +51,7 @@ async fn main() -> Result<()> {
         println!("        pet [status|adopt <family> [name]|hatch|dex|chest|code|jogress|feed-git|duck|visitor|skills|card|motto|badges|quiz] | pet-float [desktop|window|off]");
         println!("        selftest | mcp-client [list|import|probe] | rules | pr-draft | role [code|architect|debug|review|tdd] | arena | repomap");
         println!("        notify [inbox|policy|test] | wellness [status|break|snooze <min>|mute] | lens [list|set <id>|base <id>|clear|handbook|sync]");
-        println!("        plugin [catalog [q]|list|audit <id-or-src>|install <id-or-src> [--allow-unreviewed] [--sandbox]|toggle <id>|remove <id>]");
+        println!("        plugin [catalog [q]|list|audit <id-or-src>|install <id-or-src> [--allow-unreviewed] [--sandbox]|toggle <id>|remove <id>] | vocab [list|upgrade <draft>]");
         println!("        pack [list|set] | vault [status|set|list] | gateway [start|token|tokens|revoke] | pair [code|list|revoke]");
         println!("        models | drivers | worktrees | new-worktree <branch> [setup] | commit <msg> | decay | evolve | digest | telemetry | fork <turn> | gc-checkpoints [keep]");
     };
@@ -1425,6 +1425,31 @@ async fn main() -> Result<()> {
             }
         }
         "plugin" => cmd_plugin::handle_plugin_cmd(&orch, &args)?,
+        "vocab" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            let kit = orch.active_domain_vocab();
+            match sub {
+                "upgrade" => {
+                    let draft = args[2..].join(" ");
+                    match orch.detect_input_vernacular_upgrade(&draft) {
+                        Some(s) => {
+                            println!("检测到口语表达 [{}]: {}", s.detected_phrase, s.hint_zh);
+                            println!("--- 升级后行家表达 ---\n{}", s.upgraded_prompt);
+                        }
+                        None => println!("当前草稿未命中口语模糊词（或已包含行家规格），当前职业词典：{}", kit.title),
+                    }
+                }
+                _ => {
+                    println!("{}（共 {} 块行家积木）", kit.title, kit.items.len());
+                    for slot in focusdeck_core::domain_vocab::VocabSlot::ALL {
+                        println!("\n[{}]", kit.slot_labels[slot.index()]);
+                        for it in kit.items_in_slot(slot) {
+                            println!("  - {:18} | {}（参考：{}）", it.label, it.plain_zh, it.reference_ex);
+                        }
+                    }
+                }
+            }
+        }
         _ => {
             eprintln!("未知子命令: `{}`", cmd);
             print_help();

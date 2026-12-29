@@ -72,6 +72,7 @@ impl FocusDeckApp {
                 ("/new-part", "开启新分节"),
                 ("/role", "切换角色权限锁"),
                 ("/rules", "项目规则体检"),
+                ("/vocab", "当前职业行家积木与参考辞典"),
                 ("/repomap", "仓库骨架索引"),
                 ("/pr", "一键生成 PR"),
                 ("/arena", "双模型赛马"),
@@ -324,12 +325,14 @@ impl FocusDeckApp {
             lens_guidance.compound_candidate.is_some()
         );
         let has_draft_text = !self.chat_input.trim().is_empty();
-        let show_lens_strip = (!unapplied_sugs.is_empty() || lens_guidance.compound_candidate.is_some())
+        let show_lens_strip = !self.show_composer_vocab
+            && !self.show_composer_lenses
+            && (!unapplied_sugs.is_empty() || lens_guidance.compound_candidate.is_some())
             && self.lens_hint_dismissed_key != hint_key
             && (has_draft_text || !is_fresh_welcome);
 
-        // Progressive Disclosure: show Mind-Read "猜你下一招" ONLY when lens strip isn't occupying the single slot!
-        if !show_lens_strip && (!is_fresh_welcome || has_draft_text) {
+        // Progressive Disclosure: show Mind-Read "猜你下一招" ONLY when no popover/lens strip occupies the slot!
+        if !self.show_composer_vocab && !self.show_composer_lenses && !show_lens_strip && (!is_fresh_welcome || has_draft_text) {
             self.render_live_mind_read_bar(ui, p, is_busy);
         }
 
@@ -388,6 +391,10 @@ impl FocusDeckApp {
                 });
             ui.add_space(4.0);
         }
+
+        // 0-Token Vernacular-to-Pro Upgrade Whisper Strip & Upward 4-Slot Pro Vocabulary Popover
+        self.render_vernacular_upgrade_strip(ui, p);
+        self.render_domain_vocab_popover(ui, p);
 
         // Dedicated In-Composer Plain-Language Cognitive Lens Popover (`✦ 思维 ▾`)
         if self.show_composer_lenses {
@@ -828,6 +835,7 @@ impl FocusDeckApp {
                             self.show_composer_attach = !self.show_composer_attach;
                             if self.show_composer_attach {
                                 self.show_composer_lenses = false;
+                                self.show_composer_vocab = false;
                             }
                         }
 
@@ -1111,6 +1119,38 @@ impl FocusDeckApp {
                             {
                                 self.show_composer_lenses = !self.show_composer_lenses;
                                 if self.show_composer_lenses {
+                                    self.show_composer_attach = false;
+                                    self.show_composer_vocab = false;
+                                }
+                            }
+
+                            // Dynamic Profession Pro-Vocabulary & Reference Button (`◈ 前端积木 ▾` / `◈ 镜头美学 ▾` / `◈ 法务条款 ▾`...)
+                            let vocab_kit = self.orch.active_domain_vocab();
+                            let v_sel_n = self.vocab_selected_ids.len();
+                            let vocab_lbl = if v_sel_n > 0 {
+                                format!("◈ {}({})", vocab_kit.button_label, v_sel_n)
+                            } else {
+                                format!("◈ {} ▾", vocab_kit.button_label)
+                            };
+                            let v_active = self.show_composer_vocab || v_sel_n > 0;
+                            let vocab_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(vocab_lbl)
+                                        .color(if v_active { p.accent_fg } else { p.fg_muted })
+                                        .size(11.0),
+                                )
+                                .fill(if v_active { p.accent_surface } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(6)),
+                            );
+                            if vocab_btn
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!("{}（随当前职业自动切换，附带线框图解与大白话说明）", vocab_kit.title))
+                                .clicked()
+                            {
+                                self.show_composer_vocab = !self.show_composer_vocab;
+                                if self.show_composer_vocab {
+                                    self.show_composer_lenses = false;
                                     self.show_composer_attach = false;
                                 }
                             }
