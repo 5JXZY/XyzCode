@@ -341,8 +341,15 @@ impl FocusDeckApp {
             .build()
             .expect("tokio runtime");
         let demo_agy = std::env::var("FOCUSDECK_SNAPSHOT_AGY_DEMO").ok().as_deref() == Some("1");
-        let state_override = if demo_agy {
-            let p = std::env::temp_dir().join("xyzcode_agy_demo_snap");
+        let is_snapshot_mode = demo_agy || std::env::var("FOCUSDECK_SNAPSHOT_OUT").is_ok();
+        let state_override = if is_snapshot_mode {
+            // Snapshot & visual audit runs MUST always use an isolated sandbox DB so they NEVER pollute user state!
+            let dir_name = if demo_agy {
+                "xyzcode_agy_demo_snap"
+            } else {
+                "xyzcode_ui_snapshot_sandbox"
+            };
+            let p = std::env::temp_dir().join(dir_name);
             let _ = std::fs::remove_dir_all(&p);
             Some(p)
         } else {

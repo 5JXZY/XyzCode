@@ -341,6 +341,27 @@ pub fn compose_pro_prompt_spec(kit: &DomainVocabKit, selected_ids: &[String]) ->
     format!("\n\n[行家规格参考 · {}]\n{}", kit.button_label, parts.join("\n"))
 }
 
+fn build_upgrade_suggestion(
+    kit: &DomainVocabKit,
+    draft: &str,
+    detected_phrase: String,
+    hint_zh: String,
+    mut recs: Vec<&'static str>,
+) -> Option<VernacularUpgradeSuggestion> {
+    recs.dedup();
+    let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
+    let spec = compose_pro_prompt_spec(kit, &ids);
+    if spec.is_empty() {
+        return None;
+    }
+    Some(VernacularUpgradeSuggestion {
+        detected_phrase,
+        hint_zh,
+        upgraded_prompt: format!("{}{}", draft, spec),
+        recommended_ids: recs,
+    })
+}
+
 /// 0-Token (<0.2ms) Vernacular-to-Pro Upgrade Detector:
 /// Quietly spots vague everyday wording in the user's draft and offers a 1-click pro rewrite!
 pub fn detect_vernacular_upgrade(
@@ -355,69 +376,61 @@ pub fn detect_vernacular_upgrade(
     let low = draft.to_ascii_lowercase();
     let kit = resolve_domain_vocab(profession_id, domain);
 
+    let has_any = |keys: &[&str]| keys.iter().any(|k| draft.contains(k) || low.contains(k));
+
     match kit.kit_id {
         "frontend_ui" => {
-            let mut recs: Vec<&'static str> = Vec::new();
-            let mut triggers: Vec<&str> = Vec::new();
-            if draft.contains("好看") || draft.contains("高级") || draft.contains("精致") || draft.contains("丑") {
+            // Guard: pure backend/API/DB bug reports mentioning "列表" shouldn't falsely trigger Bento UI hints
+            let explicit_ui = has_any(&["好看", "高级", "精致", "丑", "弹窗", "抽屉", "页面", "界面", "卡片", "首页", "按钮", "组件", "样式", "排版", "ui", "css"]);
+            let backend_signal = has_any(&["接口", "sql", "数据库", "分页", "重复提交", "并发", "报错", "panic", "后端", "事务"]);
+            if backend_signal && !explicit_ui {
+                return None;
+            }
+            let mut recs = Vec::new();
+            let mut triggers = Vec::new();
+            if has_any(&["好看", "高级", "精致", "丑"]) {
                 triggers.push("好看/高级");
                 recs.push("fe_ref_apple");
             }
-            if draft.contains("弹窗") || draft.contains("侧边") || draft.contains("抽屉") || draft.contains("详情") {
+            if has_any(&["弹窗", "侧边", "抽屉", "详情"]) {
                 triggers.push("弹窗/详情");
                 recs.push("fe_drawer");
             }
-            if draft.contains("筛选") || draft.contains("搜索") || draft.contains("分类") {
+            if has_any(&["筛选", "搜索", "分类"]) {
                 triggers.push("筛选/搜索");
                 recs.push("fe_filter");
             }
-            if draft.contains("列表") || draft.contains("页面") || draft.contains("界面") || draft.contains("卡片") || draft.contains("首页") || low.contains("ui") {
+            if has_any(&["列表", "页面", "界面", "卡片", "首页", "ui"]) {
                 triggers.push("页面/卡片");
                 recs.push("fe_bento");
                 recs.push("fe_b_states");
             }
-            if draft.contains("切换") || draft.contains("tab") || draft.contains("导航") {
+            if has_any(&["切换", "tab", "导航"]) {
                 triggers.push("切换/导航");
                 recs.push("fe_seg");
             }
             if triggers.is_empty() {
                 return None;
             }
-            recs.dedup();
-            let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-            let spec = compose_pro_prompt_spec(&kit, &ids);
             let hint_zh = if triggers.len() > 2 {
-                format!(
-                    "识别到「{}、{}」等 {} 处口语，可一键转为前端行家规格",
-                    triggers[0],
-                    triggers[1],
-                    triggers.len()
-                )
+                format!("识别到「{}、{}」等 {} 处口语，可一键转为前端行家规格", triggers[0], triggers[1], triggers.len())
             } else {
-                format!(
-                    "口语「{}」可一键转为前端行家规格（组件 + 风格 + 三态）",
-                    triggers.join(" / ")
-                )
+                format!("口语「{}」可一键转为前端行家规格（组件 + 风格 + 三态）", triggers.join(" / "))
             };
-            Some(VernacularUpgradeSuggestion {
-                detected_phrase: triggers.join(" · "),
-                hint_zh,
-                upgraded_prompt: format!("{}{}", draft, spec),
-                recommended_ids: recs,
-            })
+            build_upgrade_suggestion(&kit, draft, triggers.join(" · "), hint_zh, recs)
         }
         "backend_arch" => {
             let mut recs = Vec::new();
             let mut triggers = Vec::new();
-            if draft.contains("重复") || draft.contains("连点") || draft.contains("下单") || draft.contains("支付") {
+            if has_any(&["重复", "连点", "下单", "支付"]) {
                 triggers.push("防重/交易");
                 recs.push("be_idem");
             }
-            if draft.contains("分页") || draft.contains("列表") || draft.contains("卡顿") {
+            if has_any(&["分页", "列表", "卡顿"]) {
                 triggers.push("分页/性能");
                 recs.push("be_cursor");
             }
-            if draft.contains("接口") || draft.contains("api") || draft.contains("架构") || draft.contains("别挂") {
+            if has_any(&["接口", "api", "架构", "别挂"]) {
                 triggers.push("接口/稳定性");
                 recs.push("be_clean");
                 recs.push("be_cb");
@@ -425,85 +438,44 @@ pub fn detect_vernacular_upgrade(
             if triggers.is_empty() {
                 return None;
             }
-            recs.dedup();
-            let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-            let spec = compose_pro_prompt_spec(&kit, &ids);
-            Some(VernacularUpgradeSuggestion {
-                detected_phrase: triggers.join(" · "),
-                hint_zh: format!("可把「{}」补充为架构行家契约（含幂等、容错与边界要求）", triggers.join(" / ")),
-                upgraded_prompt: format!("{}{}", draft, spec),
-                recommended_ids: recs,
-            })
+            let hint = format!("可把「{}」补充为架构行家契约（含幂等、容错与边界要求）", triggers.join(" / "));
+            build_upgrade_suggestion(&kit, draft, triggers.join(" · "), hint, recs)
         }
-        "video_director" => {
-            if draft.contains("拍") || draft.contains("视频") || draft.contains("镜头") || draft.contains("高级") || draft.contains("脚本") || draft.contains("开头") {
-                let recs = vec!["vid_hook", "vid_shot", "vid_ref_a24", "vid_b_table"];
-                let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-                let spec = compose_pro_prompt_spec(&kit, &ids);
-                return Some(VernacularUpgradeSuggestion {
-                    detected_phrase: "视频/镜头描述".into(),
-                    hint_zh: "可一键补充专业景别、运镜、布光与可直接开拍的标准分镜表格式".into(),
-                    upgraded_prompt: format!("{}{}", draft, spec),
-                    recommended_ids: recs,
-                });
-            }
-            None
-        }
-        "legal_clauses" => {
-            if draft.contains("坑") || draft.contains("合同") || draft.contains("协议") || draft.contains("风险") || draft.contains("条款") {
-                let recs = vec!["law_matrix", "law_cap", "law_ref_biz", "law_b_cite"];
-                let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-                let spec = compose_pro_prompt_spec(&kit, &ids);
-                return Some(VernacularUpgradeSuggestion {
-                    detected_phrase: "合同审查口语".into(),
-                    hint_zh: "可一键转为专业法务审查指令（三级风险矩阵 + 违约上限 + 零幻觉法条红线）".into(),
-                    upgraded_prompt: format!("{}{}", draft, spec),
-                    recommended_ids: recs,
-                });
-            }
-            None
-        }
-        "finance_data" => {
-            if draft.contains("财报") || draft.contains("分析") || draft.contains("数据") || draft.contains("估值") || draft.contains("赚钱") {
-                let recs = vec!["fin_dupont", "fin_sens", "fin_ref_gs", "fin_b_cal"];
-                let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-                let spec = compose_pro_prompt_spec(&kit, &ids);
-                return Some(VernacularUpgradeSuggestion {
-                    detected_phrase: "财投分析口语".into(),
-                    hint_zh: "可一键补充杜邦拆解、三情景敏感性矩阵与严谨口径约束".into(),
-                    upgraded_prompt: format!("{}{}", draft, spec),
-                    recommended_ids: recs,
-                });
-            }
-            None
-        }
-        "growth_ops" => {
-            if draft.contains("文案") || draft.contains("卖货") || draft.contains("推广") || draft.contains("爆款") || draft.contains("转化") || draft.contains("拉新") {
-                let recs = vec!["gr_lp", "gr_hook", "gr_ref_xhs", "gr_b_comp"];
-                let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-                let spec = compose_pro_prompt_spec(&kit, &ids);
-                return Some(VernacularUpgradeSuggestion {
-                    detected_phrase: "营销增长口语".into(),
-                    hint_zh: "可一键升级为五段式高转化结构 + 去广告味钩子 + 合规边界".into(),
-                    upgraded_prompt: format!("{}{}", draft, spec),
-                    recommended_ids: recs,
-                });
-            }
-            None
-        }
-        _ => {
-            if draft.contains("方案") || draft.contains("需求") || draft.contains("文档") || draft.contains("汇报") || draft.contains("prd") {
-                let recs = vec!["pm_scqa", "pm_jtbd", "pm_ref_amazon", "pm_b_edge"];
-                let ids: Vec<String> = recs.iter().map(|s| (*s).into()).collect();
-                let spec = compose_pro_prompt_spec(&kit, &ids);
-                return Some(VernacularUpgradeSuggestion {
-                    detected_phrase: "方案文档口语".into(),
-                    hint_zh: "可一键补充 SCQA 金字塔、JTBD 场景与异常边界清单".into(),
-                    upgraded_prompt: format!("{}{}", draft, spec),
-                    recommended_ids: recs,
-                });
-            }
-            None
-        }
+        "video_director" if has_any(&["拍", "视频", "镜头", "高级", "脚本", "开头"]) => build_upgrade_suggestion(
+            &kit,
+            draft,
+            "视频/镜头描述".into(),
+            "可一键补充专业景别、运镜、布光与可直接开拍的标准分镜表格式".into(),
+            vec!["vid_hook", "vid_shot", "vid_ref_a24", "vid_b_table"],
+        ),
+        "legal_clauses" if has_any(&["坑", "合同", "协议", "风险", "条款"]) => build_upgrade_suggestion(
+            &kit,
+            draft,
+            "合同审查口语".into(),
+            "可一键转为专业法务审查指令（三级风险矩阵 + 违约上限 + 零幻觉法条红线）".into(),
+            vec!["law_matrix", "law_cap", "law_ref_biz", "law_b_cite"],
+        ),
+        "finance_data" if has_any(&["财报", "分析", "数据", "估值", "赚钱"]) => build_upgrade_suggestion(
+            &kit,
+            draft,
+            "财投分析口语".into(),
+            "可一键补充杜邦拆解、三情景敏感性矩阵与严谨口径约束".into(),
+            vec!["fin_dupont", "fin_sens", "fin_ref_gs", "fin_b_cal"],
+        ),
+        "growth_ops" if has_any(&["文案", "卖货", "推广", "爆款", "转化", "拉新"]) => build_upgrade_suggestion(
+            &kit,
+            draft,
+            "营销增长口语".into(),
+            "可一键升级为五段式高转化结构 + 去广告味钩子 + 合规边界".into(),
+            vec!["gr_lp", "gr_hook", "gr_ref_xhs", "gr_b_comp"],
+        ),
+        "product_writing" | "universal_pro" if has_any(&["方案", "需求", "文档", "汇报", "prd"]) => build_upgrade_suggestion(
+            &kit,
+            draft,
+            "方案文档口语".into(),
+            "可一键补充 SCQA 金字塔、JTBD 场景与异常边界清单".into(),
+            vec!["pm_scqa", "pm_jtbd", "pm_ref_amazon", "pm_b_edge"],
+        ),
+        _ => None,
     }
 }

@@ -5359,6 +5359,19 @@ fn test_v35_domain_vocab_all_professions_wireframe_compose_and_vernacular_upgrad
         orch.detect_input_vernacular_upgrade(&up_fe.upgraded_prompt).is_none(),
         "already-upgraded prompt must not re-trigger"
     );
+    // Regression guard: pure backend/API bug mentioning "列表" must NOT falsely trigger frontend Bento Grid!
+    assert!(
+        orch.detect_input_vernacular_upgrade("接口经常重复提交且列表分页卡顿").is_none(),
+        "backend API/pagination bug must not false-trigger frontend Bento UI hint"
+    );
+    let up_be = detect_vernacular_upgrade(
+        "接口经常重复提交且列表分页卡顿",
+        "fullstack",
+        ProfessionDomain::Engineering,
+    )
+    .expect("backend profession should upgrade API idempotency + cursor pagination");
+    assert!(up_be.upgraded_prompt.contains("Idempotency"));
+    assert!(up_be.upgraded_prompt.contains("Cursor"));
 
     let up_law = detect_vernacular_upgrade(
         "帮我看看这份合同有没有坑，违约赔钱怎么办",

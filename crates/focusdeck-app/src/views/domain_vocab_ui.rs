@@ -273,6 +273,8 @@ impl FocusDeckApp {
             return;
         }
         let kit = self.orch.active_domain_vocab();
+        // Self-sanitize stale IDs whenever user switches profession so badge count & insert never drift!
+        self.vocab_selected_ids.retain(|id| kit.find_item(id).is_some());
         let active_slot = self.vocab_active_slot;
         let slot_items = kit.items_in_slot(active_slot);
 
@@ -444,7 +446,7 @@ impl FocusDeckApp {
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let spec_block = compose_pro_prompt_spec(&kit, &self.vocab_selected_ids);
-                            if sel_cnt > 0 {
+                            if sel_cnt > 0 && !spec_block.is_empty() {
                                 if btn_accent(ui, p, &format!("插入输入框 ({})", sel_cnt)).clicked() {
                                     self.vocab_undo_backup = Some(self.chat_input.clone());
                                     if self.chat_input.trim().is_empty() {

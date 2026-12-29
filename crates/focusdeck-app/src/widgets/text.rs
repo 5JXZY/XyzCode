@@ -663,7 +663,9 @@ pub fn syntax_highlight_code_job(
             let start = i;
             i += 1;
             while i < len {
-                let ch = code[i..].chars().next().unwrap();
+                let Some(ch) = code[i..].chars().next() else {
+                    break;
+                };
                 let step = ch.len_utf8();
                 if ch == '\\' && i + 1 < len {
                     i += 1;
@@ -713,7 +715,9 @@ pub fn syntax_highlight_code_job(
             push(&mut job, word, col);
             continue;
         }
-        let ch = code[i..].chars().next().unwrap();
+        let Some(ch) = code[i..].chars().next() else {
+            break;
+        };
         let next = i + ch.len_utf8();
         push(&mut job, &code[i..next], fallback_color);
         i = next;

@@ -358,10 +358,14 @@ impl FocusDeckApp {
             });
             ui.add_space(4.0);
         }
+    }
 
-        // (D) Optional Privacy Shield Config Strip (custom confidential entity names!)
-        if self.show_pii_popover {
-            Frame::NONE
+    /// Standalone Privacy Shield Config Popover (always opens cleanly regardless of welcome/lens state!).
+    pub(super) fn render_pii_shield_popover(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if !self.show_pii_popover {
+            return;
+        }
+        Frame::NONE
                 .fill(p.card_elevated)
                 .corner_radius(CornerRadius::same(10))
                 .stroke(Stroke::new(1.0_f32, p.accent))
@@ -415,8 +419,7 @@ impl FocusDeckApp {
                         });
                     });
                 });
-            ui.add_space(4.0);
-        }
+        ui.add_space(4.0);
     }
 
     /// 3. Adaptive Profession Right-Pane Canvas (Redline 红蓝对照 · Storyboard 分镜 & Moodboard · Decision Matrix)
