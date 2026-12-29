@@ -6,7 +6,7 @@ use crate::widgets::{
     btn_ghost, btn_primary, btn_secondary, btn_tone, hairline_divider, page_header, pill_badge,
     studio_text_input, studio_toggle_row, surface_card, Tone,
 };
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use focusdeck_core::agent::{
     discover_cli_drivers, fetch_provider_models, test_provider_connectivity,
 };
@@ -185,9 +185,10 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                 }
 
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     ui.checkbox(&mut self.prov_is_default, "设为默认主力提供商");
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     // XyzCode Reasoning Effort selector
                     ui.label(RichText::new("推理深度:").color(p.fg_muted).size(11.6));
                     let cur_eff = self.orch.reasoning_effort();
@@ -262,7 +263,8 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                             hairline_divider(ui, p);
                             ui.add_space(6.0);
                         }
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                             ui.label(RichText::new(&pr.name).color(p.fg).strong().size(13.0));
                             if pr.is_default {
                                 pill_badge(ui, p, "默认主力", Tone::Success);
@@ -322,12 +324,25 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("2. 本机外部 CLI 驱动（统一调度本机终端 Agent：dsh / claude / codex / gemini / opencode）").color(p.fg).strong().size(13.6));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if btn_secondary(ui, p, "重新探测").clicked() {
-                            let found = discover_cli_drivers();
-                            if let Ok(mut d) = self.orch.cli_drivers.lock() {
-                                *d = found;
-                            }
-                            self.set_toast("已重新扫描本机 CLI 驱动");
+                        let probing = self.cli_probing.load(Ordering::SeqCst);
+                        let lbl = if probing { "探测中..." } else { "重新探测" };
+                        if btn_secondary(ui, p, lbl).clicked() && !probing {
+                            let flag = Arc::clone(&self.cli_probing);
+                            flag.store(true, Ordering::SeqCst);
+                            self.spawn_bg_io(
+                                ctx,
+                                Some("正在后台扫描本机外部 CLI 驱动...".into()),
+                                false,
+                                move |orch| {
+                                    let found = discover_cli_drivers();
+                                    let ready_n = found.iter().filter(|d| d.installed).count();
+                                    if let Ok(mut d) = orch.cli_drivers.lock() {
+                                        *d = found;
+                                    }
+                                    flag.store(false, Ordering::SeqCst);
+                                    Some(format!("本机 CLI 驱动扫描完成：{} / 5 已就绪", ready_n))
+                                },
+                            );
                         }
                     });
                 });

@@ -13,6 +13,7 @@ use focusdeck_core::oracle::{
     format_eta_range, speculative_combo_presets, MoveCondition, MoveStatus, OracleRiskLevel,
 };
 use focusdeck_core::types::{ContinueMode, Task, TaskStatus};
+use std::sync::{atomic::Ordering, Arc};
 
 impl FocusDeckApp {
     pub(super) fn render_cockpit_view(
@@ -204,16 +205,10 @@ impl FocusDeckApp {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .collect();
-                    let c_list: Vec<String> = self
-                        .oracle_draft_checks
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
                     let draft_pred = self.orch.predict_draft_oracle(
                         &self.oracle_draft_prompt,
                         &f_list,
-                        &c_list,
+                        &[],
                         self.orch.default_compute_spec().profile,
                     );
                     let r_tone = match draft_pred.risk_level {
@@ -267,7 +262,7 @@ impl FocusDeckApp {
                         });
                     }
                     // v2.3: 3-Strategy What-If Scenario Comparator Cards!
-                    let scenarios = self.orch.compare_oracle_scenarios(&self.oracle_draft_prompt, &f_list, &c_list);
+                    let scenarios = self.orch.compare_oracle_scenarios(&self.oracle_draft_prompt, &f_list, &[]);
                     ui.add_space(6.0);
                     ui.columns(3, |cols| {
                         for (idx, sc) in scenarios.iter().enumerate() {
@@ -421,8 +416,9 @@ impl FocusDeckApp {
                             }
                         });
 
-                    ui.add_space(6.0);
+                    ui.add_space(12.0);
                     ui.label(RichText::new("触发闸门:").color(p.fg_muted).size(11.4));
+                    ui.add_space(4.0);
                     for cond in MoveCondition::all() {
                         let sel = self.oracle_move_cond == cond;
                         let r = if sel { btn_primary(ui, p, cond.short_tag()) } else { btn_ghost(ui, p, cond.short_tag()) };
@@ -573,6 +569,49 @@ impl FocusDeckApp {
             // ================================================================
             let races = self.orch.list_arena_races();
             let lb = self.orch.arena_leaderboard();
+
+            // 3s-throttled background probe for Arena contender git diffs & L2 drift checks (zero per-frame git!)
+            let need_probe = (!races.is_empty() || !unread_l2.is_empty())
+                && self
+                    .cockpit_cache_at
+                    .map(|t| t.elapsed() >= std::time::Duration::from_secs(3))
+                    .unwrap_or(true);
+            if need_probe && !self.cockpit_probe_busy.swap(true, Ordering::SeqCst) {
+                self.cockpit_cache_at = Some(std::time::Instant::now());
+                let orch = Arc::clone(&self.orch);
+                let arena_cache = Arc::clone(&self.cockpit_arena_cache);
+                let drift_cache = Arc::clone(&self.cockpit_drift_cache);
+                let busy_flag = Arc::clone(&self.cockpit_probe_busy);
+                let race_contenders: Vec<focusdeck_core::arena::ArenaContender> = races
+                    .iter()
+                    .take(2)
+                    .flat_map(|r| [r.contender_a.clone(), r.contender_b.clone()])
+                    .collect();
+                let outbox_ids: Vec<String> = unread_l2.iter().map(|it| it.id.clone()).collect();
+                let ctx_c = ctx.clone();
+                self.rt.spawn_blocking(move || {
+                    let mut next_arena = std::collections::HashMap::new();
+                    for c in &race_contenders {
+                        next_arena.insert(c.task_id.clone(), orch.inspect_arena_contender(c));
+                    }
+                    let mut next_drift = std::collections::HashMap::new();
+                    for oid in &outbox_ids {
+                        if let Some(dr) = orch.check_outbox_drift(oid) {
+                            next_drift.insert(oid.clone(), dr);
+                        }
+                    }
+                    if let Ok(mut ac) = arena_cache.lock() {
+                        *ac = next_arena;
+                    }
+                    if let Ok(mut dc) = drift_cache.lock() {
+                        *dc = next_drift;
+                    }
+                    busy_flag.store(false, Ordering::SeqCst);
+                    ctx_c.request_repaint();
+                });
+            }
+            let arena_snap = self.cockpit_arena_cache.lock().map(|g| g.clone()).unwrap_or_default();
+            let drift_snap = self.cockpit_drift_cache.lock().map(|g| g.clone()).unwrap_or_default();
             surface_card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("多模型同题赛马 Arena & Boomerang 接力棒").color(p.fg).strong().size(13.6));
@@ -621,8 +660,20 @@ impl FocusDeckApp {
                     hairline_divider(ui, p);
                     ui.add_space(6.0);
                     for race in races.iter().take(2) {
-                        let ma = self.orch.inspect_arena_contender(&race.contender_a);
-                        let mb = self.orch.inspect_arena_contender(&race.contender_b);
+                        let fallback_m = |c: &focusdeck_core::arena::ArenaContender| {
+                            arena_snap.get(&c.task_id).cloned().unwrap_or_else(|| {
+                                focusdeck_core::arena::ArenaLiveMetrics {
+                                    status: TaskStatus::Running,
+                                    weighted_tau: 0,
+                                    changed_files: 0,
+                                    additions: 0,
+                                    deletions: 0,
+                                    summary: "后台正在统计 Worktree 改动...".into(),
+                                }
+                            })
+                        };
+                        let ma = fallback_m(&race.contender_a);
+                        let mb = fallback_m(&race.contender_b);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&race.title).color(p.fg).strong().size(12.2));
                             if let Some(ref w) = race.winner_slot {
@@ -755,7 +806,7 @@ impl FocusDeckApp {
                         });
 
                     // F2 (FIG. 03): Live Workspace Drift Guard (W@v1 -> W@v2) & Dual Continuation Semantics
-                    let drift_opt = self.orch.check_outbox_drift(&item.id);
+                    let drift_opt = drift_snap.get(&item.id);
                     if let Some(ref dr) = drift_opt {
                         if dr.drifted {
                             ui.add_space(8.0);

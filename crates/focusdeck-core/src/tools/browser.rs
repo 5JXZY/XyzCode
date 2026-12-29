@@ -126,7 +126,7 @@ fn shared_browser_http_client() -> Result<&'static reqwest::Client, String> {
                 .connect_timeout(Duration::from_secs(8))
                 .redirect(redirect_policy)
                 .tcp_nodelay(true)
-                .user_agent("XyzCode/3.4 (Pure-Rust)")
+                .user_agent(concat!("XyzCode/", env!("CARGO_PKG_VERSION"), " (Pure-Rust)"))
                 .build()
                 .map_err(|e| e.to_string())
         })

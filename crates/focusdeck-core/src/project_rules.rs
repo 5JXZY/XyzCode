@@ -72,56 +72,70 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     // Convenience: bare extension pattern like "*.rs" matches files in any directory
     if pat.starts_with("*.") && !pat.contains('/') {
         let ext = &pat[1..]; // ".rs"
-        return txt.ends_with(ext);
+        if !ext.contains('*') && !ext.contains('?') {
+            return txt.to_ascii_lowercase().ends_with(&ext.to_ascii_lowercase());
+        }
     }
-    glob_match_rec(pat.as_bytes(), txt.as_bytes())
+    let pat_chars: Vec<char> = pat.chars().collect();
+    let txt_chars: Vec<char> = txt.chars().collect();
+    let mut memo = vec![vec![None; txt_chars.len() + 1]; pat_chars.len() + 1];
+    glob_match_memo(&pat_chars, &txt_chars, 0, 0, &mut memo)
 }
 
-fn glob_match_rec(pat: &[u8], txt: &[u8]) -> bool {
-    if pat.is_empty() {
-        return txt.is_empty();
+fn glob_match_memo(
+    pat: &[char],
+    txt: &[char],
+    pi: usize,
+    ti: usize,
+    memo: &mut [Vec<Option<bool>>],
+) -> bool {
+    if let Some(cached) = memo[pi][ti] {
+        return cached;
     }
-    if pat.len() >= 2 && pat[0] == b'*' && pat[1] == b'*' {
+    let res = if pi == pat.len() {
+        ti == txt.len()
+    } else if pi + 1 < pat.len() && pat[pi] == '*' && pat[pi + 1] == '*' {
         // Consume consecutive `*` and optional `/`
-        let mut next = 2;
-        while next < pat.len() && pat[next] == b'*' {
+        let mut next = pi + 2;
+        while next < pat.len() && pat[next] == '*' {
             next += 1;
         }
-        if next < pat.len() && pat[next] == b'/' {
+        if next < pat.len() && pat[next] == '/' {
             // `**/` matches zero or more path segments
-            if glob_match_rec(&pat[next + 1..], txt) {
-                return true;
-            }
-            for i in 0..txt.len() {
-                if txt[i] == b'/' && glob_match_rec(&pat[next + 1..], &txt[i + 1..]) {
-                    return true;
+            let mut matched = glob_match_memo(pat, txt, next + 1, ti, memo);
+            if !matched {
+                for i in ti..txt.len() {
+                    if txt[i] == '/' && glob_match_memo(pat, txt, next + 1, i + 1, memo) {
+                        matched = true;
+                        break;
+                    }
                 }
             }
-            return false;
+            matched
         } else {
             // Trailing `**` matches anything
-            for i in 0..=txt.len() {
-                if glob_match_rec(&pat[next..], &txt[i..]) {
-                    return true;
+            let mut matched = false;
+            for i in ti..=txt.len() {
+                if glob_match_memo(pat, txt, next, i, memo) {
+                    matched = true;
+                    break;
                 }
             }
-            return false;
+            matched
         }
-    }
-    if pat[0] == b'*' {
+    } else if pat[pi] == '*' {
         // Single `*` matches any char except `/`
-        if glob_match_rec(&pat[1..], txt) {
-            return true;
-        }
-        if !txt.is_empty() && txt[0] != b'/' {
-            return glob_match_rec(pat, &txt[1..]);
-        }
-        return false;
-    }
-    if pat[0] == b'?' {
-        return !txt.is_empty() && txt[0] != b'/' && glob_match_rec(&pat[1..], &txt[1..]);
-    }
-    !txt.is_empty() && pat[0].eq_ignore_ascii_case(&txt[0]) && glob_match_rec(&pat[1..], &txt[1..])
+        glob_match_memo(pat, txt, pi + 1, ti, memo)
+            || (ti < txt.len() && txt[ti] != '/' && glob_match_memo(pat, txt, pi, ti + 1, memo))
+    } else if pat[pi] == '?' {
+        ti < txt.len() && txt[ti] != '/' && glob_match_memo(pat, txt, pi + 1, ti + 1, memo)
+    } else {
+        ti < txt.len()
+            && pat[pi].to_ascii_lowercase() == txt[ti].to_ascii_lowercase()
+            && glob_match_memo(pat, txt, pi + 1, ti + 1, memo)
+    };
+    memo[pi][ti] = Some(res);
+    res
 }
 
 /// Parses optional YAML frontmatter (`--- ... ---`) for `description`, `globs`, `alwaysApply`, `mode`.
@@ -153,6 +167,7 @@ fn parse_frontmatter(raw: &str) -> (String, Vec<String>, Option<bool>, Option<Ru
     let mut globs = Vec::new();
     let mut always_apply: Option<bool> = None;
     let mut mode: Option<RuleTriggerMode> = None;
+    let mut in_globs_list = false;
 
     for line in fm.lines() {
         let l = line.trim();
@@ -162,6 +177,7 @@ fn parse_frontmatter(raw: &str) -> (String, Vec<String>, Option<bool>, Option<Ru
         if let Some((k, v)) = l.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().trim_matches('"').trim_matches('\'');
+            in_globs_list = matches!(key.as_str(), "globs" | "glob");
             match key.as_str() {
                 "description" | "title" => description = val.to_string(),
                 "alwaysapply" | "always_apply" => {
@@ -191,9 +207,11 @@ fn parse_frontmatter(raw: &str) -> (String, Vec<String>, Option<bool>, Option<Ru
                 _ => {}
             }
         } else if let Some(item) = l.strip_prefix("- ") {
-            let g = item.trim().trim_matches('"').trim_matches('\'');
-            if !g.is_empty() && (g.contains('*') || g.contains('.') || g.contains('/')) {
-                globs.push(g.to_string());
+            if in_globs_list {
+                let g = item.trim().trim_matches('"').trim_matches('\'');
+                if !g.is_empty() {
+                    globs.push(g.to_string());
+                }
             }
         }
     }
@@ -253,7 +271,25 @@ pub fn evaluate_project_rules(
         }
     }
 
-    // 2. Directory-based scoped rules (`.xyzcode/rules/*.md`, `.cursor/rules/*.mdc|*.md`, `.windsurf/rules/*.md`)
+    // 2. Directory-based scoped rules (bounded recursive depth <= 3)
+    fn collect_rule_files(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+        if depth > 3 || out.len() >= 128 {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if out.len() >= 128 {
+                break;
+            }
+            if p.is_dir() {
+                collect_rule_files(&p, depth + 1, out);
+            } else if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
     let rule_dirs = [
         (".xyzcode/rules", ".xyzcode/rules"),
         (".cursor/rules", ".cursor/rules"),
@@ -261,13 +297,9 @@ pub fn evaluate_project_rules(
     ];
     for (dir_rel, fmt) in rule_dirs {
         let dir = cwd.join(dir_rel);
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-        files.sort();
+        let mut files = Vec::new();
+        collect_rule_files(&dir, 0, &mut files);
         for p in files {
-            if !p.is_file() {
-                continue;
-            }
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
             if !matches!(ext.as_str(), "md" | "mdc" | "txt") {
                 continue;
@@ -397,15 +429,26 @@ pub fn create_xyz_project_rule(
     globs: &[String],
     body: &str,
 ) -> Result<String, String> {
-    let slug: String = name
-        .trim()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
-        .take(36)
-        .collect();
-    if slug.is_empty() {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
         return Err("规则名称不能为空".into());
     }
+    let raw_slug: String = trimmed_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(36)
+        .collect();
+    let slug = if raw_slug.chars().any(|c| c.is_ascii_alphanumeric()) {
+        raw_slug
+    } else {
+        format!("rule_{}", &uuid::Uuid::new_v4().simple().to_string()[..6])
+    };
     let dir = cwd.join(".xyzcode").join("rules");
     fs::create_dir_all(&dir).map_err(|e| format!("创建 .xyzcode/rules 目录失败: {}", e))?;
     let file_path = dir.join(format!("{}.md", slug));

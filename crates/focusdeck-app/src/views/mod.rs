@@ -39,6 +39,17 @@ impl eframe::App for FocusDeckApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let _rt_guard = self.rt.enter();
+        if self.bg_workspace_reset_needed.swap(false, Ordering::SeqCst) {
+            self.bg_refresh_needed.store(false, Ordering::SeqCst);
+            self.reset_workspace_view_state();
+        } else if self.bg_refresh_needed.swap(false, Ordering::SeqCst) {
+            self.refresh_workspace_views();
+        }
+        if let Ok(mut slot) = self.bg_pr_draft_ready.lock() {
+            if let Some(draft) = slot.take() {
+                self.pr_draft_modal = Some(draft);
+            }
+        }
         self.poll_github_radar_background(ctx);
         let p = self.palette;
         let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);
@@ -514,7 +525,7 @@ impl FocusDeckApp {
     ) {
         Frame::NONE
             .fill(p.tab_strip)
-            .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+            .corner_radius(CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 })
             .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new((ui.available_width() - 4.0).max(160.0), 26.0), |ui| {

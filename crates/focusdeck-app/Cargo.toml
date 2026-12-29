@@ -15,7 +15,7 @@ focusdeck-core = { path = "../focusdeck-core" }
 tokio.workspace = true
 eframe.workspace = true
 egui.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image.workspace = true
 rfd.workspace = true
 chrono.workspace = true
 serde_json.workspace = true

@@ -1881,6 +1881,9 @@ impl FocusStore {
             let _ = self.upsert_entity_and_link(&bank_id, &ename, &elabel, unit_id);
         }
 
+        // Recompile Living Pages so the restored unit immediately reappears in pages & mirrors!
+        let _ = self.refresh_living_pages(&bank_id, "restore 恢复重建");
+
         Ok(restored_links)
     }
 
@@ -2128,6 +2131,9 @@ impl FocusStore {
 
         // --- Arm 4: Chinese + English Temporal Proximity ---
         let temp_window = parse_temporal_window(query, now);
+        let has_content_or_graph_hit =
+            !semantic_arm.is_empty() || !bm25_arm.is_empty() || !graph_arm.is_empty();
+        let allow_recency_fallback = query.trim().is_empty() || has_content_or_graph_hit;
         let mut temporal_scored: Vec<(String, f64)> = Vec::new();
         for u in &scoped {
             let dt = u
@@ -2145,7 +2151,7 @@ impl FocusStore {
                         let prox = (1.0 - (dist / span)).clamp(0.15, 1.0);
                         temporal_scored.push((u.id.clone(), prox));
                     }
-                } else {
+                } else if allow_recency_fallback {
                     let age_days = (now - d).num_hours().max(0) as f64 / 24.0;
                     let rec = (-age_days / 21.0).exp();
                     if rec >= 0.25 {

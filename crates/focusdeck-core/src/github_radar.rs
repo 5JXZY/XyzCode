@@ -28,7 +28,7 @@ fn shared_github_http_client() -> Result<&'static reqwest::Client> {
                 .timeout(std::time::Duration::from_secs(14))
                 .connect_timeout(std::time::Duration::from_secs(8))
                 .pool_idle_timeout(std::time::Duration::from_secs(90))
-                .user_agent("XyzCode-GitHub-Radar/3.4")
+                .user_agent(concat!("XyzCode-GitHub-Radar/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|e| e.to_string())
         })

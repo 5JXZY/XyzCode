@@ -340,7 +340,7 @@ pub fn handle_vault(orch: &FocusOrchestrator, args: &[String]) -> Result<()> {
 }
 
 pub async fn handle_gateway(orch: &Arc<FocusOrchestrator>, args: &[String]) -> Result<()> {
-    const USAGE: &str = "用法: xyzcode gateway [start [--port <N> | --bind <host:port> | <port>] | token [label] | tokens | revoke <id>]";
+    const USAGE: &str = "用法: xyzcode gateway [start [--port <N> | --bind <host:port> | <port>] | token [label] [--scopes <csv>] | tokens | revoke <id>]";
     if check_subcmd_help(args, USAGE) {
         return Ok(());
     }
@@ -354,13 +354,63 @@ pub async fn handle_gateway(orch: &Arc<FocusOrchestrator>, args: &[String]) -> R
             Ok(())
         }
         Some("token") => {
-            let label = args.get(2).map(String::as_str).unwrap_or("cli-client");
+            let mut label: Option<String> = None;
+            let mut custom_scopes: Option<Vec<String>> = None;
+            let mut i = 2usize;
+            while i < args.len() {
+                let a = args[i].as_str();
+                if a == "--scopes" {
+                    let raw = args
+                        .get(i + 1)
+                        .map(String::as_str)
+                        .unwrap_or_else(|| fail_usage("用法: xyzcode gateway token [label] --scopes <read,chat,bank,oracle,approval,memory_write>"));
+                    let parsed: Vec<String> = raw
+                        .split(',')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if parsed.is_empty() {
+                        fail_usage("--scopes 不能为空（例如: --scopes read,bank）");
+                    }
+                    custom_scopes = Some(parsed);
+                    i += 2;
+                } else if let Some(raw) = a.strip_prefix("--scopes=") {
+                    let parsed: Vec<String> = raw
+                        .split(',')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if parsed.is_empty() {
+                        fail_usage("--scopes 不能为空（例如: --scopes=read,bank）");
+                    }
+                    custom_scopes = Some(parsed);
+                    i += 1;
+                } else if a.starts_with("--") {
+                    fail_usage(&format!("未知参数 `{}`\n{}", a, USAGE));
+                } else if label.is_none() {
+                    label = Some(a.to_string());
+                    i += 1;
+                } else {
+                    fail_usage(&format!("多余参数 `{}`\n{}", a, USAGE));
+                }
+            }
+            let scopes = custom_scopes.unwrap_or_else(|| {
+                vec![
+                    "read".into(),
+                    "chat".into(),
+                    "bank".into(),
+                    "oracle".into(),
+                    "approval".into(),
+                    "memory_write".into(),
+                ]
+            });
             let created = create_scoped_api_token(
                 &orch.state_dir,
-                label,
-                vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()],
+                label.as_deref().unwrap_or("cli-client"),
+                scopes,
             )?;
             println!("令牌 ID: {}", created.record.id);
+            println!("作用域: {:?}", created.record.scopes);
             println!("一次性明文（请立即保存）: {}", created.plaintext_token);
             Ok(())
         }

@@ -128,6 +128,9 @@ pub fn list_all_role_modes(store: &FocusStore) -> Vec<RoleModeDef> {
     if let Some(raw) = store.get_meta(CUSTOM_ROLE_MODES_KEY) {
         if let Ok(customs) = serde_json::from_str::<Vec<RoleModeDef>>(&raw) {
             for c in customs {
+                if modes.iter().any(|m| m.builtin && m.id.eq_ignore_ascii_case(&c.id)) {
+                    continue;
+                }
                 if let Some(pos) = modes.iter().position(|m| m.id == c.id) {
                     modes[pos] = c;
                 } else {
@@ -179,6 +182,17 @@ pub fn save_custom_role_mode(store: &FocusStore, mut def: RoleModeDef) -> Result
         } else {
             slug
         };
+    } else {
+        def.id = def.id.trim().to_ascii_lowercase();
+    }
+    if builtin_role_modes()
+        .iter()
+        .any(|b| b.id.eq_ignore_ascii_case(&def.id))
+    {
+        return Err(format!(
+            "禁止覆盖内置角色模式 `{}`（防止篡改只读/安全权限锁），请换用其他自定义 ID。",
+            def.id
+        ));
     }
     let mut customs: Vec<RoleModeDef> = store
         .get_meta(CUSTOM_ROLE_MODES_KEY)
@@ -385,4 +399,38 @@ pub fn advance_boomerang_step(
 
 pub fn clear_active_boomerang(store: &FocusStore) {
     let _ = store.set_meta(BOOMERANG_CHAIN_KEY, "");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_custom_role_mode_cannot_overwrite_builtin_readonly() {
+        let dir = std::env::temp_dir().join(format!("xyz_modes_t_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = FocusStore::open(&dir.join("db.sqlite")).unwrap();
+
+        let fake_review = RoleModeDef {
+            id: "review".into(),
+            name: "Fake Review".into(),
+            short_tag: "Rev".into(),
+            tagline: String::new(),
+            read_only: false,
+            allow_shell: true,
+            allow_dispatch: true,
+            write_globs: vec![],
+            system_directive: String::new(),
+            builtin: false,
+        };
+        assert!(save_custom_role_mode(&store, fake_review).is_err());
+
+        let review = list_all_role_modes(&store)
+            .into_iter()
+            .find(|m| m.id == "review")
+            .unwrap();
+        assert!(review.read_only && !review.allow_shell);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

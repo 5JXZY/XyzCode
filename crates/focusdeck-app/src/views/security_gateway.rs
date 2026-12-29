@@ -8,7 +8,7 @@ use crate::widgets::{
     middle_ellipsis, page_header, pill_badge, set_collapsible_sections_open, studio_text_input,
     Tone,
 };
-use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use focusdeck_core::capabilities::PackMode;
 use focusdeck_core::local_gateway::{
     create_scoped_api_token, generate_remote_pairing_code, list_api_tokens, list_paired_devices,
@@ -197,27 +197,39 @@ impl FocusDeckApp {
                                     .stroke(Stroke::new(1.0_f32, p.border))
                                     .inner_margin(Margin::symmetric(9, 6))
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                                             ui.label(RichText::new(&srv.name).color(p.fg).strong().size(11.6));
                                             pill_badge(ui, p, srv.transport.label(), Tone::Neutral);
                                             pill_badge(ui, p, &format!("{} 工具", srv.cached_tools.len()), Tone::Success);
-                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                if btn_ghost(ui, p, "×").clicked() {
-                                                    let _ = self.orch.remove_external_mcp_server(&srv.id);
+                                        });
+                                        ui.add_space(3.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                                            for mode in [PackMode::AlwaysOn, PackMode::Manifest, PackMode::Off] {
+                                                let act = srv.mode == mode;
+                                                if (if act { btn_accent(ui, p, mode.label_zh()) } else { btn_ghost(ui, p, mode.label_zh()) }).clicked() {
+                                                    let _ = self.orch.set_external_mcp_mode(&srv.id, mode);
                                                 }
-                                                if btn_ghost(ui, p, "探测").clicked() {
-                                                    match self.orch.probe_external_mcp(&srv.id) {
-                                                        Ok(u) => self.set_toast(format!("MCP「{}」{}", u.name, u.last_status)),
-                                                        Err(e) => self.set_toast(format!("探测失败: {}", e)),
-                                                    }
-                                                }
-                                                for mode in [PackMode::Off, PackMode::Manifest, PackMode::AlwaysOn] {
-                                                    let act = srv.mode == mode;
-                                                    if (if act { btn_accent(ui, p, mode.label_zh()) } else { btn_ghost(ui, p, mode.label_zh()) }).clicked() {
-                                                        let _ = self.orch.set_external_mcp_mode(&srv.id, mode);
-                                                    }
-                                                }
-                                            });
+                                            }
+                                            if btn_ghost(ui, p, "探测").clicked() {
+                                                let sid = srv.id.clone();
+                                                let sname = srv.name.clone();
+                                                self.spawn_bg_io(
+                                                    ctx,
+                                                    Some(format!("正在后台探测 MCP「{}」...", sname)),
+                                                    false,
+                                                    move |orch| {
+                                                        Some(match orch.probe_external_mcp(&sid) {
+                                                            Ok(u) => format!("MCP「{}」{}", u.name, u.last_status),
+                                                            Err(e) => format!("探测失败: {}", e),
+                                                        })
+                                                    },
+                                                );
+                                            }
+                                            if btn_ghost(ui, p, "×").on_hover_text("移除此外部 MCP Server").clicked() {
+                                                let _ = self.orch.remove_external_mcp_server(&srv.id);
+                                            }
                                         });
                                         let safe_ep = if srv.transport == McpTransport::StreamableHttp {
                                             format!("{} · {}", srv.safe_display_url(), srv.last_status)
@@ -344,7 +356,14 @@ impl FocusDeckApp {
                             studio_text_input(ui, p, &mut self.gw_token_label, "令牌备注 (MCP 客户端)", false, (ui.available_width() - 176.0).max(76.0));
                             if btn_accent(ui, p, "+ 令牌").clicked() {
                                 let label = std::mem::take(&mut self.gw_token_label);
-                                let scopes = vec!["read".into(), "chat".into(), "bank".into(), "oracle".into(), "approval".into()];
+                                let scopes = vec![
+                                    "read".into(),
+                                    "chat".into(),
+                                    "bank".into(),
+                                    "oracle".into(),
+                                    "approval".into(),
+                                    "memory_write".into(),
+                                ];
                                 match create_scoped_api_token(&self.orch.state_dir, &label, scopes) {
                                     Ok(created) => {
                                         self.gw_last_created_token = Some(created.plaintext_token);
@@ -575,8 +594,7 @@ impl FocusDeckApp {
                                 if btn_accent(ui, p, "存入").clicked() {
                                     let n = self.vault_new_name.clone();
                                     let v = std::mem::take(&mut self.vault_new_value);
-                                    let note = std::mem::take(&mut self.vault_new_note);
-                                    match self.orch.vault_set_secret(&n, &v, &note) {
+                                    match self.orch.vault_set_secret(&n, &v, "") {
                                         Ok(meta) => {
                                             self.vault_new_name.clear();
                                             self.set_toast(format!("已加密存入 $XYZ_SECRET_{}", meta.name));
@@ -669,10 +687,15 @@ impl FocusDeckApp {
                         });
 
                         ui.add_space(6.0);
+                        let pair_port = gw_addr
+                            .as_deref()
+                            .and_then(|s| s.rsplit(':').next())
+                            .map(String::from)
+                            .unwrap_or_else(|| DEFAULT_GATEWAY_PORT.to_string());
                         ui.label(
                             RichText::new(format!(
                                 "配对接口：POST 127.0.0.1:{}/remote/pair/claim",
-                                DEFAULT_GATEWAY_PORT
+                                pair_port
                             ))
                             .monospace()
                             .color(p.fg_subtle)

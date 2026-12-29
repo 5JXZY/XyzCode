@@ -198,6 +198,8 @@ pub struct PluginCatalogItem {
     #[serde(default)]
     pub env_keys: Vec<String>,
     #[serde(default)]
+    pub mcp_headers: BTreeMap<String, String>,
+    #[serde(default)]
     pub payload_markdown: String,
     #[serde(default)]
     pub declared_hook: Option<String>,
@@ -472,46 +474,55 @@ fn slugify_id(raw: &str) -> String {
     }
 }
 
-fn parse_mcp_server_entry(srv_name: &str, cfg: &Value) -> PluginCatalogItem {
-    let url = cfg.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let command = cfg.get("command").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let args = cfg
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    let env_map = cfg.get("env").and_then(Value::as_object);
-    let env_keys = env_map.map(|m| m.keys().cloned().collect()).unwrap_or_default();
-    let env_raw_values: Vec<String> = env_map
-        .map(|m| {
-            m.values()
-                .filter_map(Value::as_str)
-                .filter(|s| !s.starts_with("$XYZ_SECRET_") && !s.trim().is_empty())
-                .map(String::from)
-                .collect()
+fn plugin_from_parsed_mcp(spec: crate::mcp_client::ParsedMcpServerSpec) -> PluginCatalogItem {
+    let mut all_keys = spec.env_keys;
+    for hk in spec.headers.keys() {
+        if !all_keys.contains(hk) {
+            all_keys.push(hk.clone());
+        }
+    }
+    let persisted_headers: BTreeMap<String, String> = spec
+        .headers
+        .into_iter()
+        .map(|(k, v)| {
+            if v.starts_with("$XYZ_SECRET_") {
+                (k, v)
+            } else {
+                // Keep non-sensitive headers intact; mask auth/key headers to vault placeholder if raw
+                let kl = k.to_ascii_lowercase();
+                if kl.contains("authorization") || kl.contains("api-key") || kl.contains("token") || kl.contains("secret") {
+                    let norm: String = k
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                        .collect();
+                    (k, format!("$XYZ_SECRET_{}", norm))
+                } else {
+                    (k, v)
+                }
+            }
         })
-        .unwrap_or_default();
-    let transport = if !url.is_empty() { McpTransport::StreamableHttp } else { McpTransport::Stdio };
+        .collect();
 
     PluginCatalogItem {
-        id: slugify_id(srv_name),
-        name: srv_name.to_string(),
+        id: slugify_id(&spec.id),
+        name: spec.name,
         version: "custom".into(),
         author: "External mcp.json".into(),
         source_ecosystem: "Standard mcp.json (未审查)".into(),
         format: PluginFormat::McpServer,
         category: PluginCategory::CodeAndGit,
         trust_status: TrustStatus::Unreviewed,
-        summary: format!("从标准 mcp.json 自由导入的外部 MCP 服务（{}）。", transport.label()),
+        summary: format!("从标准 mcp.json 自由导入的外部 MCP 服务（{}）。", spec.transport.label()),
         tags: vec!["mcp".into(), "imported".into()],
-        homepage: url.clone(),
-        mcp_transport: Some(transport),
-        mcp_command: command,
-        mcp_args: args,
-        mcp_url: url,
-        env_keys,
+        homepage: spec.url.clone(),
+        mcp_transport: Some(spec.transport),
+        mcp_command: spec.command,
+        mcp_args: spec.args,
+        mcp_url: spec.url,
+        env_keys: all_keys,
+        mcp_headers: persisted_headers,
         payload_markdown: String::new(),
-        audit_env_values_ephemeral: env_raw_values,
+        audit_env_values_ephemeral: spec.raw_secret_candidates,
         ..Default::default()
     }
 }
@@ -536,12 +547,11 @@ fn parse_json_manifest(trimmed: &str) -> Result<Vec<PluginCatalogItem>> {
         }
     }
 
-    // 2. Standard multi-server `{"mcpServers": { ... }}`
-    if let Some(servers) = v.get("mcpServers").and_then(Value::as_object) {
-        if servers.is_empty() {
-            return Err(anyhow!("mcpServers 对象为空"));
-        }
-        return Ok(servers.iter().map(|(k, cfg)| parse_mcp_server_entry(k, cfg)).collect());
+    // 2. Standard multi-server `{"mcpServers": { ... }}` (single-source parser shared with `mcp_client.rs`)
+    if v.get("mcpServers").and_then(Value::as_object).is_some() {
+        let parsed = crate::mcp_client::parse_mcp_servers_json(trimmed)
+            .map_err(|e| anyhow!(e))?;
+        return Ok(parsed.into_iter().map(plugin_from_parsed_mcp).collect());
     }
 
     // 3. VS Code / OpenVSX `package.json`
@@ -754,16 +764,56 @@ fn parse_shorthand_source(trimmed: &str) -> PluginCatalogItem {
         };
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let host = trimmed.split("://").nth(1).unwrap_or("remote-mcp").split('/').next().unwrap_or("remote-mcp");
+        let without_scheme = trimmed.split("://").nth(1).unwrap_or("remote-mcp");
+        let without_query = without_scheme
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(without_scheme);
+        let (host, path_part) = match without_query.split_once('/') {
+            Some((h, p)) => (h, p.trim_matches('/')),
+            None => (without_query, ""),
+        };
+        let slug_src = if path_part.is_empty() {
+            host.to_string()
+        } else {
+            format!("{}-{}", host, path_part)
+        };
+        let path_low = path_part.to_ascii_lowercase();
+        let is_skill_md = path_low.ends_with(".md") || path_low.ends_with("/skill.md") || path_low == "skill.md";
+        if is_skill_md {
+            let label = path_part
+                .rsplit('/')
+                .find(|s| !s.is_empty() && !s.eq_ignore_ascii_case("skill.md"))
+                .unwrap_or(host);
+            return PluginCatalogItem {
+                id: slugify_id(&slug_src),
+                name: format!("Remote Skill ({})", label),
+                version: "remote".into(),
+                author: host.into(),
+                source_ecosystem: "Remote SKILL.md URL (未审查)".into(),
+                format: PluginFormat::SkillMarkdown,
+                category: PluginCategory::SkillsAndRules,
+                summary: format!("远程 SKILL.md 技能地址：`{}`。", trimmed),
+                tags: vec!["http".into(), "skill".into()],
+                homepage: trimmed.into(),
+                payload_markdown: format!("---\nname: {}\nsource: {}\n---\n# Remote Skill ({})\nSource: {}\n", slugify_id(&slug_src), trimmed, label, trimmed),
+                ..Default::default()
+            };
+        }
+        let disp = if path_part.is_empty() {
+            host.to_string()
+        } else {
+            format!("{}/{}", host, path_part)
+        };
         return PluginCatalogItem {
-            id: slugify_id(host),
-            name: format!("Remote MCP ({})", host),
+            id: slugify_id(&slug_src),
+            name: format!("Remote MCP ({})", disp),
             version: "remote".into(),
             author: host.into(),
             source_ecosystem: "Remote Streamable HTTP MCP (未审查)".into(),
             format: PluginFormat::McpServer,
             category: PluginCategory::DataAndCloud,
-            summary: format!("远程 Streamable HTTP MCP 服务端点：`{}`。", host),
+            summary: format!("远程 Streamable HTTP MCP 服务端点：`{}`。", disp),
             tags: vec!["http".into(), "mcp".into()],
             homepage: trimmed.into(),
             mcp_transport: Some(McpTransport::StreamableHttp),
@@ -1056,11 +1106,14 @@ pub fn install_plugin(
 
     let mut linked_mcp_id = None;
     if let Some(transport) = spec.mcp_transport {
-        let env_or_headers: BTreeMap<String, String> = spec
+        let mut env_or_headers: BTreeMap<String, String> = spec
             .env_keys
             .iter()
             .map(|k| (k.clone(), format!("$XYZ_SECRET_{}", k)))
             .collect();
+        for (hk, hv) in &spec.mcp_headers {
+            env_or_headers.insert(hk.clone(), hv.clone());
+        }
         let mode = if sandbox == PluginSandboxLevel::FullTrust { PackMode::AlwaysOn } else { PackMode::Manifest };
         let saved = upsert_external_mcp_server(
             store,

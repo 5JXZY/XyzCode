@@ -1790,7 +1790,7 @@ fn test_capability_3state_memory_trust_boundary_14d_tombstone_and_side_steer_new
 fn test_local_api_mcp_gateway_csrf_scoped_tokens_and_remote_pairing_e2e() {
     use crate::local_gateway::{
         create_scoped_api_token, generate_remote_pairing_code, revoke_api_token,
-        revoke_paired_device, sign_remote_request,
+        revoke_paired_device, sign_remote_request, sign_remote_request_with_timestamp,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
@@ -1948,12 +1948,31 @@ fn test_local_api_mcp_gateway_csrf_scoped_tokens_and_remote_pairing_e2e() {
         .await;
         assert_eq!(st_unauth, 401);
 
-        let sig = sign_remote_request(&sign_key, "POST", "/remote/pet/interact", "{}");
-        let (st_ok, body_ok) = raw_http(
+        // Legacy timeless HMAC (missing X-XyzCode-Timestamp) MUST be rejected for mutating POST!
+        let legacy_sig = sign_remote_request(&sign_key, "POST", "/remote/pet/interact", "{}");
+        let (st_legacy, _) = raw_http(
             &addr,
             &format!(
                 "POST /remote/pet/interact HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nX-XyzCode-Signature: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
-                rem_tok, sig
+                rem_tok, legacy_sig
+            ),
+        )
+        .await;
+        assert_eq!(st_legacy, 401);
+
+        let now_ts = chrono::Utc::now().timestamp();
+        let sig = sign_remote_request_with_timestamp(
+            &sign_key,
+            "POST",
+            "/remote/pet/interact",
+            "{}",
+            now_ts,
+        );
+        let (st_ok, body_ok) = raw_http(
+            &addr,
+            &format!(
+                "POST /remote/pet/interact HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nX-XyzCode-Timestamp: {}\r\nX-XyzCode-Signature: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                rem_tok, now_ts, sig
             ),
         )
         .await;
@@ -3231,11 +3250,11 @@ fn test_v23_gateway_host_rebinding_413_and_like_escape() {
     use std::net::TcpStream;
     use std::sync::Arc;
 
-    // 1. Strict DNS-rebinding Host validation
-    for ok_host in ["", "localhost", "localhost:18923", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:18923"] {
+    // 1. Strict DNS-rebinding Host validation (empty Host is also rejected!)
+    for ok_host in ["localhost", "localhost:18923", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:18923"] {
         assert!(is_local_host_header(ok_host), "should allow {}", ok_host);
     }
-    for bad_host in ["localhost.evil.com", "127.0.0.1.evil.com", "[::1].evil.com", "localhost:abc", "evil.com:80"] {
+    for bad_host in ["", "   ", "localhost.evil.com", "127.0.0.1.evil.com", "[::1].evil.com", "localhost:abc", "evil.com:80"] {
         assert!(!is_local_host_header(bad_host), "must reject {}", bad_host);
     }
 
@@ -3586,7 +3605,10 @@ fn test_v30_universal_mindread_workbench_e2e() {
 
     let html_path = orch.export_artifact_as_html("合同审查报告", "# 结论\n\n> 核心红线已标注").unwrap();
     let html_raw = fs::read_to_string(&html_path).unwrap();
-    assert!(html_raw.contains("XyzCode v3.0") && html_raw.contains("合同审查报告"));
+    assert!(
+        html_raw.contains(&format!("XyzCode v{}", env!("CARGO_PKG_VERSION")))
+            && html_raw.contains("合同审查报告")
+    );
 
     let cites = scan_legal_citations("依据《中华人民共和国民法典》第五百八十五条及《著作权法》第十条规定");
     assert_eq!(cites.len(), 2);
@@ -5716,5 +5738,528 @@ fn test_v34_companion_metaverse_and_wellness_fixes() {
     assert!(saw_hydration, "90m HydrationCare must fire instead of being shadowed by 45m Stretch");
 
     let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_track2_pii_cjk_adjacent_and_docx_bomb_and_xml_tags() {
+    use crate::mind_read::{extract_document_text, PiiShieldSession};
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    // 1. CJK immediately adjacent to phone / citizen ID / bank card MUST be redacted!
+    let mut shield = PiiShieldSession {
+        enabled: true,
+        ..Default::default()
+    };
+    let raw = "联系人手机13800138000，身份证110101199001011234，收款卡号6222021234567890123。";
+    let (redacted, hits) = shield.redact(raw);
+    assert_eq!(hits, 3, "all 3 CJK-adjacent PII items must be redacted: {}", redacted);
+    assert!(!redacted.contains("13800138000"));
+    assert!(!redacted.contains("110101199001011234"));
+    assert!(!redacted.contains("6222021234567890123"));
+    let (restored, rc) = shield.restore(&redacted);
+    assert_eq!(rc, 3);
+    assert_eq!(restored, raw);
+
+    // Helper: construct a minimal valid ZIP containing `word/document.xml` (method 8 deflate)
+    fn build_minimal_docx_zip(entry_name: &str, payload: &[u8]) -> Vec<u8> {
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(payload).unwrap();
+        let comp = enc.finish().unwrap();
+        let name_b = entry_name.as_bytes();
+        let mut zip = Vec::new();
+        // Local file header
+        zip.extend_from_slice(b"PK\x03\x04");
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version
+        zip.extend_from_slice(&0u16.to_le_bytes());  // flags
+        zip.extend_from_slice(&8u16.to_le_bytes());  // deflate
+        zip.extend_from_slice(&0u32.to_le_bytes());  // mod time/date
+        zip.extend_from_slice(&0u32.to_le_bytes());  // crc32
+        zip.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());  // extra len
+        zip.extend_from_slice(name_b);
+        zip.extend_from_slice(&comp);
+        let cd_offset = zip.len() as u32;
+        // Central directory header
+        zip.extend_from_slice(b"PK\x01\x02");
+        zip.extend_from_slice(&20u16.to_le_bytes());
+        zip.extend_from_slice(&20u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&8u16.to_le_bytes());
+        zip.extend_from_slice(&0u32.to_le_bytes());
+        zip.extend_from_slice(&0u32.to_le_bytes());
+        zip.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());  // extra
+        zip.extend_from_slice(&0u16.to_le_bytes());  // comment
+        zip.extend_from_slice(&0u16.to_le_bytes());  // disk
+        zip.extend_from_slice(&0u16.to_le_bytes());  // int attr
+        zip.extend_from_slice(&0u32.to_le_bytes());  // ext attr
+        zip.extend_from_slice(&0u32.to_le_bytes());  // local header offset
+        zip.extend_from_slice(name_b);
+        let cd_size = (zip.len() as u32) - cd_offset;
+        // EOCD
+        zip.extend_from_slice(b"PK\x05\x06");
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&1u16.to_le_bytes());
+        zip.extend_from_slice(&1u16.to_le_bytes());
+        zip.extend_from_slice(&cd_size.to_le_bytes());
+        zip.extend_from_slice(&cd_offset.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip
+    }
+
+    let tmp = make_temp_dir("xyz_track2_docx");
+    // 2. DOCX with `<w:tbl>`, `<w:tr>`, `<w:tc>`, `<w:tab/>` and `&amp;lt;` (must not leak OOXML or double-unescape!)
+    let xml = r#"<w:document><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:tab/><w:t xml:space="preserve">甲方 &amp;lt;A&amp;gt; 价格</w:t><w:t/> </w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
+    let good_docx = tmp.join("clean.docx");
+    fs::write(&good_docx, build_minimal_docx_zip("word/document.xml", xml.as_bytes())).unwrap();
+    let parsed = extract_document_text(&good_docx, 8000).unwrap();
+    assert!(parsed.content.contains("甲方 &lt;A&gt; 价格"), "got: {}", parsed.content);
+    assert!(!parsed.content.contains("<w:r>") && !parsed.content.contains("</w:tc>"));
+
+    // 3. DOCX ZIP bomb (>16MB uncompressed XML from tiny compressed payload) MUST be rejected cleanly!
+    let bomb_payload = vec![b'A'; 17 * 1024 * 1024];
+    let bomb_docx = tmp.join("bomb.docx");
+    fs::write(&bomb_docx, build_minimal_docx_zip("word/document.xml", &bomb_payload)).unwrap();
+    let bomb_res = extract_document_text(&bomb_docx, 8000);
+    assert!(bomb_res.is_err(), "17MB uncompressed DOCX entry must be rejected");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_track2_gateway_chunked_mcp_protocol_bank_lock_and_scopes() {
+    use crate::local_gateway::{create_scoped_api_token, is_local_host_header};
+    use crate::professions::ProfessionDomain;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    assert!(!is_local_host_header(""));
+    assert!(!is_local_host_header("   "));
+    assert!(is_local_host_header("127.0.0.1:17830"));
+
+    async fn raw_http(addr: &str, raw_req: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(raw_req.as_bytes()).await.unwrap();
+        let _ = s.shutdown().await;
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status: u16 = text
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    let state = make_temp_dir("xyz_track2_gw");
+    let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+    let _ = orch
+        .store
+        .ensure_memory_bank("bank_a", "Bank A", "fullstack", ProfessionDomain::Engineering, false)
+        .unwrap();
+    let _ = orch
+        .store
+        .ensure_memory_bank("bank_b", "Bank B", "fullstack", ProfessionDomain::Engineering, false)
+        .unwrap();
+    let _ = orch
+        .epistemic_retain(
+            Some("bank_b"),
+            crate::epistemic_memory::MemoryFactType::World,
+            "机密银行B独有事实SECRET_B_TOKEN",
+            "test",
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+    let read_tok = create_scoped_api_token(&orch.state_dir, "r", vec!["read".into()]).unwrap();
+    let bank_tok = create_scoped_api_token(&orch.state_dir, "b", vec!["bank".into()]).unwrap();
+    let mem_tok = create_scoped_api_token(&orch.state_dir, "mw", vec!["memory_write".into()]).unwrap();
+    let chat_tok = create_scoped_api_token(&orch.state_dir, "c", vec!["chat".into()]).unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let addr = orch.start_gateway(Some("127.0.0.1:0")).await.unwrap();
+
+        // 1. Invalid Content-Length -> 400; truncated half-packet -> 400
+        let (st, _) = raw_http(
+            &addr,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: notanumber\r\n\r\n{}",
+        )
+        .await;
+        assert_eq!(st, 400);
+
+        let (st, _) = raw_http(
+            &addr,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50\r\n\r\n{\"short\":1}",
+        )
+        .await;
+        assert_eq!(st, 400);
+
+        // 2. Valid Transfer-Encoding: chunked -> 200 (MCP ping!)
+        let ping_json = r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#;
+        let chunked_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            read_tok.plaintext_token,
+            ping_json.len(),
+            ping_json
+        );
+        let (st, body) = raw_http(&addr, &chunked_req).await;
+        assert_eq!(st, 200, "chunked ping failed: {}", body);
+        assert!(body.contains("\"result\":{}"));
+
+        // 3. MCP malformed JSON -> -32700; notifications/initialized -> 202; empty steer -> -32602
+        let bad_json = "{broken";
+        let (st, body) = raw_http(
+            &addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                read_tok.plaintext_token,
+                bad_json.len(),
+                bad_json
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(body.contains("-32700"), "expected -32700 parse error: {}", body);
+
+        let notif = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let (st, _) = raw_http(
+            &addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                read_tok.plaintext_token,
+                notif.len(),
+                notif
+            ),
+        )
+        .await;
+        assert_eq!(st, 202);
+
+        let empty_steer = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"xyzcode_steer","arguments":{"message":"   "}}}"#;
+        let (st, body) = raw_http(
+            &addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                chat_tok.plaintext_token,
+                empty_steer.len(),
+                empty_steer
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(body.contains("-32602"), "empty steer must return -32602: {}", body);
+
+        // 4. Tightened POST /v1/events rejects read-only token (403); bank-only token can call MCP xyzcode_bank_search (200)
+        let evt = r#"{"source":"hook","summary":"x"}"#;
+        let (st, _) = raw_http(
+            &addr,
+            &format!(
+                "POST /v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                read_tok.plaintext_token,
+                evt.len(),
+                evt
+            ),
+        )
+        .await;
+        assert_eq!(st, 403, "read-only token must not write /v1/events");
+
+        let bs = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"xyzcode_bank_search","arguments":{"query":"root"}}}"#;
+        let (st, _) = raw_http(
+            &addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                bank_tok.plaintext_token,
+                bs.len(),
+                bs
+            ),
+        )
+        .await;
+        assert_eq!(st, 200, "bank-only token must be allowed to call xyzcode_bank_search");
+
+        // 5. Per-bank route `/mcp/bank_a` locks `bank_override` so `args.bank_id = "bank_b"` CANNOT read bank_b!
+        let cross_recall = r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"xyzcode_memory_recall","arguments":{"query":"SECRET_B_TOKEN","bank_id":"bank_b"}}}"#;
+        let (st, body) = raw_http(
+            &addr,
+            &format!(
+                "POST /mcp/bank_a HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                read_tok.plaintext_token,
+                cross_recall.len(),
+                cross_recall
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(
+            body.contains("bank_a")
+                && !body.contains("机密银行B独有事实")
+                && body.contains("\\\"units\\\":[]"),
+            "per-bank MCP must lock bank_override: {}",
+            body
+        );
+
+        // 6. `memory_write` token can retain via MCP
+        let retain_req = r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"xyzcode_memory_retain","arguments":{"content":"通过 memory_write 令牌成功写入的架构事实"}}}"#;
+        let (st, body) = raw_http(
+            &addr,
+            &format!(
+                "POST /mcp/bank_a HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{}",
+                mem_tok.plaintext_token,
+                retain_req.len(),
+                retain_req
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(body.contains("\\\"ok\\\":true"), "memory_write retain failed: {}", body);
+
+        orch.stop_gateway();
+    });
+
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_track2_memory_restore_recompiles_pages_and_unrelated_recall_threshold() {
+    use crate::epistemic_memory::MemoryFactType;
+
+    let state = make_temp_dir("xyz_track2_mem");
+    let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+
+    let (unit_opt, _, _) = orch
+        .epistemic_retain(
+            None,
+            MemoryFactType::Constraint,
+            "核心支付结算必须使用整数分严禁浮点数漂移",
+            "test",
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let uid = unit_opt.unwrap().id;
+
+    let before = orch.read_living_page_markdown(None, "conventions").unwrap_or_default();
+    assert!(before.contains(&uid), "retained constraint should be in conventions page");
+
+    let cleaned = orch.epistemic_retract(&uid).unwrap();
+    assert!(cleaned >= 1);
+    let after_retract = orch.read_living_page_markdown(None, "conventions").unwrap_or_default();
+    assert!(!after_retract.contains(&uid), "retracted unit should be cleaned from conventions page");
+
+    let _ = orch.epistemic_restore(&uid).unwrap();
+    let after_restore = orch.read_living_page_markdown(None, "conventions").unwrap_or_default();
+    assert!(
+        after_restore.contains(&uid),
+        "restored unit MUST immediately reappear in Living Pages: {}",
+        after_restore
+    );
+
+    // Unrelated pure-Chinese query MUST NOT dump unrelated recent memories!
+    let (unrelated_hits, _) = orch.epistemic_recall(None, "量子计算超导芯片光刻机", None, 8, false);
+    assert!(
+        unrelated_hits.is_empty(),
+        "unrelated Chinese query should return 0 hits, got {}",
+        unrelated_hits.len()
+    );
+    // Relevant query still hits!
+    let (rel_hits, _) = orch.epistemic_recall(None, "支付结算 整数分", None, 8, false);
+    assert_eq!(rel_hits.len(), 1);
+
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_track2_project_rules_glob_frontmatter_and_notify_email_ntfy() {
+    use crate::notify::{encode_rfc2047_header, send_channel_message};
+    use crate::types::NotifyChannelConfig;
+    use crate::project_rules::{create_xyz_project_rule, evaluate_project_rules, glob_matches};
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Unicode `?`, `*.*.ts`, and memoized anti-backtracking glob
+    assert!(glob_matches("测试?.rs", "测试甲.rs"));
+    assert!(!glob_matches("测试?.rs", "测试甲乙.rs"));
+    assert!(glob_matches("*.*.ts", "app.spec.ts"));
+    assert!(glob_matches("**/*.*.ts", "src/app.spec.ts"));
+    assert!(!glob_matches("*.*.ts", "src/app.spec.ts"));
+    assert!(glob_matches("*.RS", "src/lib.rs"));
+    assert!(!glob_matches("a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"));
+
+    // 2. Frontmatter tags list must NOT leak into globs; pure-Chinese rule names must not collide; nested rule dir discovered
+    let ws = make_temp_dir("xyz_track2_rules");
+    let p1 = create_xyz_project_rule(&ws, "中文支付红线", "desc1", &["src/**/*.rs".into()], "规则一").unwrap();
+    let p2 = create_xyz_project_rule(&ws, "中文安全规范", "desc2", &["src/**/*.rs".into()], "规则二").unwrap();
+    assert_ne!(p1, p2, "distinct Chinese rule names must not collide on same filename");
+
+    let nested_dir = ws.join(".xyzcode").join("rules").join("sub");
+    fs::create_dir_all(&nested_dir).unwrap();
+    fs::write(
+        nested_dir.join("tagged.md"),
+        "---\ndescription: test\ntags:\n  - rust/core\n  - a.b\n---\n\n正文规则\n",
+    )
+    .unwrap();
+    let rpt = evaluate_project_rules(&ws, &[], 8000);
+    let tagged = rpt
+        .discovered
+        .iter()
+        .find(|r| r.rel_path.ends_with("sub/tagged.md"))
+        .expect("nested rule file must be discovered");
+    assert!(
+        tagged.globs.is_empty(),
+        "tags list items must not be misread as globs: {:?}",
+        tagged.globs
+    );
+
+    // 3. RFC 2047 ntfy header encoding + email channel HTTP delivery
+    let enc = encode_rfc2047_header("中文告警标题");
+    assert!(enc.is_ascii() && enc.starts_with("=?UTF-8?B?") && enc.ends_with("?="));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await;
+            req_text
+        });
+        let mut cfg = HashMap::new();
+        cfg.insert("url".into(), format!("http://{}/send", addr));
+        cfg.insert("to".into(), "ops@example.com".into());
+        cfg.insert("token".into(), "mail-secret-123".into());
+        let ch = NotifyChannelConfig {
+            id: "em1".into(),
+            channel_type: "email".into(),
+            name: "Ops Mail".into(),
+            enabled: true,
+            two_way_enabled: false,
+            config: cfg,
+            created_at: String::new(),
+        };
+        let res = send_channel_message(&ch, "安全预警", "发现高危变更").await;
+        assert!(res.is_ok(), "email channel failed: {:?}", res);
+        let received = srv.await.unwrap();
+        assert!(received.contains("ops@example.com"), "missing `to` in email payload: {}", received);
+        assert!(
+            received.to_ascii_lowercase().contains("authorization: bearer mail-secret-123"),
+            "missing bearer auth in email request: {}",
+            received
+        );
+    });
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn test_track2_unified_mcp_json_headers_audit_and_same_host_plugin_urls() {
+    use crate::mcp_client::{import_mcp_json, parse_mcp_servers_json, probe_external_mcp_server};
+    use crate::plugin_marketplace::{audit_plugin_security, parse_universal_plugin_sources, PluginFormat};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Unified parser handles pure-Chinese server names without collision & filters empty configs
+    let raw_mcp = r#"{
+        "mcpServers": {
+            "中文服务甲": { "url": "https://a.example.com/mcp", "headers": { "Authorization": "Bearer sk-proj-1234567890abcdef" } },
+            "中文服务乙": { "url": "https://b.example.com/mcp" },
+            "empty_invalid": { "args": [] }
+        }
+    }"#;
+    let specs = parse_mcp_servers_json(raw_mcp).unwrap();
+    assert_eq!(specs.len(), 2);
+    assert_ne!(specs[0].id, specs[1].id, "pure-Chinese MCP server names must not collide");
+
+    // 2. Plugin marketplace reuses parser and catches hardcoded secret inside `headers`!
+    let plgs = parse_universal_plugin_sources(raw_mcp).unwrap();
+    assert_eq!(plgs.len(), 2);
+    let leaked = plgs.iter().find(|p| p.name == "中文服务甲").unwrap();
+    let audit = audit_plugin_security(leaked);
+    assert!(
+        audit.findings.iter().any(|f| f.code == "HARDCODED_SECRET_LEAK"),
+        "hardcoded secret in HTTP headers must trigger HARDCODED_SECRET_LEAK: {:?}",
+        audit.findings
+    );
+
+    // 3. Same-host HTTP plugin URLs produce distinct IDs; `.md` URL classifies as SkillMarkdown
+    let p_git = parse_universal_plugin_sources("https://mcp.corp.local/git").unwrap().pop().unwrap();
+    let p_jira = parse_universal_plugin_sources("https://mcp.corp.local/jira").unwrap().pop().unwrap();
+    assert_ne!(p_git.id, p_jira.id, "same-host HTTP plugin URLs must have distinct IDs");
+
+    let p_skill = parse_universal_plugin_sources("https://example.com/team/SKILL.md").unwrap().pop().unwrap();
+    assert_eq!(p_skill.format, PluginFormat::SkillMarkdown);
+
+    // 4. Outbound Streamable HTTP `http_jsonrpc` performs `initialize` + forwards `Mcp-Session-Id`
+    let state = make_temp_dir("xyz_track2_mcp_sess");
+    let orch = FocusOrchestrator::open(Some(state.clone()), None).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (addr, srv_handle) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let mut saw_session_on_tools_list = false;
+            for _ in 0..3 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if req.contains("\"initialize\"") {
+                    let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-xyz-99\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if req.contains("notifications/initialized") {
+                    let _ = sock.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                } else if req.contains("\"tools/list\"") {
+                    if req.to_ascii_lowercase().contains("mcp-session-id: sess-xyz-99") {
+                        saw_session_on_tools_list = true;
+                    }
+                    let body = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"demo_tool","description":"ok"}]}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+            saw_session_on_tools_list
+        });
+        (addr, h)
+    });
+
+    let cfg_json = format!(r#"{{"mcpServers":{{"stateful_demo":{{"url":"http://{}/mcp"}}}}}}"#, addr);
+    let imported = import_mcp_json(&orch.store, &cfg_json).unwrap();
+    let probed = probe_external_mcp_server(&orch.store, &imported[0].id, None).unwrap();
+    assert_eq!(probed.cached_tools.len(), 1);
+    let saw_sid = rt.block_on(srv_handle).unwrap();
+    assert!(saw_sid, "outbound Streamable HTTP MCP client MUST forward Mcp-Session-Id after initialize");
+
     let _ = fs::remove_dir_all(&state);
 }

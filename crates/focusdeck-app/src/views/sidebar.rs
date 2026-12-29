@@ -13,6 +13,29 @@ use focusdeck_core::git::remove_git_worktree;
 use focusdeck_core::types::{
     InteractionMode, NotifyChannelConfig, OutboxItem, ProviderConfig, RealRoiSummary, Task,
 };
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+fn take_pending_ws_refresh(ctx: &egui::Context) -> bool {
+    let flag = ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(egui::Id::new("xyz_t4_pending_ws_refresh"), || {
+            Arc::new(AtomicBool::new(false))
+        })
+        .clone()
+    });
+    flag.swap(false, Ordering::SeqCst)
+}
+
+fn ws_refresh_flag(ctx: &egui::Context) -> Arc<AtomicBool> {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(egui::Id::new("xyz_t4_pending_ws_refresh"), || {
+            Arc::new(AtomicBool::new(false))
+        })
+        .clone()
+    })
+}
 
 impl FocusDeckApp {
     pub(super) fn render_app_rail(
@@ -168,6 +191,9 @@ impl FocusDeckApp {
         // COLUMN 2: 234px XYZCODE WORKBENCH & WORKSPACES SIDEBAR
         // ====================================================================
         if self.sidebar_open {
+            if take_pending_ws_refresh(ctx) {
+                self.refresh_workspace_views();
+            }
             egui::SidePanel::left("xyz_bots_sidebar")
                 .resizable(false)
                 .show_separator_line(false)
@@ -212,18 +238,26 @@ impl FocusDeckApp {
                     }
                     ui.add_space(10.0);
 
-                    // Scrollable Bots + Projects Body (reserving clean height for Companion Habitat + bottom ROI strip)
+                    // Scrollable Bots + Projects Body (reserving exact height for Companion Habitat + divider + bottom status bar)
                     let comp_state = self.orch.companion_state();
                     let show_habitat = comp_state.visible && !comp_state.minimized;
+                    let has_squad_row = active_workers > 0
+                        || comp_state.current_visitor_id.is_some()
+                        || comp_state.pasture_roster.len() > 1;
                     let reserve_h = if show_habitat {
-                        if comp_state.adopted { 146.0 } else { 94.0 }
+                        if comp_state.adopted {
+                            if has_squad_row { 192.0 } else { 166.0 }
+                        } else {
+                            104.0
+                        }
                     } else {
-                        34.0
+                        46.0
                     };
                     let list_h = (ui.available_height() - reserve_h).max(140.0);
                     egui::ScrollArea::vertical()
                         .id_salt("xyz_sidebar_scroll")
                         .auto_shrink([false, false])
+                        .min_scrolled_height(list_h)
                         .max_height(list_h)
                         .show(ui, |ui| {
                             // --- SECTION 1: Workspace Pillars ---
@@ -532,13 +566,57 @@ impl FocusDeckApp {
                                                         self.set_toast(format!("已切换 Worktree: {}", wt.branch));
                                                     }
                                                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                        if !wt.is_primary && btn_ghost(ui, p, "×").on_hover_text("清理隔离 Worktree").clicked() {
-                                                            match remove_git_worktree(&ws, &wt.path) {
-                                                                Ok(m) => {
-                                                                    self.set_toast(m);
-                                                                    self.refresh_workspace_views();
+                                                        if !wt.is_primary {
+                                                            let now = ui.ctx().input(|i| i.time);
+                                                            let confirm_id = egui::Id::new("xyz_confirm_rm_wt");
+                                                            let armed = ui.ctx().data(|d| {
+                                                                d.get_temp::<(String, f64)>(confirm_id)
+                                                                    .map(|(p_arm, exp)| p_arm == wt.path && now < exp)
+                                                                    .unwrap_or(false)
+                                                            });
+                                                            let rm_resp = if armed {
+                                                                ui.add(
+                                                                    egui::Button::new(
+                                                                        RichText::new("删?").color(p.danger_fg).strong().size(10.2),
+                                                                    )
+                                                                    .fill(p.danger_surface)
+                                                                    .stroke(Stroke::new(1.0_f32, p.danger))
+                                                                    .corner_radius(CornerRadius::same(5)),
+                                                                )
+                                                                .on_hover_text("再次点击确认异步删除该隔离 Worktree")
+                                                            } else {
+                                                                btn_ghost(ui, p, "×").on_hover_text("清理隔离 Worktree（需二次确认）")
+                                                            };
+                                                            if rm_resp.clicked() {
+                                                                if armed {
+                                                                    ui.ctx().data_mut(|d| d.remove::<(String, f64)>(confirm_id));
+                                                                    let ws_c = ws.clone();
+                                                                    let wt_path_c = wt.path.clone();
+                                                                    let toast = Arc::clone(&self.toast);
+                                                                    let ref_flag = ws_refresh_flag(ctx);
+                                                                    let ctx_c = ctx.clone();
+                                                                    self.set_toast(format!("正在后台清理 Worktree「{}」…", wt.branch));
+                                                                    self.rt.spawn(async move {
+                                                                        let res = tokio::task::spawn_blocking(move || {
+                                                                            remove_git_worktree(&ws_c, &wt_path_c)
+                                                                        })
+                                                                        .await
+                                                                        .unwrap_or_else(|e| Err(format!("任务异常: {}", e)));
+                                                                        if let Ok(mut t) = toast.lock() {
+                                                                            *t = Some(match res {
+                                                                                Ok(m) => m,
+                                                                                Err(e) => e,
+                                                                            });
+                                                                        }
+                                                                        ref_flag.store(true, Ordering::SeqCst);
+                                                                        ctx_c.request_repaint();
+                                                                    });
+                                                                } else {
+                                                                    ui.ctx().data_mut(|d| {
+                                                                        d.insert_temp(confirm_id, (wt.path.clone(), now + 5.0));
+                                                                    });
+                                                                    self.set_toast(format!("再次点击「删?」确认清理 Worktree「{}」（5 秒内有效）", wt.branch));
                                                                 }
-                                                                Err(e) => self.set_toast(e),
                                                             }
                                                         } else if is_active_wt && (total_add > 0 || total_del > 0) {
                                                             ui.label(RichText::new(format!("-{}", total_del)).monospace().color(p.danger_fg).size(10.2));
@@ -612,53 +690,9 @@ impl FocusDeckApp {
                         })
                         .unwrap_or((CompanionAction::Idle, None, None, false, false, None));
 
-                    ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
-                        let w_sum = self.orch.wellness_summary();
-                        ui.horizontal(|ui| {
-                            let status_col = if is_busy { p.warning } else { p.success };
-                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 3.2, status_col);
-                            let base_lbl = if is_busy {
-                                "执行中".to_string()
-                            } else if w_sum.continuous_mins > 0 {
-                                format!(
-                                    "就绪 · 专注 {}",
-                                    focusdeck_core::wellness::format_duration_compact(w_sum.continuous_mins)
-                                )
-                            } else {
-                                format!("就绪 · v{}", env!("CARGO_PKG_VERSION"))
-                            };
-                            let lbl_resp = ui
-                                .add(
-                                    egui::Label::new(RichText::new(base_lbl).color(p.fg_subtle).size(10.6))
-                                        .sense(Sense::click()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(format!(
-                                    "连续专注 {} · 今日累计 {} · 今日休息 {} 次（点击打开作息守护）\n一次通过率 {}% · FS-Direct {}% · Attach {}ms",
-                                    focusdeck_core::wellness::format_duration_zh(w_sum.continuous_mins),
-                                    focusdeck_core::wellness::format_duration_zh(w_sum.today_mins),
-                                    w_sum.breaks_taken_today,
-                                    roi.first_pass_rate_pct,
-                                    tel.fs_direct_ratio_pct,
-                                    tel.avg_attach_ms
-                                ));
-                            if lbl_resp.clicked() {
-                                self.tab = MainTab::Notify;
-                                self.notify_show_github = false;
-                                crate::widgets::set_collapsible_sections_open(
-                                    ui.ctx(),
-                                    &["xyz_ntf_wellness"],
-                                    true,
-                                );
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区状态").clicked() {
-                                    self.refresh_workspace_views();
-                                }
-                            });
-                        });
-                        hairline_divider(ui, p);
+                    // Ordered top-down bottom container: Habitat Card -> Hairline Divider -> Status Row (zero overlap!)
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
                         if show_habitat {
                             ui.add_space(4.0);
                             match companion_sidebar_habitat(
@@ -714,8 +748,55 @@ impl FocusDeckApp {
                                     }
                                 }
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                         }
+                        hairline_divider(ui, p);
+                        ui.add_space(4.0);
+                        let w_sum = self.orch.wellness_summary();
+                        ui.horizontal(|ui| {
+                            let status_col = if is_busy { p.warning } else { p.success };
+                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 3.2, status_col);
+                            let base_lbl = if is_busy {
+                                "执行中".to_string()
+                            } else if w_sum.continuous_mins > 0 {
+                                format!(
+                                    "就绪 · 专注 {}",
+                                    focusdeck_core::wellness::format_duration_compact(w_sum.continuous_mins)
+                                )
+                            } else {
+                                format!("就绪 · v{}", env!("CARGO_PKG_VERSION"))
+                            };
+                            let lbl_resp = ui
+                                .add(
+                                    egui::Label::new(RichText::new(base_lbl).color(p.fg_subtle).size(10.6))
+                                        .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!(
+                                    "连续专注 {} · 今日累计 {} · 今日休息 {} 次（点击打开作息守护）\n一次通过率 {}% · FS-Direct {}% · Attach {}ms",
+                                    focusdeck_core::wellness::format_duration_zh(w_sum.continuous_mins),
+                                    focusdeck_core::wellness::format_duration_zh(w_sum.today_mins),
+                                    w_sum.breaks_taken_today,
+                                    roi.first_pass_rate_pct,
+                                    tel.fs_direct_ratio_pct,
+                                    tel.avg_attach_ms
+                                ));
+                            if lbl_resp.clicked() {
+                                self.tab = MainTab::Notify;
+                                self.notify_show_github = false;
+                                crate::widgets::set_collapsible_sections_open(
+                                    ui.ctx(),
+                                    &["xyz_ntf_wellness"],
+                                    true,
+                                );
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "↻").on_hover_text("刷新工作区状态").clicked() {
+                                    self.refresh_workspace_views();
+                                }
+                            });
+                        });
                     });
                 });
         }

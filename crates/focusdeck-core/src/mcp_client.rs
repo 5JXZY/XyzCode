@@ -196,8 +196,41 @@ pub fn set_external_mcp_mode(
     Ok(false)
 }
 
-/// Imports standard `mcp.json` (`{"mcpServers": { "name": { "command": ..., "args": [...], "env": {...} } | { "url": ..., "headers": {...} } }}`).
-pub fn import_mcp_json(store: &FocusStore, raw_json: &str) -> Result<Vec<ExternalMcpServer>, String> {
+/// Single-source parsed MCP server entry shared by `mcp_client` and `plugin_marketplace`
+/// so both `env` and HTTP `headers` are uniformly extracted and audited with zero drift.
+#[derive(Debug, Clone)]
+pub struct ParsedMcpServerSpec {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransport,
+    pub command: String,
+    pub args: Vec<String>,
+    pub url: String,
+    pub env_keys: Vec<String>,
+    pub headers: BTreeMap<String, String>,
+    pub env_or_headers: BTreeMap<String, String>,
+    pub raw_secret_candidates: Vec<String>,
+}
+
+fn safe_mcp_slug(name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .take(42)
+        .collect();
+    if slug.chars().any(|c| c.is_ascii_alphanumeric()) {
+        slug
+    } else {
+        format!("mcp_{}", &Uuid::new_v4().simple().to_string()[..6])
+    }
+}
+
+/// Parses standard `mcp.json` (`{"mcpServers": {...}}` or bare server map), filtering empty entries
+/// and extracting both `env` and HTTP `headers` into a unified spec.
+pub fn parse_mcp_servers_json(raw_json: &str) -> Result<Vec<ParsedMcpServerSpec>, String> {
     let parsed: Value =
         serde_json::from_str(raw_json).map_err(|e| format!("JSON 解析失败: {}", e))?;
     let map = parsed
@@ -206,7 +239,7 @@ pub fn import_mcp_json(store: &FocusStore, raw_json: &str) -> Result<Vec<Externa
         .or_else(|| parsed.as_object())
         .ok_or_else(|| "未找到 `mcpServers` 对象".to_string())?;
 
-    let mut imported = Vec::new();
+    let mut specs = Vec::new();
     for (name, cfg) in map {
         let Some(obj) = cfg.as_object() else { continue };
         let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -228,28 +261,64 @@ pub fn import_mcp_json(store: &FocusStore, raw_json: &str) -> Result<Vec<Externa
                     .collect()
             })
             .unwrap_or_default();
+        let mut env_keys = Vec::new();
+        let mut headers = BTreeMap::new();
         let mut env_or_headers = BTreeMap::new();
-        for key in ["env", "headers"] {
-            if let Some(m) = obj.get(key).and_then(|v| v.as_object()) {
-                for (k, v) in m {
-                    if let Some(s) = v.as_str() {
-                        env_or_headers.insert(k.clone(), s.to_string());
+        let mut raw_secret_candidates = Vec::new();
+        if let Some(m) = obj.get("env").and_then(|v| v.as_object()) {
+            for (k, v) in m {
+                env_keys.push(k.clone());
+                if let Some(s) = v.as_str() {
+                    env_or_headers.insert(k.clone(), s.to_string());
+                    if !s.starts_with("$XYZ_SECRET_") && !s.trim().is_empty() {
+                        raw_secret_candidates.push(s.to_string());
                     }
                 }
             }
         }
-        let slug: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' })
-            .collect();
-        let srv = ExternalMcpServer {
-            id: if slug.is_empty() { format!("mcp_{}", &Uuid::new_v4().to_string()[..6]) } else { slug },
+        if let Some(m) = obj.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in m {
+                if let Some(s) = v.as_str() {
+                    headers.insert(k.clone(), s.to_string());
+                    env_or_headers.insert(k.clone(), s.to_string());
+                    if !s.starts_with("$XYZ_SECRET_") && !s.trim().is_empty() {
+                        raw_secret_candidates.push(s.to_string());
+                    }
+                }
+            }
+        }
+        specs.push(ParsedMcpServerSpec {
+            id: safe_mcp_slug(name),
             name: name.clone(),
             transport,
             command,
             args,
             url,
+            env_keys,
+            headers,
             env_or_headers,
+            raw_secret_candidates,
+        });
+    }
+    if specs.is_empty() {
+        return Err("未在 JSON 中找到有效的 MCP Server 配置（需要 `url` 或 `command`）".into());
+    }
+    Ok(specs)
+}
+
+/// Imports standard `mcp.json` (`{"mcpServers": { "name": { "command": ..., "args": [...], "env": {...} } | { "url": ..., "headers": {...} } }}`).
+pub fn import_mcp_json(store: &FocusStore, raw_json: &str) -> Result<Vec<ExternalMcpServer>, String> {
+    let specs = parse_mcp_servers_json(raw_json)?;
+    let mut imported = Vec::new();
+    for spec in specs {
+        let srv = ExternalMcpServer {
+            id: spec.id,
+            name: spec.name,
+            transport: spec.transport,
+            command: spec.command,
+            args: spec.args,
+            url: spec.url,
+            env_or_headers: spec.env_or_headers,
             mode: PackMode::Manifest, // Default to 1-line Manifest to save 95% prompt tokens!
             cached_tools: vec![],
             last_status: "已导入 (待探测工具)".into(),
@@ -257,9 +326,6 @@ pub fn import_mcp_json(store: &FocusStore, raw_json: &str) -> Result<Vec<Externa
         };
         let saved = upsert_external_mcp_server(store, srv).map_err(|e| e.to_string())?;
         imported.push(saved);
-    }
-    if imported.is_empty() {
-        return Err("未在 JSON 中找到有效的 MCP Server 配置（需要 `url` 或 `command`）".into());
     }
     Ok(imported)
 }
@@ -301,9 +367,10 @@ fn http_jsonrpc(
         .iter()
         .map(|(k, v)| (k.clone(), resolve_secret_placeholders(v, vault)))
         .collect();
+    let method_owned = method.to_string();
     let body = json!({
         "jsonrpc": "2.0",
-        "id": 1,
+        "id": 2,
         "method": method,
         "params": params
     });
@@ -315,10 +382,58 @@ fn http_jsonrpc(
             .map_err(|e| format!("无法初始化 Tokio 运行时: {}", e))?;
         rt.block_on(async move {
             let client = shared_mcp_http_client()?;
+
+            // Streamable HTTP stateful handshake: perform `initialize` first to capture optional `Mcp-Session-Id`.
+            let mut session_id: Option<String> = None;
+            if method_owned != "initialize" {
+                let init_body = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": { "name": "XyzCode", "version": env!("CARGO_PKG_VERSION") }
+                    }
+                });
+                let mut init_req = client
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream");
+                for (k, v) in &headers {
+                    init_req = init_req.header(k.as_str(), v.as_str());
+                }
+                if let Ok(init_resp) = init_req.json(&init_body).send().await {
+                    session_id = init_resp
+                        .headers()
+                        .get("mcp-session-id")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    if let Some(ref sid) = session_id {
+                        let mut notif_req = client
+                            .post(&url)
+                            .header("Content-Type", "application/json")
+                            .header("Accept", "application/json, text/event-stream")
+                            .header("Mcp-Session-Id", sid.as_str());
+                        for (k, v) in &headers {
+                            notif_req = notif_req.header(k.as_str(), v.as_str());
+                        }
+                        let _ = notif_req
+                            .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+                            .send()
+                            .await;
+                    }
+                }
+            }
+
             let mut req = client
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream");
+            if let Some(ref sid) = session_id {
+                req = req.header("Mcp-Session-Id", sid.as_str());
+            }
             for (k, v) in headers {
                 req = req.header(k, v);
             }

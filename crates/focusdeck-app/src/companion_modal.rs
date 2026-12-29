@@ -45,16 +45,17 @@ impl FocusDeckApp {
             return;
         }
         let vp = ctx.screen_rect();
-        let adopt_w = (vp.width() - 72.0).clamp(640.0, 820.0);
+        let adopt_w = (vp.width() - 32.0).min(820.0).max(320.0);
+        let adopt_h = (vp.height() - 48.0).min(660.0).max(320.0);
         egui::Window::new("companion_adopt_sheet")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(adopt_w, (vp.height() - 72.0).clamp(480.0, 660.0)))
+            .fixed_size(Vec2::new(adopt_w, adopt_h))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(companion_sheet_frame(p))
             .show(ctx, |ui| {
-                ui.set_max_width(adopt_w - 32.0);
+                ui.set_max_width((adopt_w - 32.0).max(280.0));
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("典藏数码蛋孵化殿 · 10 大手工釉艺血统 · 240 种进化形态")
@@ -70,6 +71,11 @@ impl FocusDeckApp {
                 });
                 ui.add_space(6.0);
 
+                egui::ScrollArea::vertical()
+                    .id_salt("companion_adopt_body_scroll")
+                    .max_height((adopt_h - 118.0).max(160.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 // Hero Spotlight Card for Currently Selected Collectible Egg
                 let sel_fam = self.adopt_egg_family;
                 let sel_sp = resolve_species(sel_fam, EvolutionStage::Egg, &Default::default());
@@ -120,9 +126,10 @@ impl FocusDeckApp {
                     });
                 ui.add_space(10.0);
 
-                // Clean 5x2 Collectible Pedestal Gallery of all 10 Luxury Digital Eggs
-                for row in PetFamily::ALL.chunks(5) {
-                    ui.columns(5, |cols| {
+                // Clean Adaptive Collectible Pedestal Gallery of all 10 Luxury Digital Eggs
+                let egg_cols = if adopt_w < 580.0 { 2 } else { 5 };
+                for row in PetFamily::ALL.chunks(egg_cols) {
+                    ui.columns(egg_cols, |cols| {
                         for (ci, fam) in row.iter().enumerate() {
                             let sel = self.adopt_egg_family == *fam;
                             let sp = resolve_species(*fam, EvolutionStage::Egg, &Default::default());
@@ -171,12 +178,13 @@ impl FocusDeckApp {
                     });
                     ui.add_space(6.0);
                 }
+                });
 
                 ui.add_space(6.0);
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("蛋壳命名").color(p.fg_muted).size(11.8));
                     studio_text_input(ui, p, &mut self.adopt_egg_nickname, "可留空使用默认名", false, 160.0);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -240,8 +248,8 @@ impl FocusDeckApp {
 
         let mut open = self.show_companion_hall && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let vp = ctx.screen_rect();
-        let modal_w = (vp.width() - 96.0).clamp(720.0, 1020.0);
-        let modal_h = (vp.height() - 72.0).clamp(540.0, 740.0);
+        let modal_w = (vp.width() - 32.0).min(1020.0).max(340.0);
+        let modal_h = (vp.height() - 48.0).min(740.0).max(360.0);
         // Subtle Linear-style backdrop scrim behind centered modal sheet
         egui::Area::new(egui::Id::new("companion_hall_scrim"))
             .order(egui::Order::Middle)
@@ -291,15 +299,16 @@ impl FocusDeckApp {
                     });
                 });
                 ui.add_space(8.0);
-                // Crisp Apple/Linear Segmented Control Tab Track
-                ui.horizontal(|ui| {
+                // Crisp Apple/Linear Segmented Control Tab Track (wraps cleanly on <720px viewports)
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     Frame::NONE
                         .fill(p.card_elevated)
                         .corner_radius(CornerRadius::same(11))
                         .inner_margin(Margin::same(3))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
                                 let tabs = [
                                     (CompanionHallTab::Partner, "伙伴与孵化".to_string()),
                                     (CompanionHallTab::Metaverse, "元宇宙广场".to_string()),
@@ -363,7 +372,8 @@ impl FocusDeckApp {
                     // ========================================================
                     // FULL 240-SPECIES ILLUSTRATED PET ENCYCLOPEDIA (图鉴)
                     // ========================================================
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                         studio_text_input(ui, p, &mut self.dex_search, "搜索名称或编号...", false, 146.0);
                         ui.add_space(4.0);
                         if (if self.dex_filter_stage.is_none() { btn_primary(ui, p, "全部") } else { btn_ghost(ui, p, "全部") }).clicked() {
@@ -412,9 +422,13 @@ impl FocusDeckApp {
                     );
                     ui.add_space(6.0);
 
-                    egui::ScrollArea::vertical().id_salt("pet_240_dex_scroll").max_height(296.0).show(ui, |ui| {
-                        for chunk in list.chunks(4) {
-                            ui.columns(4, |cols| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("pet_240_dex_scroll")
+                        .max_height((modal_h - 280.0).clamp(160.0, 320.0))
+                        .show(ui, |ui| {
+                        let dex_cols = if modal_w < 580.0 { 2 } else { 4 };
+                        for chunk in list.chunks(dex_cols) {
+                            ui.columns(dex_cols, |cols| {
                                 for (ci, item) in chunk.iter().enumerate() {
                                     let unlocked = st.unlocked_species.contains(&item.id);
                                     let is_sel = self.dex_selected_species == Some(item.id);
@@ -430,37 +444,39 @@ impl FocusDeckApp {
                                         .show(&mut cols[ci], |ui| {
                                             ui.vertical_centered(|ui| {
                                                 let (rect, r) = ui.allocate_exact_size(Vec2::splat(66.0), Sense::click());
-                                                let (item_p, _) = species_colors(item);
-                                                ui.painter().circle_filled(
-                                                    rect.center(),
-                                                    28.5,
-                                                    if p.is_dark {
-                                                        egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 44)
-                                                    } else {
-                                                        egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 58)
-                                                    },
-                                                );
-                                                ui.painter().circle_stroke(
-                                                    rect.center(),
-                                                    28.5,
-                                                    Stroke::new(
-                                                        1.0_f32,
-                                                        egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 95),
-                                                    ),
-                                                );
-                                                paint_species_creature(
-                                                    ui.painter(),
-                                                    rect.center(),
-                                                    23.5,
-                                                    item,
-                                                    0.65,
-                                                    if is_sel { CompanionAction::Celebrating } else { CompanionAction::Idle },
-                                                    time_secs + (item.id as f64) * 0.13,
-                                                    0,
-                                                    r.hovered() || is_sel,
-                                                    false,
-                                                    false,
-                                                );
+                                                if ui.is_rect_visible(rect) {
+                                                    let (item_p, _) = species_colors(item);
+                                                    ui.painter().circle_filled(
+                                                        rect.center(),
+                                                        28.5,
+                                                        if p.is_dark {
+                                                            egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 44)
+                                                        } else {
+                                                            egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 58)
+                                                        },
+                                                    );
+                                                    ui.painter().circle_stroke(
+                                                        rect.center(),
+                                                        28.5,
+                                                        Stroke::new(
+                                                            1.0_f32,
+                                                            egui::Color32::from_rgba_unmultiplied(item_p.r(), item_p.g(), item_p.b(), 95),
+                                                        ),
+                                                    );
+                                                    paint_species_creature(
+                                                        ui.painter(),
+                                                        rect.center(),
+                                                        23.5,
+                                                        item,
+                                                        0.65,
+                                                        if is_sel { CompanionAction::Celebrating } else { CompanionAction::Idle },
+                                                        time_secs + (item.id as f64) * 0.13,
+                                                        0,
+                                                        r.hovered() || is_sel,
+                                                        false,
+                                                        false,
+                                                    );
+                                                }
                                                 ui.label(
                                                     RichText::new(format!("#{:03} {}", item.id, truncate_chars(&item.name, 7)))
                                                         .color(if unlocked || is_sel { p.fg } else { p.fg_muted })

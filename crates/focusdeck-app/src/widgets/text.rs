@@ -301,6 +301,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                 i += 1;
             }
             let col_n = header.len().max(1);
+            let mut hdr_bottom_y: Option<f32> = None;
             let tbl_card = Frame::NONE
                 .fill(p.card)
                 .corner_radius(CornerRadius::same(9))
@@ -310,6 +311,7 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal()
                         .id_salt(format!("md_tbl_scroll_{}_{}", i, col_n))
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             egui::Grid::new(ui.make_persistent_id(format!("md_tbl_{}_{}", i, col_n)))
                                 .num_columns(col_n)
@@ -317,7 +319,16 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                                 .spacing([16.0, 6.0])
                                 .show(ui, |ui| {
                                     for h in &header {
-                                        ui.label(RichText::new(h).color(p.fg).strong().size(11.4));
+                                        let r = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(h).color(p.fg).strong().size(11.4),
+                                            )
+                                            .extend(),
+                                        );
+                                        hdr_bottom_y = Some(match hdr_bottom_y {
+                                            Some(prev) => prev.max(r.rect.bottom()),
+                                            None => r.rect.bottom(),
+                                        });
                                     }
                                     ui.end_row();
                                     for row in &rows {
@@ -338,10 +349,10 @@ pub fn rich_markdown_block(ui: &mut egui::Ui, p: &Palette, text: &str) {
                                 });
                         });
                 });
-            // Subtle editorial 1px hairline directly beneath the table header row
+            // Subtle editorial 1px hairline directly beneath the actual rendered table header row
             let tr = tbl_card.response.rect;
-            let hdr_y = tr.top() + 26.0;
-            if hdr_y < tr.bottom() - 4.0 {
+            let hdr_y = hdr_bottom_y.map(|y| y + 3.0).unwrap_or(tr.top() + 26.0);
+            if hdr_y > tr.top() + 4.0 && hdr_y < tr.bottom() - 4.0 {
                 ui.painter().line_segment(
                     [egui::pos2(tr.left() + 1.0, hdr_y), egui::pos2(tr.right() - 1.0, hdr_y)],
                     Stroke::new(1.0_f32, p.divider),

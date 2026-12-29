@@ -109,7 +109,6 @@ pub(crate) struct FocusDeckApp {
     pub(crate) vault_passphrase: String,
     pub(crate) vault_new_name: String,
     pub(crate) vault_new_value: String,
-    pub(crate) vault_new_note: String,
     pub(crate) gw_token_label: String,
     pub(crate) gw_last_created_token: Option<String>,
     // P0-1 Outbound MCP Client form state
@@ -262,7 +261,6 @@ pub(crate) struct FocusDeckApp {
     pub(crate) lens_hint_dismissed_key: String,
     pub(crate) compound_title_input: String,
     pub(crate) compound_content_input: String,
-    pub(crate) compound_lens_id: String,
     pub(crate) custom_lens_name: String,
     pub(crate) custom_lens_motto: String,
     pub(crate) custom_lens_contract: String,
@@ -303,7 +301,17 @@ pub(crate) struct FocusDeckApp {
     pub(crate) oracle_move_prompt: String,
     pub(crate) oracle_draft_prompt: String,
     pub(crate) oracle_draft_files: String,
-    pub(crate) oracle_draft_checks: String,
+
+    // Background async UI I/O coordination & Cockpit 3s probe cache
+    pub(crate) bg_refresh_needed: Arc<AtomicBool>,
+    pub(crate) bg_workspace_reset_needed: Arc<AtomicBool>,
+    pub(crate) bg_pr_draft_ready: Arc<Mutex<Option<PrDraft>>>,
+    pub(crate) cli_probing: Arc<AtomicBool>,
+    pub(crate) pending_rollback_ckpt_id: Option<String>,
+    pub(crate) cockpit_probe_busy: Arc<AtomicBool>,
+    pub(crate) cockpit_cache_at: Option<std::time::Instant>,
+    pub(crate) cockpit_arena_cache: Arc<Mutex<HashMap<String, focusdeck_core::arena::ArenaLiveMetrics>>>,
+    pub(crate) cockpit_drift_cache: Arc<Mutex<HashMap<String, focusdeck_core::types::WorkspaceDriftReport>>>,
 
     // Workflow form
     pub(crate) wf_domain_filter: Option<focusdeck_core::professions::ProfessionDomain>,
@@ -789,7 +797,6 @@ impl FocusDeckApp {
             vault_passphrase: String::new(),
             vault_new_name: String::new(),
             vault_new_value: String::new(),
-            vault_new_note: String::new(),
             gw_token_label: String::new(),
             gw_last_created_token: None,
             mcp_new_name: String::new(),
@@ -925,7 +932,6 @@ impl FocusDeckApp {
             lens_hint_dismissed_key: String::new(),
             compound_title_input: String::new(),
             compound_content_input: String::new(),
-            compound_lens_id: "compound".into(),
             custom_lens_name: String::new(),
             custom_lens_motto: String::new(),
             custom_lens_contract: String::new(),
@@ -972,7 +978,15 @@ impl FocusDeckApp {
             oracle_move_prompt: String::new(),
             oracle_draft_prompt: String::new(),
             oracle_draft_files: String::new(),
-            oracle_draft_checks: String::new(),
+            bg_refresh_needed: Arc::new(AtomicBool::new(false)),
+            bg_workspace_reset_needed: Arc::new(AtomicBool::new(false)),
+            bg_pr_draft_ready: Arc::new(Mutex::new(None)),
+            cli_probing: Arc::new(AtomicBool::new(false)),
+            pending_rollback_ckpt_id: None,
+            cockpit_probe_busy: Arc::new(AtomicBool::new(false)),
+            cockpit_cache_at: None,
+            cockpit_arena_cache: Arc::new(Mutex::new(HashMap::new())),
+            cockpit_drift_cache: Arc::new(Mutex::new(HashMap::new())),
             wf_domain_filter: None,
             wf_title: String::new(),
             wf_prompt: String::new(),
@@ -1056,6 +1070,8 @@ impl FocusDeckApp {
         self.diff_filter.clear();
         self.latest_review_snap = None;
         self.ep_selected_page_slug = None;
+        self.dropped_doc_names.clear();
+        self.pending_rollback_ckpt_id = None;
         self.refresh_workspace_views();
     }
 
@@ -1078,6 +1094,38 @@ impl FocusDeckApp {
         self.worktrees = list_git_worktrees(&cwd);
         self.flat_files = self.orch.list_workspace_files_flat(240);
         self.rules_report = self.orch.evaluate_workspace_rules(&[]);
+        self.cockpit_cache_at = None;
+    }
+
+    /// Runs a blocking I/O task off the UI thread, posts the resulting toast, optionally flags workspace refresh, and requests repaint.
+    pub(crate) fn spawn_bg_io<F>(
+        &self,
+        ctx: &egui::Context,
+        start_toast: Option<String>,
+        refresh_workspace_after: bool,
+        task: F,
+    ) where
+        F: FnOnce(Arc<FocusOrchestrator>) -> Option<String> + Send + 'static,
+    {
+        if let Some(msg) = start_toast {
+            self.set_toast(msg);
+        }
+        let orch = Arc::clone(&self.orch);
+        let toast = Arc::clone(&self.toast);
+        let refresh = Arc::clone(&self.bg_refresh_needed);
+        let ctx_c = ctx.clone();
+        self.rt.spawn_blocking(move || {
+            let result_toast = task(orch);
+            if refresh_workspace_after {
+                refresh.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some(msg) = result_toast {
+                if let Ok(mut t) = toast.lock() {
+                    *t = Some(msg);
+                }
+            }
+            ctx_c.request_repaint();
+        });
     }
 
     /// Executes 0-Token local slash commands typed in the XyzCode composer (`/fork`, `/gc`, `/compact`, `/digest`, `/evolve`, `/mode`, `/term`).
@@ -1158,7 +1206,10 @@ impl FocusDeckApp {
                 let title = parts.collect::<Vec<_>>().join(" ");
                 let opt = if title.trim().is_empty() { None } else { Some(title.as_str()) };
                 match self.orch.start_new_conversation_part(opt) {
-                    Ok(_) => self.set_toast("已开启新分节 (/new-part)：前序对话已平滑折叠，长期记忆与 FTS5 完整保留"),
+                    Ok(_) => {
+                        self.dropped_doc_names.clear();
+                        self.set_toast("已开启新分节 (/new-part)：前序对话已平滑折叠，长期记忆与 FTS5 完整保留");
+                    }
                     Err(e) => self.set_toast(format!("开启新分节失败: {}", e)),
                 }
                 true
@@ -1282,10 +1333,19 @@ impl FocusDeckApp {
                 true
             }
             "/role" => {
-                let target = parts.next().unwrap_or("code");
-                match self.orch.set_active_role_mode(target) {
-                    Ok(m) => self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline)),
-                    Err(e) => self.set_toast(e),
+                if let Some(target) = parts.next().map(str::trim).filter(|s| !s.is_empty()) {
+                    match self.orch.set_active_role_mode(target) {
+                        Ok(m) => self.set_toast(format!("已切换角色模式：{} ({})", m.name, m.tagline)),
+                        Err(e) => self.set_toast(e),
+                    }
+                } else {
+                    let cur = self.orch.active_role_mode();
+                    let ids: Vec<String> = self.orch.list_role_modes().into_iter().map(|m| m.id).collect();
+                    self.set_toast(format!(
+                        "当前角色模式：{} · 用法：/role <{}>",
+                        cur.name,
+                        ids.join(" | ")
+                    ));
                 }
                 true
             }
@@ -1342,6 +1402,7 @@ impl FocusDeckApp {
         self.close_all_composer_popovers();
         self.vocab_undo_backup = None;
         self.vocab_hint_dismissed_key.clear();
+        self.dropped_doc_names.clear();
         if self.orch.coordinator_busy.load(std::sync::atomic::Ordering::SeqCst) {
             self.chat_input = prompt;
             self.set_toast("主控正在生成中，已将指令填入对话输入框，可点「插话」或「+1 预排」");

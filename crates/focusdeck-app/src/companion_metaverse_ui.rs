@@ -42,34 +42,44 @@ impl FocusDeckApp {
             self.meta_avatar_target = (ms.avatar_x, ms.avatar_y);
             self.meta_pos_initialized = true;
         }
-        // Keyboard WASD / Arrow movement when no text field owns focus
+        // Keyboard WASD / Arrow movement when no text field owns focus (throttled SQLite flush: <=2Hz or on key release!)
+        let mut moved_this_frame = false;
         if !ctx.wants_keyboard_input() {
             let step = 0.014_f32;
-            let mut moved = false;
             ctx.input(|i| {
                 if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) {
                     self.meta_avatar_target.1 = (self.meta_avatar_target.1 - step).clamp(0.18, 0.88);
-                    moved = true;
+                    moved_this_frame = true;
                 }
                 if i.key_down(egui::Key::S) || i.key_down(egui::Key::ArrowDown) {
                     self.meta_avatar_target.1 = (self.meta_avatar_target.1 + step).clamp(0.18, 0.88);
-                    moved = true;
+                    moved_this_frame = true;
                 }
                 if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
                     self.meta_avatar_target.0 = (self.meta_avatar_target.0 - step).clamp(0.08, 0.92);
-                    moved = true;
+                    moved_this_frame = true;
                 }
                 if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) {
                     self.meta_avatar_target.0 = (self.meta_avatar_target.0 + step).clamp(0.08, 0.92);
-                    moved = true;
+                    moved_this_frame = true;
                 }
             });
-            if moved {
-                let _ = self
-                    .orch
-                    .metaverse_move_avatar(self.meta_avatar_target.0, self.meta_avatar_target.1);
-            }
         }
+        let sync_id = egui::Id::new("xyz_meta_move_sync");
+        let (mut move_dirty, mut last_save_t) = ctx
+            .data(|d| d.get_temp::<(bool, f64)>(sync_id))
+            .unwrap_or((false, 0.0));
+        if moved_this_frame {
+            move_dirty = true;
+        }
+        if move_dirty && (!moved_this_frame || (time_secs - last_save_t) >= 0.5) {
+            let _ = self
+                .orch
+                .metaverse_move_avatar(self.meta_avatar_target.0, self.meta_avatar_target.1);
+            move_dirty = false;
+            last_save_t = time_secs;
+        }
+        ctx.data_mut(|d| d.insert_temp(sync_id, (move_dirty, last_save_t)));
         self.meta_avatar_pos.0 += (self.meta_avatar_target.0 - self.meta_avatar_pos.0) * 0.16;
         self.meta_avatar_pos.1 += (self.meta_avatar_target.1 - self.meta_avatar_pos.1) * 0.16;
 
@@ -123,19 +133,33 @@ impl FocusDeckApp {
 
         paint_metaverse_biome_backdrop(&pnt, rect, ms.current_biome, p.is_dark, time_secs);
 
-        // Draw placed landmarks belonging to the current biome
+        // Draw placed landmarks belonging to the current biome (dark translucent pill for high contrast on all 5 biomes!)
         for lm in ms.landmarks.iter().filter(|l| l.biome == ms.current_biome) {
             let pos = Pos2::new(
                 rect.left() + lm.nx * rect.width(),
                 rect.top() + lm.ny * rect.height(),
             );
             paint_metaverse_landmark(&pnt, pos, lm.kind, time_secs);
+            let lbl = lm.kind.label_zh();
+            let lbl_w = (lbl.chars().count() as f32 * 9.5 + 12.0).clamp(44.0, 120.0);
+            let lbl_rect = Rect::from_center_size(Pos2::new(pos.x, pos.y + 23.0), Vec2::new(lbl_w, 15.0));
+            pnt.rect_filled(
+                lbl_rect,
+                CornerRadius::same(7),
+                Color32::from_rgba_unmultiplied(18, 24, 34, 190),
+            );
+            pnt.rect_stroke(
+                lbl_rect,
+                CornerRadius::same(7),
+                Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)),
+                egui::StrokeKind::Inside,
+            );
             pnt.text(
-                Pos2::new(pos.x, pos.y + 18.0),
-                egui::Align2::CENTER_TOP,
-                lm.kind.label_zh(),
+                lbl_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                lbl,
                 egui::FontId::proportional(9.4),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 215),
+                Color32::from_rgb(248, 250, 252),
             );
         }
 

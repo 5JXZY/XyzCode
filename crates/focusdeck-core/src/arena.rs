@@ -5,7 +5,9 @@
 //! lets the owner adopt the winner in 1 click (auto-cleaning the losing worktree), and maintains
 //! a persistent repository-specific model leaderboard!
 
-use crate::git::{get_workspace_diff, merge_and_cleanup_worktree, remove_git_worktree};
+use crate::git::{
+    delete_git_branch_force, get_workspace_diff, merge_and_cleanup_worktree, remove_git_worktree,
+};
 use crate::store::FocusStore;
 use crate::types::{Task, TaskStatus};
 use chrono::Utc;
@@ -210,10 +212,14 @@ pub fn adopt_arena_winner(
     let Some(race) = races.iter_mut().find(|r| r.id == race_id) else {
         return Err(format!("未找到赛马场次: {}", race_id));
     };
-    let (win, lose) = if winner_slot.eq_ignore_ascii_case("A") {
-        (&race.contender_a, &race.contender_b)
-    } else {
-        (&race.contender_b, &race.contender_a)
+    if let Some(ref existing) = race.winner_slot {
+        return Err(format!("该赛马场次已采纳 {} 槽位胜者，禁止重复采纳刷榜", existing));
+    }
+    let normalized_slot = winner_slot.trim().to_ascii_uppercase();
+    let (win, lose) = match normalized_slot.as_str() {
+        "A" => (&race.contender_a, &race.contender_b),
+        "B" => (&race.contender_b, &race.contender_a),
+        _ => return Err(format!("无效的赛马胜者槽位 `{}`（仅允许 A 或 B）", winner_slot)),
     };
 
     let win_task = store.get_task(&win.task_id);
@@ -223,10 +229,13 @@ pub fn adopt_arena_winner(
 
     let mut notes = Vec::new();
     if let Some(mut wt_task) = win_task {
-        if let Some(ref wt) = wt_task.worktree {
+        if let Some(ref mut wt) = wt_task.worktree {
             if Path::new(&wt.worktree_path).exists() && !wt.merged {
                 match merge_and_cleanup_worktree(wt, &format!("arena winner [{}]: {}", win.model_label, race.title)) {
-                    Ok(m) => notes.push(m),
+                    Ok(m) => {
+                        wt.merged = true;
+                        notes.push(m);
+                    }
                     Err(e) => notes.push(format!("胜者分支保留待手动合并: {}", e)),
                 }
             }
@@ -240,8 +249,9 @@ pub fn adopt_arena_winner(
         if let Some(ref wt) = lt_task.worktree {
             if Path::new(&wt.worktree_path).exists() {
                 let _ = remove_git_worktree(repo_cwd, &wt.worktree_path);
-                notes.push(format!("已清理败者 Worktree ({})", wt.branch));
             }
+            let _ = delete_git_branch_force(repo_cwd, &wt.branch);
+            notes.push(format!("已清理败者 Worktree 与分支 ({})", wt.branch));
         }
         lt_task.status = TaskStatus::Stopped;
         lt_task.updated_at = Utc::now().to_rfc3339();
@@ -255,7 +265,7 @@ pub fn adopt_arena_winner(
 
     Ok(format!(
         "已采纳 {} 槽位胜者「{}」并计入排行榜{}",
-        winner_slot.to_uppercase(),
+        normalized_slot,
         win_lbl,
         if notes.is_empty() {
             String::new()
@@ -263,4 +273,57 @@ pub fn adopt_arena_winner(
             format!(" · {}", notes.join("；"))
         }
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{ComputeSpec, TokenLedger};
+
+    #[test]
+    fn test_adopt_arena_winner_blocks_invalid_slot_and_duplicate_adoption() {
+        let dir = std::env::temp_dir().join(format!("xyz_arena_t_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = FocusStore::open(&dir.join("db.sqlite")).unwrap();
+
+        let mk_task = |id: &str, model: &str| Task {
+            id: id.into(),
+            session_id: "sess_1".into(),
+            title: "t".into(),
+            cwd: dir.to_string_lossy().to_string(),
+            prompt: "p".into(),
+            acceptance_criteria: String::new(),
+            expected_files: vec![],
+            check_commands: vec![],
+            status: TaskStatus::Done,
+            rework_count: 0,
+            escalated: false,
+            defect_history: vec![],
+            token_ledger: TokenLedger::default(),
+            token_cap_tau: 100_000,
+            routed_model: model.into(),
+            compute_spec: ComputeSpec::default(),
+            worktree: None,
+            last_summary: String::new(),
+            last_diagnosis: None,
+            live_heartbeat: None,
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        let ta = mk_task("t_a", "model-a");
+        let tb = mk_task("t_b", "model-b");
+        store.save_task(&ta).unwrap();
+        store.save_task(&tb).unwrap();
+
+        let race = register_arena_race(&store, "race1", "prompt", &ta, "pa", &tb, "pb").unwrap();
+        assert!(adopt_arena_winner(&store, &dir, &race.id, "C").is_err());
+        assert!(adopt_arena_winner(&store, &dir, &race.id, "A").is_ok());
+        assert!(adopt_arena_winner(&store, &dir, &race.id, "A").is_err());
+        let lb = load_arena_leaderboard(&store);
+        let stat_a = lb.iter().find(|s| s.model_label == "model-a").unwrap();
+        assert_eq!(stat_a.wins, 1);
+        assert_eq!(stat_a.races, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

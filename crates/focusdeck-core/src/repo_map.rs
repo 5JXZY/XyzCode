@@ -8,7 +8,7 @@
 //! - Ranks files by Git dirty status (recently edited files first!) + symbol density
 //! - Compacts into a < 1,500-token architectural skeleton ready for 1-click prompt attachment!
 
-use crate::git::get_workspace_diff;
+use crate::git::list_dirty_paths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -41,8 +41,9 @@ fn is_supported_code_ext(ext: &str) -> bool {
 }
 
 fn extract_symbols_for_file(ext: &str, content: &str) -> Vec<String> {
+    let clean_content = content.trim_start_matches('\u{feff}');
     let mut out = Vec::new();
-    for raw_line in content.lines().take(600) {
+    for raw_line in clean_content.lines().take(600) {
         if out.len() >= 18 {
             break;
         }
@@ -78,12 +79,33 @@ fn extract_symbols_for_file(ext: &str, content: &str) -> Vec<String> {
                 line.starts_with("func ")
                     || (line.starts_with("type ") && (line.contains(" struct") || line.contains(" interface")))
             }
-            "java" | "cs" | "kt" => {
+            "java" | "cs" => {
                 line.starts_with("public class ")
                     || line.starts_with("public interface ")
                     || line.starts_with("public record ")
                     || line.starts_with("public enum ")
                     || line.starts_with("public static ")
+            }
+            "kt" => {
+                line.starts_with("class ")
+                    || line.starts_with("data class ")
+                    || line.starts_with("sealed class ")
+                    || line.starts_with("interface ")
+                    || line.starts_with("object ")
+                    || line.starts_with("fun ")
+                    || line.starts_with("public class ")
+                    || line.starts_with("public interface ")
+                    || line.starts_with("public fun ")
+            }
+            "swift" => {
+                line.starts_with("func ")
+                    || line.starts_with("public func ")
+                    || line.starts_with("class ")
+                    || line.starts_with("public class ")
+                    || line.starts_with("struct ")
+                    || line.starts_with("public struct ")
+                    || line.starts_with("protocol ")
+                    || line.starts_with("enum ")
             }
             _ => line.starts_with("class ") || line.starts_with("struct "),
         };
@@ -106,8 +128,7 @@ fn extract_symbols_for_file(ext: &str, content: &str) -> Vec<String> {
 
 /// Builds a compact architectural RepoMap (< 1,500 tokens) directly in Pure Rust.
 pub fn build_repo_map(cwd: &Path, max_chars: usize) -> RepoMapSummary {
-    let (_, _, diffs) = get_workspace_diff(cwd);
-    let dirty_set: HashSet<String> = diffs.into_iter().map(|d| d.path).collect();
+    let dirty_set: HashSet<String> = list_dirty_paths(cwd).into_iter().collect();
 
     let mut files = Vec::new();
     fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, std::path::PathBuf, String)>) {
@@ -207,5 +228,24 @@ pub fn build_repo_map(cwd: &Path, max_chars: usize) -> RepoMapSummary {
         estimated_tokens: (chars / 3).max(1),
         entries: included_entries,
         markdown: md.trim().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_symbols_strips_bom_and_handles_swift_kotlin() {
+        let rs_bom = "\u{feff}pub fn boot() {}\npub struct App {}\n";
+        let syms_rs = extract_symbols_for_file("rs", rs_bom);
+        assert!(syms_rs.iter().any(|s| s.starts_with("pub fn boot")));
+
+        let sw = extract_symbols_for_file("swift", "func render() {}\nstruct Card {}\n");
+        assert!(sw.iter().any(|s| s.starts_with("func render")));
+
+        let kt = extract_symbols_for_file("kt", "data class User(val id: Int)\nfun fetch() {}\n");
+        assert!(kt.iter().any(|s| s.starts_with("data class User")));
+        assert!(kt.iter().any(|s| s.starts_with("fun fetch")));
     }
 }

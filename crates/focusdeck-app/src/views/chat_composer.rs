@@ -169,7 +169,12 @@ impl FocusDeckApp {
                 ("/第一性", "复现找根因"),
                 ("/费曼", "大白话讲透"),
                 ("/奥卡姆", "极简去冗余"),
+                ("/金字塔", "结论先行结构化"),
+                ("/二八", "抓关键20%杠杆"),
+                ("/mvp", "最小闭环先跑通"),
                 ("/盲审", "独立交叉验证"),
+                ("/消融", "删冗余转硬护栏"),
+                ("/复利", "沉淀跨模型原则"),
                 ("/brain", "活体认识论大脑"),
                 ("/review", "混合审阅台"),
                 ("/impact", "行为影响简报"),
@@ -197,7 +202,7 @@ impl FocusDeckApp {
                 for (sc, desc) in SLASH_CMDS {
                     if sc.starts_with(&q) || q == "/" {
                         if btn_secondary(ui, p, &format!("{} {}", sc, desc)).clicked() {
-                            if matches!(*sc, "/role" | "/reflect" | "/side") {
+                            if matches!(*sc, "/role" | "/reflect" | "/side" | "/fork" | "/new-part") {
                                 self.chat_input = format!("{} ", sc);
                             } else {
                                 self.chat_input.clear();
@@ -913,9 +918,11 @@ impl FocusDeckApp {
         is_busy: bool,
         ctrl_enter: bool,
     ) {
+        let total_bar_w = ui.available_width();
+        let compact_bar = total_bar_w < 430.0;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
+            ui.spacing_mut().item_spacing.x = if compact_bar { 4.0 } else { 6.0 };
+            ui.spacing_mut().button_padding = Vec2::new(if compact_bar { 4.5 } else { 6.0 }, 3.0);
 
             // 1. Compact `+` attach toggle
             if composer_quiet_pill(ui, p, "+", self.show_composer_attach, 13.0)
@@ -930,11 +937,11 @@ impl FocusDeckApp {
             let all_provs = self.orch.store.list_providers();
             let active_prov = all_provs.iter().find(|x| x.is_default).or_else(|| all_provs.first());
             let active_model = active_prov
-                .map(|x| truncate_chars(&x.default_model, 14))
+                .map(|x| truncate_chars(&x.default_model, if compact_bar { 10 } else { 14 }))
                 .unwrap_or_else(|| "选择模型".into());
             let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
             egui::ComboBox::from_id_salt("xyz_model_combo")
-                .width(108.0)
+                .width(if compact_bar { 82.0 } else { 108.0 })
                 .selected_text(
                     RichText::new(if self.selected_cli.is_empty() {
                         active_model
@@ -1091,6 +1098,7 @@ impl FocusDeckApp {
                         ui.close_menu();
                     }
                 });
+                ui.add_space(4.0);
             }
 
             // 4. Right-Aligned Actions: Send/Stop · Mode · Lens · Dynamic Domain Vocab

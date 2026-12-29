@@ -533,13 +533,23 @@ impl FocusDeckApp {
                         }
                         if rec.linked_mcp_id.is_some()
                             && btn_ghost(ui, p, "测试连通")
-                                .on_hover_text("立即探测该 MCP 插件工具列表并验证连通性")
+                                .on_hover_text("立即在后台探测该 MCP 插件工具列表并验证连通性")
                                 .clicked()
                         {
-                            match self.orch.probe_installed_mcp_plugin(&rec.spec.id) {
-                                Ok(msg) => self.set_toast(msg),
-                                Err(e) => self.set_toast(format!("探测失败：{}", e)),
-                            }
+                            let pid = rec.spec.id.clone();
+                            let pname = rec.spec.name.clone();
+                            let ctx = ui.ctx().clone();
+                            self.spawn_bg_io(
+                                &ctx,
+                                Some(format!("正在后台探测插件「{}」连通性...", pname)),
+                                false,
+                                move |orch| {
+                                    Some(match orch.probe_installed_mcp_plugin(&pid) {
+                                        Ok(msg) => msg,
+                                        Err(e) => format!("探测失败：{}", e),
+                                    })
+                                },
+                            );
                         }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if btn_ghost(ui, p, "卸载").clicked() {

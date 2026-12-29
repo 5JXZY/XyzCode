@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
+        .args(["-c", "core.quotepath=false"])
         .args(args)
         .current_dir(cwd)
         .output()
@@ -23,6 +24,83 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+/// Parses a single `git -c core.quotepath=false status --porcelain=v1` line into
+/// `(status_code, current_path, optional_old_path_on_rename)`.
+pub(crate) fn parse_porcelain_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let mut chars = line.chars();
+    let x = chars.next()?;
+    let y = chars.next()?;
+    let _sep = chars.next()?;
+    let rest = chars.as_str().trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let code = format!("{}{}", x, y).trim().to_string();
+    let clean = |s: &str| -> String {
+        s.trim()
+            .trim_matches('"')
+            .replace('\\', "/")
+    };
+    if (x == 'R' || y == 'R' || x == 'C' || y == 'C') && rest.contains(" -> ") {
+        if let Some((old_p, new_p)) = rest.split_once(" -> ") {
+            return Some((code, clean(new_p), Some(clean(old_p))));
+        }
+    }
+    Some((code, clean(rest), None))
+}
+
+/// Fast single-subprocess list of current dirty workspace paths (supports CJK & renames).
+pub fn list_dirty_paths(cwd: &Path) -> Vec<String> {
+    if !is_git_repo(cwd) {
+        return vec![];
+    }
+    let Ok(st) = run_git(cwd, &["status", "--porcelain=v1"]) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for line in st.lines() {
+        if let Some((_, p, _)) = parse_porcelain_line(line) {
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Lists all dirty paths including BOTH source and destination paths for renames
+/// (prevents `git mv` from bypassing existing-test or contract-boundary audits).
+pub fn list_dirty_paths_with_renames(cwd: &Path) -> Vec<String> {
+    if !is_git_repo(cwd) {
+        return vec![];
+    }
+    let Ok(st) = run_git(cwd, &["status", "--porcelain=v1"]) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for line in st.lines() {
+        if let Some((_, p, old_opt)) = parse_porcelain_line(line) {
+            if let Some(old_p) = old_opt {
+                if !old_p.is_empty() && !out.contains(&old_p) {
+                    out.push(old_p);
+                }
+            }
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+pub fn delete_git_branch_force(repo_cwd: &Path, branch: &str) -> Result<(), String> {
+    let b = branch.trim();
+    if b.is_empty() || b.starts_with('-') {
+        return Err("无效的分支名".into());
+    }
+    run_git(repo_cwd, &["branch", "-D", "--", b]).map(|_| ())
 }
 
 pub fn is_git_repo(cwd: &Path) -> bool {
@@ -156,8 +234,34 @@ pub fn create_isolated_worktree(repo_cwd: &Path, task_id: &str) -> Option<Worktr
 pub fn merge_and_cleanup_worktree(wt: &WorktreeInfo, commit_msg: &str) -> Result<String, String> {
     let wt_path = Path::new(&wt.worktree_path);
     let repo = Path::new(&wt.repo_cwd);
-    let _ = run_git(wt_path, &["add", "-A"]);
-    let _ = run_git(wt_path, &["commit", "-m", commit_msg]);
+    let pending = run_git(wt_path, &["status", "--porcelain=v1"])?;
+    if !pending.trim().is_empty() {
+        run_git(wt_path, &["add", "-A"])?;
+        if let Err(err) = run_git(wt_path, &["commit", "-m", commit_msg]) {
+            let low = err.to_ascii_lowercase();
+            let missing_identity = low.contains("author identity unknown")
+                || low.contains("user.name")
+                || low.contains("user.email")
+                || low.contains("tell me who you are");
+            if missing_identity {
+                run_git(
+                    wt_path,
+                    &[
+                        "-c",
+                        "user.name=XyzCode",
+                        "-c",
+                        "user.email=xyzcode@local",
+                        "commit",
+                        "-m",
+                        commit_msg,
+                    ],
+                )
+                .map_err(|e2| format!("隔离 Worktree 提交失败，已保留现场未删除: {}", e2))?;
+            } else {
+                return Err(format!("隔离 Worktree 提交失败，已保留现场未删除: {}", err));
+            }
+        }
+    }
     run_git(repo, &["merge", "--no-ff", &wt.branch, "-m", commit_msg])?;
     let _ = run_git(repo, &["worktree", "remove", "--force", &wt.worktree_path]);
     let _ = run_git(repo, &["branch", "-d", &wt.branch]);
@@ -181,10 +285,7 @@ pub fn list_workspace_entries(cwd: &Path, rel_dir: &str) -> Vec<WorkspaceEntry> 
     let mut git_map: HashMap<String, String> = HashMap::new();
     if let Ok(st) = run_git(cwd, &["status", "--porcelain=v1"]) {
         for line in st.lines() {
-            let chars: Vec<char> = line.chars().collect();
-            if chars.len() >= 4 {
-                let code: String = chars[..2].iter().collect::<String>().trim().to_string();
-                let p: String = chars[3..].iter().collect::<String>().trim().trim_matches('"').replace('\\', "/");
+            if let Some((code, p, _)) = parse_porcelain_line(line) {
                 git_map.insert(p, code);
             }
         }
@@ -243,10 +344,10 @@ pub fn get_workspace_diff(cwd: &Path) -> (bool, String, Vec<FileDiff>) {
     let status = run_git(cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
     let mut files = Vec::new();
 
-    for line in status.lines().filter(|l| l.chars().count() >= 4).take(50) {
-        let chars: Vec<char> = line.chars().collect();
-        let code: String = chars[..2].iter().collect::<String>().trim().to_string();
-        let file_path: String = chars[3..].iter().collect::<String>().trim().trim_matches('"').replace('\\', "/");
+    for line in status.lines().take(50) {
+        let Some((code, file_path, _)) = parse_porcelain_line(line) else {
+            continue;
+        };
         let mut diff_lines = Vec::new();
         let mut adds = 0usize;
         let mut dels = 0usize;
@@ -322,9 +423,12 @@ pub fn compute_workspace_tree_sha(cwd: &Path) -> Option<String> {
     feed(&mut hash, status.as_bytes());
     feed(&mut hash, b"|");
     feed(&mut hash, diff.as_bytes());
-    for line in status.lines().filter(|l| l.starts_with("?? ") && l.len() > 3).take(20) {
-        let rel = line[3..].trim().trim_matches('"');
-        if let Ok(bytes) = fs::read(cwd.join(rel)) {
+    for line in status.lines().take(20) {
+        let Some((code, rel, _)) = parse_porcelain_line(line) else { continue };
+        if code != "??" {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(cwd.join(&rel)) {
             feed(&mut hash, rel.as_bytes());
             feed(&mut hash, &bytes[..bytes.len().min(32_768)]);
         }
@@ -344,10 +448,11 @@ pub fn compute_drift_diff_summary(cwd: &Path, from_commit: &str) -> (Vec<String>
         .filter(|s| !s.is_empty())
         .collect();
     if let Ok(st) = run_git(cwd, &["status", "--porcelain=v1"]) {
-        for l in st.lines().filter(|l| l.starts_with("?? ") && l.len() > 3) {
-            let p = l[3..].trim().trim_matches('"').to_string();
-            if !files.contains(&p) {
-                files.push(p);
+        for l in st.lines() {
+            if let Some((code, p, _)) = parse_porcelain_line(l) {
+                if code == "??" && !files.contains(&p) {
+                    files.push(p);
+                }
             }
         }
     }
@@ -669,12 +774,8 @@ pub struct DiffHunk {
     pub raw_patch: String,
 }
 
-/// Parses unstaged working-tree unified diff of `rel_path` into independently actionable Hunk patches.
-pub fn parse_file_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
-    if !is_git_repo(cwd) {
-        return vec![];
-    }
-    let patch = run_git(cwd, &["diff", "--no-color", "--", rel_path]).unwrap_or_default();
+/// Shared CRLF-preserving unified diff hunk splitter used by both unstaged and staged hunk APIs.
+fn parse_unified_diff_hunks(patch: &str) -> Vec<DiffHunk> {
     if patch.trim().is_empty() {
         return vec![];
     }
@@ -682,15 +783,15 @@ pub fn parse_file_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
     let mut hunks_raw: Vec<(String, Vec<String>)> = Vec::new();
     let mut in_hunk = false;
 
-    for line in patch.lines() {
-        if line.starts_with("@@ ") {
+    for raw_line in patch.split_inclusive('\n') {
+        if raw_line.starts_with("@@ ") {
             in_hunk = true;
-            hunks_raw.push((line.to_string(), vec![line.to_string()]));
+            let header = raw_line.trim_end_matches(['\r', '\n']).to_string();
+            hunks_raw.push((header, vec![raw_line.to_string()]));
         } else if !in_hunk {
-            file_header.push_str(line);
-            file_header.push('\n');
+            file_header.push_str(raw_line);
         } else if let Some(last) = hunks_raw.last_mut() {
-            last.1.push(line.to_string());
+            last.1.push(raw_line.to_string());
         }
     }
 
@@ -710,6 +811,8 @@ pub fn parse_file_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
             let mut raw_patch = file_header.clone();
             for l in &lines {
                 raw_patch.push_str(l);
+            }
+            if !raw_patch.ends_with('\n') {
                 raw_patch.push('\n');
             }
             DiffHunk {
@@ -721,6 +824,15 @@ pub fn parse_file_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
             }
         })
         .collect()
+}
+
+/// Parses unstaged working-tree unified diff of `rel_path` into independently actionable Hunk patches.
+pub fn parse_file_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
+    if !is_git_repo(cwd) {
+        return vec![];
+    }
+    let patch = run_git(cwd, &["diff", "--no-color", "--", rel_path]).unwrap_or_default();
+    parse_unified_diff_hunks(&patch)
 }
 
 fn run_git_apply_stdin(cwd: &Path, args: &[&str], patch: &str) -> Result<(), String> {
@@ -793,11 +905,14 @@ fn hunk_range_prefix(header: &str) -> &str {
 }
 
 fn find_hunk_by_header_or_idx(hunks: &[DiffHunk], target_header: &str, fallback_idx: usize) -> Option<DiffHunk> {
-    let want_prefix = hunk_range_prefix(target_header);
+    let trimmed = target_header.trim();
+    if trimmed.is_empty() {
+        return hunks.get(fallback_idx).cloned();
+    }
+    let want_prefix = hunk_range_prefix(trimmed);
     hunks
         .iter()
-        .find(|h| h.header.trim() == target_header.trim() || hunk_range_prefix(&h.header) == want_prefix)
-        .or_else(|| hunks.get(fallback_idx))
+        .find(|h| h.header.trim() == trimmed || hunk_range_prefix(&h.header) == want_prefix)
         .cloned()
 }
 
@@ -807,50 +922,7 @@ pub fn parse_staged_diff_hunks(cwd: &Path, rel_path: &str) -> Vec<DiffHunk> {
         return vec![];
     }
     let patch = run_git(cwd, &["diff", "--cached", "--no-color", "--", rel_path]).unwrap_or_default();
-    if patch.trim().is_empty() {
-        return vec![];
-    }
-    let mut file_header = String::new();
-    let mut hunks_raw: Vec<(String, Vec<String>)> = Vec::new();
-    let mut in_hunk = false;
-    for line in patch.lines() {
-        if line.starts_with("@@ ") {
-            in_hunk = true;
-            hunks_raw.push((line.to_string(), vec![line.to_string()]));
-        } else if !in_hunk {
-            file_header.push_str(line);
-            file_header.push('\n');
-        } else if let Some(last) = hunks_raw.last_mut() {
-            last.1.push(line.to_string());
-        }
-    }
-    hunks_raw
-        .into_iter()
-        .enumerate()
-        .map(|(index, (header, lines))| {
-            let mut additions = 0usize;
-            let mut deletions = 0usize;
-            for l in lines.iter().skip(1) {
-                if l.starts_with('+') && !l.starts_with("+++") {
-                    additions += 1;
-                } else if l.starts_with('-') && !l.starts_with("---") {
-                    deletions += 1;
-                }
-            }
-            let mut raw_patch = file_header.clone();
-            for l in &lines {
-                raw_patch.push_str(l);
-                raw_patch.push('\n');
-            }
-            DiffHunk {
-                index,
-                header,
-                additions,
-                deletions,
-                raw_patch,
-            }
-        })
-        .collect()
+    parse_unified_diff_hunks(&patch)
 }
 
 /// SSD Header-Safe Hunk Stage: matches the exact `@@ ... @@` header in unstaged diff so partially
@@ -897,4 +969,106 @@ pub fn discard_diff_hunk_by_header(
         ));
     }
     Err(format!("未找到 {} 对应的可撤销 Hunk", rel_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_temp_git_repo() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xyz_git_t_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        run_git(&dir, &["init"]).unwrap();
+        run_git(&dir, &["config", "user.name", "TestUser"]).unwrap();
+        run_git(&dir, &["config", "user.email", "test@local"]).unwrap();
+        run_git(&dir, &["config", "core.autocrlf", "false"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_discard_hunk_by_header_never_destroys_neighbor_when_target_is_staged() {
+        let dir = init_temp_git_repo();
+        let file = dir.join("sample.txt");
+        let base = (1..=30).map(|i| format!("line {}", i)).collect::<Vec<_>>().join("\n") + "\n";
+        fs::write(&file, &base).unwrap();
+        run_git(&dir, &["add", "-A"]).unwrap();
+        run_git(&dir, &["commit", "-m", "init"]).unwrap();
+
+        let edited = base
+            .replace("line 2\n", "line 2 edited A\n")
+            .replace("line 28\n", "line 28 edited B\n");
+        fs::write(&file, &edited).unwrap();
+
+        let hunks = parse_file_diff_hunks(&dir, "sample.txt");
+        assert_eq!(hunks.len(), 2);
+        let h0_header = hunks[0].header.clone();
+
+        // Stage Hunk #0; now unstaged[0] is Hunk #1!
+        stage_diff_hunk_by_header(&dir, "sample.txt", &h0_header, 0).unwrap();
+
+        // Clicking Discard on Hunk #0 (fallback_idx=0) must unstage Hunk #0, NOT wipe unstaged Hunk #1!
+        let msg = discard_diff_hunk_by_header(&dir, "sample.txt", &h0_header, 0).unwrap();
+        assert!(msg.contains("已暂存"), "expected unstage message, got: {}", msg);
+        let content = fs::read_to_string(&file).unwrap();
+        assert!(content.contains("line 2 edited A"), "hunk 0 must stay in working tree after unstage");
+        assert!(content.contains("line 28 edited B"), "neighbor hunk 1 MUST NOT be destroyed");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_crlf_hunk_stage_and_discard_and_cjk_paths() {
+        let dir = init_temp_git_repo();
+        let crlf_file = dir.join("win_crlf.txt");
+        fs::write(&crlf_file, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+        run_git(&dir, &["add", "-A"]).unwrap();
+        run_git(&dir, &["commit", "-m", "init crlf"]).unwrap();
+
+        fs::write(&crlf_file, "alpha\r\nbeta_mod\r\ngamma\r\n").unwrap();
+        let hunks = parse_file_diff_hunks(&dir, "win_crlf.txt");
+        assert_eq!(hunks.len(), 1);
+        assert!(hunks[0].raw_patch.contains("\r\n"), "CRLF bytes must be preserved");
+        discard_diff_hunk_by_header(&dir, "win_crlf.txt", &hunks[0].header, 0).unwrap();
+        assert_eq!(fs::read_to_string(&crlf_file).unwrap(), "alpha\r\nbeta\r\ngamma\r\n");
+
+        // CJK filename must NOT be octal-escaped
+        let cjk = dir.join("中文文件.txt");
+        fs::write(&cjk, "你好世界\n").unwrap();
+        let dirty = list_dirty_paths(&dir);
+        assert!(dirty.iter().any(|p| p == "中文文件.txt"), "dirty={:?}", dirty);
+        let (_, _, diffs) = get_workspace_diff(&dir);
+        assert!(diffs.iter().any(|d| d.path == "中文文件.txt" && d.additions == 1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_merge_worktree_preserves_files_when_commit_fails() {
+        let dir = init_temp_git_repo();
+        fs::write(dir.join("base.txt"), "hello\n").unwrap();
+        run_git(&dir, &["add", "-A"]).unwrap();
+        run_git(&dir, &["commit", "-m", "init"]).unwrap();
+
+        let wt = create_isolated_worktree(&dir, "failhook").expect("worktree created");
+        // Install a failing pre-commit hook to simulate commit failure
+        let hooks_dir = dir.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let hook_path = hooks_dir.join("pre-commit");
+        fs::write(&hook_path, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755));
+        }
+
+        let wt_file = PathBuf::from(&wt.worktree_path).join("precious.txt");
+        fs::write(&wt_file, "important work\n").unwrap();
+
+        let res = merge_and_cleanup_worktree(&wt, "should fail");
+        assert!(res.is_err(), "commit failure must abort merge and preserve worktree");
+        assert!(wt_file.exists(), "worktree edits must NOT be silently deleted");
+
+        let _ = remove_git_worktree(&dir, &wt.worktree_path);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

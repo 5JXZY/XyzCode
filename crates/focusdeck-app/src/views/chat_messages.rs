@@ -148,7 +148,9 @@ impl FocusDeckApp {
                     ui.add_space(6.0);
                 }
 
-                rich_markdown_block(ui, p, &m.content);
+                ui.push_id(&m.id, |ui| {
+                    rich_markdown_block(ui, p, &m.content);
+                });
 
                 // v3.0 Phase 2 Lawyer Statute Citation Grounding Badges (1-click /side web verification!)
                 let legal_cites = self.orch.scan_reply_legal_citations(&m.content);
@@ -440,7 +442,6 @@ impl FocusDeckApp {
                         .on_hover_text("在 /side 零污染独立窗口不看原结论做交叉验证盲审")
                         .clicked()
                     {
-                        let _ = self.orch.set_turn_cognitive_lens(Some("cross_validation"));
                         self.show_side_drawer = true;
                         let snippet: String = m.content.chars().take(1200).collect();
                         let q = format!(

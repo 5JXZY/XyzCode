@@ -16,7 +16,7 @@
 //!   - `GET  /v1/outbox` (scope `approval` or `read`)
 //!   - `POST /v1/outbox/{id}/decide` (scope `approval`)
 //!   - `POST /v1/steer` (scope `chat`) — mid-flight steer injection without aborting!
-//!   - `POST /v1/events` (scope `chat` or `read`) — strictly tagged `external_untrusted`, NEVER writes memory!
+//!   - `POST /v1/events` (scope `chat` or `events`) — strictly tagged `external_untrusted`, NEVER writes memory!
 //!   - `POST /mcp` (JSON-RPC 2.0 Streamable HTTP MCP server exposing XyzCode tools!)
 //!   - `GET  /compat/openai/v1/models` & `POST /compat/openai/v1/chat/completions` (scope `chat`)
 //!   - `POST /remote/pair/claim` (one-time 6-digit pairing code -> issues paired device HMAC token!)
@@ -224,16 +224,26 @@ fn token_has_scope(tok: &ApiTokenRecord, required_scope: &str) -> bool {
         .any(|s| s == "*" || s.eq_ignore_ascii_case(required_scope))
 }
 
-fn verify_bearer_token(state_dir: &Path, bearer: &str, required_scope: &str) -> Option<ApiTokenRecord> {
+fn verify_bearer_token_any(
+    state_dir: &Path,
+    bearer: &str,
+    allowed_scopes: &[&str],
+) -> Option<ApiTokenRecord> {
     let hash = sha256_hex(bearer.trim().as_bytes());
     let list = load_tokens(state_dir);
     list.into_iter().find(|t| {
         !t.revoked
             && constant_time_str_eq(&t.token_sha256, &hash)
-            && token_has_scope(t, required_scope)
+            && allowed_scopes.iter().any(|s| token_has_scope(t, s))
     })
 }
 
+#[cfg(test)]
+fn verify_bearer_token(state_dir: &Path, bearer: &str, required_scope: &str) -> Option<ApiTokenRecord> {
+    verify_bearer_token_any(state_dir, bearer, &[required_scope])
+}
+
+#[cfg(test)]
 fn required_scope_for_mcp_body(body: &str) -> &'static str {
     let Ok(v) = serde_json::from_str::<Value>(body) else {
         return "read";
@@ -249,6 +259,26 @@ fn required_scope_for_mcp_body(body: &str) -> &'static str {
         "xyzcode_steer" => "chat",
         "xyzcode_memory_retain" | "xyzcode_memory_retract" => "memory_write",
         _ => "read",
+    }
+}
+
+fn allowed_scopes_for_mcp_body(body: &str) -> &'static [&'static str] {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return &["read"];
+    };
+    if v.get("method").and_then(|m| m.as_str()) != Some("tools/call") {
+        return &["read"];
+    }
+    let tool = v
+        .pointer("/params/name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("");
+    match tool {
+        "xyzcode_steer" => &["chat"],
+        "xyzcode_memory_retain" | "xyzcode_memory_retract" => &["memory_write"],
+        "xyzcode_bank_search" => &["bank", "read"],
+        "xyzcode_oracle_status" => &["oracle", "read"],
+        _ => &["read"],
     }
 }
 
@@ -450,6 +480,26 @@ fn verify_remote_device(
         .into_iter()
         .find(|d| !d.revoked && constant_time_str_eq(&d.token_sha256, &hash))?;
     let now_ts = Utc::now().timestamp();
+    if method != "GET" {
+        // Mutating remote requests MUST supply both HMAC signature AND fresh ±60s timestamp
+        // (no legacy timeless HMAC downgrade allowed; prevents post-cache-expiry replay!).
+        let sig = signature_hdr?;
+        let ts_raw = timestamp_hdr?;
+        let ts: i64 = ts_raw.trim().parse().ok()?;
+        if (now_ts - ts).abs() > 60 {
+            return None;
+        }
+        let sig_low = sig.trim().to_ascii_lowercase();
+        let expected =
+            sign_remote_request_with_timestamp(&dev.signing_secret_hex, method, path, body, ts);
+        if !constant_time_str_eq(&sig_low, &expected) {
+            return None;
+        }
+        if !check_and_record_remote_replay(&dev.device_id, &sig_low, now_ts) {
+            return None;
+        }
+        return Some(dev);
+    }
     if let Some(sig) = signature_hdr {
         let sig_low = sig.trim().to_ascii_lowercase();
         if let Some(ts_raw) = timestamp_hdr {
@@ -468,14 +518,6 @@ fn verify_remote_device(
                 return None;
             }
         }
-        if method != "GET" && !check_and_record_remote_replay(&dev.device_id, &sig_low, now_ts) {
-            return None;
-        }
-        return Some(dev);
-    }
-    // If no signature header supplied, still reject mutating POST calls without HMAC!
-    if method != "GET" {
-        return None;
     }
     Some(dev)
 }
@@ -528,8 +570,72 @@ const MAX_GATEWAY_BODY_BYTES: usize = 512 * 1024;
 
 enum ReadHttpResult {
     Ok(ParsedHttp),
+    BadRequest(String),
     TooLarge,
     ClosedOrInvalid,
+}
+
+async fn read_chunked_body(
+    stream: &mut TcpStream,
+    initial: &[u8],
+    max_bytes: usize,
+) -> std::result::Result<Vec<u8>, ReadHttpResult> {
+    let mut raw = initial.to_vec();
+    let mut decoded = Vec::new();
+    let mut pos = 0usize;
+    let mut tmp = [0u8; 2048];
+
+    loop {
+        // Ensure chunk size line ending with CRLF
+        let line_end = loop {
+            if let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") {
+                break pos + rel;
+            }
+            if raw.len() - pos > 128 {
+                return Err(ReadHttpResult::BadRequest("非法 chunked 块头".into()));
+            }
+            match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => {
+                    return Err(ReadHttpResult::BadRequest("chunked 请求体不完整".into()));
+                }
+                Ok(n) => raw.extend_from_slice(&tmp[..n]),
+            }
+        };
+        let size_line = std::str::from_utf8(&raw[pos..line_end])
+            .map_err(|_| ReadHttpResult::BadRequest("非法 chunked 块长度编码".into()))?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let chunk_size = usize::from_str_radix(size_line, 16)
+            .map_err(|_| ReadHttpResult::BadRequest("非法 chunked 十六进制长度".into()))?;
+        pos = line_end + 2;
+
+        if chunk_size == 0 {
+            return Ok(decoded);
+        }
+        if decoded.len().saturating_add(chunk_size) > max_bytes {
+            return Err(ReadHttpResult::TooLarge);
+        }
+
+        let need_end = pos
+            .checked_add(chunk_size)
+            .and_then(|v| v.checked_add(2))
+            .ok_or_else(|| ReadHttpResult::BadRequest("chunked 长度溢出".into()))?;
+        while raw.len() < need_end {
+            match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => {
+                    return Err(ReadHttpResult::BadRequest("chunked 请求体半包截断".into()));
+                }
+                Ok(n) => raw.extend_from_slice(&tmp[..n]),
+            }
+        }
+        if &raw[pos + chunk_size..pos + chunk_size + 2] != b"\r\n" {
+            return Err(ReadHttpResult::BadRequest("chunked 块结尾缺少 CRLF".into()));
+        }
+        decoded.extend_from_slice(&raw[pos..pos + chunk_size]);
+        pos = need_end;
+    }
 }
 
 async fn read_http_request(stream: &mut TcpStream) -> ReadHttpResult {
@@ -571,23 +677,38 @@ async fn read_http_request(stream: &mut TcpStream) -> ReadHttpResult {
         }
     }
 
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if content_len > MAX_GATEWAY_BODY_BYTES {
-        return ReadHttpResult::TooLarge;
-    }
-
-    let mut body_bytes = buf[header_end..].to_vec();
-    while body_bytes.len() < content_len {
-        let n = match stream.read(&mut tmp).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+    let body_bytes = if let Some(te) = headers.get("transfer-encoding") {
+        let te_low = te.to_ascii_lowercase();
+        if te_low.split(',').any(|p| p.trim() == "chunked") {
+            match read_chunked_body(stream, &buf[header_end..], MAX_GATEWAY_BODY_BYTES).await {
+                Ok(b) => b,
+                Err(err_res) => return err_res,
+            }
+        } else {
+            return ReadHttpResult::BadRequest(format!("不支持的 Transfer-Encoding: {}", te));
+        }
+    } else if let Some(cl_raw) = headers.get("content-length") {
+        let Ok(content_len) = cl_raw.trim().parse::<usize>() else {
+            return ReadHttpResult::BadRequest("非法的 Content-Length 请求头".into());
         };
-        body_bytes.extend_from_slice(&tmp[..n]);
-    }
-    body_bytes.truncate(content_len);
+        if content_len > MAX_GATEWAY_BODY_BYTES {
+            return ReadHttpResult::TooLarge;
+        }
+        let mut body_bytes = buf[header_end..].to_vec();
+        while body_bytes.len() < content_len {
+            let n = match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => {
+                    return ReadHttpResult::BadRequest("请求体不完整（Content-Length 半包截断）".into());
+                }
+                Ok(n) => n,
+            };
+            body_bytes.extend_from_slice(&tmp[..n]);
+        }
+        body_bytes.truncate(content_len);
+        body_bytes
+    } else {
+        Vec::new()
+    };
 
     ReadHttpResult::Ok(ParsedHttp {
         method,
@@ -595,6 +716,15 @@ async fn read_http_request(stream: &mut TcpStream) -> ReadHttpResult {
         headers,
         body: String::from_utf8_lossy(&body_bytes).to_string(),
     })
+}
+
+async fn write_empty_response(stream: &mut TcpStream, status: u16, reason: &str) {
+    let resp = format!(
+        "HTTP/1.1 {} {}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\n\r\n",
+        status, reason
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
 }
 
 async fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, payload: &Value) {
@@ -615,7 +745,7 @@ async fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, 
 pub fn is_local_host_header(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
     if h.is_empty() {
-        return true;
+        return false;
     }
     if let Some(rest) = h.strip_prefix("[::1]") {
         return rest.is_empty()
@@ -646,6 +776,16 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
     .await
     {
         Ok(ReadHttpResult::Ok(r)) => r,
+        Ok(ReadHttpResult::BadRequest(msg)) => {
+            write_json_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                &json!({ "error": "bad_request", "message": msg }),
+            )
+            .await;
+            return Ok(());
+        }
         Ok(ReadHttpResult::TooLarge) => {
             write_json_response(
                 &mut stream,
@@ -851,12 +991,23 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
                 .unwrap_or(false);
             let note = parsed.get("note").and_then(|v| v.as_str()).unwrap_or("");
             let decision = if approve { "approve" } else { "rework" };
-            let exists = orch.store.get_outbox(id).is_some();
-            let msg = if exists {
-                orch.act_outbox(id, decision, note).unwrap_or_else(|e| e.to_string())
-            } else {
-                "未找到拍板卡片".into()
-            };
+            let id_owned = id.to_string();
+            let decision_owned = decision.to_string();
+            let note_owned = note.to_string();
+            let orch_c = Arc::clone(&orch);
+            let (exists, msg) = tokio::task::spawn_blocking(move || {
+                let exists = orch_c.store.get_outbox(&id_owned).is_some();
+                let msg = if exists {
+                    orch_c
+                        .act_outbox(&id_owned, &decision_owned, &note_owned)
+                        .unwrap_or_else(|e| e.to_string())
+                } else {
+                    "未找到拍板卡片".into()
+                };
+                (exists, msg)
+            })
+            .await
+            .unwrap_or_else(|e| (false, format!("执行拍板任务异常: {}", e)));
             write_json_response(
                 &mut stream,
                 if exists { 200 } else { 404 },
@@ -895,26 +1046,35 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
         return Ok(());
     };
 
-    let required_scope = if req.path.starts_with("/v1/outbox/") && req.path.ends_with("/decide") {
-        "approval"
+    let allowed_scopes: &[&str] = if req.path.starts_with("/v1/outbox/") && req.path.ends_with("/decide") {
+        &["approval"]
+    } else if req.path == "/v1/outbox" {
+        &["approval", "read"]
     } else if req.path == "/v1/steer" || req.path == "/compat/openai/v1/chat/completions" {
-        "chat"
+        &["chat"]
+    } else if req.path == "/v1/events" {
+        &["chat", "events"]
     } else if req.path == "/v1/bank" {
-        "bank"
+        &["bank", "read"]
     } else if req.path == "/v1/oracle" {
-        "oracle"
+        &["oracle", "read"]
     } else if req.path == "/mcp" || req.path.starts_with("/mcp/") {
-        required_scope_for_mcp_body(&req.body)
+        allowed_scopes_for_mcp_body(&req.body)
     } else {
-        "read"
+        &["read"]
     };
 
-    let Some(tok) = verify_bearer_token(&orch.state_dir, &bearer, required_scope) else {
+    let Some(tok) = verify_bearer_token_any(&orch.state_dir, &bearer, allowed_scopes) else {
+        let primary_required = allowed_scopes.first().copied().unwrap_or("read");
         write_json_response(
             &mut stream,
             403,
             "Forbidden",
-            &json!({ "error": "invalid_or_insufficient_scope", "required_scope": required_scope }),
+            &json!({
+                "error": "invalid_or_insufficient_scope",
+                "required_scope": primary_required,
+                "allowed_scopes": allowed_scopes
+            }),
         )
         .await;
         return Ok(());
@@ -1007,11 +1167,33 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
             .await;
         }
         ("POST", p) if p == "/mcp" || p.starts_with("/mcp/") => {
+            // Streamable HTTP MCP standard: JSON-RPC notifications (no `id`) return HTTP 202 Accepted!
+            if let Ok(v) = serde_json::from_str::<Value>(&req.body) {
+                let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                if v.get("id").is_none()
+                    && (method == "notifications/initialized" || method.starts_with("notifications/"))
+                {
+                    write_empty_response(&mut stream, 202, "Accepted").await;
+                    return Ok(());
+                }
+            }
             let bank_override = p
                 .strip_prefix("/mcp/")
-                .map(|s| s.trim_matches('/'))
+                .map(|s| s.trim_matches('/').to_string())
                 .filter(|s| !s.is_empty());
-            let resp = handle_mcp_jsonrpc(&orch, &req.body, bank_override);
+            let orch_c = Arc::clone(&orch);
+            let body_owned = req.body.clone();
+            let resp = tokio::task::spawn_blocking(move || {
+                handle_mcp_jsonrpc(&orch_c, &body_owned, bank_override.as_deref())
+            })
+            .await
+            .unwrap_or_else(|e| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32603, "message": format!("Internal error: {}", e) }
+                })
+            });
             write_json_response(&mut stream, 200, "OK", &resp).await;
         }
         ("GET", "/compat/openai/v1/models") => {
@@ -1065,12 +1247,23 @@ async fn handle_connection(mut stream: TcpStream, orch: Arc<FocusOrchestrator>) 
                 .unwrap_or(false);
             let note = parsed.get("note").and_then(|v| v.as_str()).unwrap_or("");
             let decision = if approve { "approve" } else { "rework" };
-            let exists = orch.store.get_outbox(id).is_some();
-            let msg = if exists {
-                orch.act_outbox(id, decision, note).unwrap_or_else(|e| e.to_string())
-            } else {
-                "未找到拍板卡片".into()
-            };
+            let id_owned = id.to_string();
+            let decision_owned = decision.to_string();
+            let note_owned = note.to_string();
+            let orch_c = Arc::clone(&orch);
+            let (exists, msg) = tokio::task::spawn_blocking(move || {
+                let exists = orch_c.store.get_outbox(&id_owned).is_some();
+                let msg = if exists {
+                    orch_c
+                        .act_outbox(&id_owned, &decision_owned, &note_owned)
+                        .unwrap_or_else(|e| e.to_string())
+                } else {
+                    "未找到拍板卡片".into()
+                };
+                (exists, msg)
+            })
+            .await
+            .unwrap_or_else(|e| (false, format!("执行拍板任务异常: {}", e)));
             write_json_response(
                 &mut stream,
                 if exists { 200 } else { 404 },
@@ -1101,7 +1294,13 @@ pub fn handle_mcp_jsonrpc(
     body: &str,
     bank_override: Option<&str>,
 ) -> Value {
-    let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let Ok(req) = serde_json::from_str::<Value>(body) else {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": { "code": -32700, "message": "Parse error: invalid JSON" }
+        });
+    };
     let id = req.get("id").cloned().unwrap_or(json!(1));
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
@@ -1115,6 +1314,16 @@ pub fn handle_mcp_jsonrpc(
     let is_read_only = bank_meta.read_only;
 
     match method {
+        "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        "notifications/initialized" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
         "initialize" => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -1217,7 +1426,10 @@ pub fn handle_mcp_jsonrpc(
                 }),
                 json!({
                     "name": "xyzcode_review_workspace",
-                    "description": "运行 XyzCode v3.2 纯 Rust 确定性混合审阅：4 档亲和图智能分包、机密路径拦截、L0 静态预筛、全职业保护性一票否决过滤、Token 地板预算与 Before→After 行为影响简报。",
+                    "description": format!(
+                        "运行 XyzCode v{} 纯 Rust 确定性混合审阅：4 档亲和图智能分包、机密路径拦截、L0 静态预筛、全职业保护性一票否决过滤、Token 地板预算与 Before→After 行为影响简报。",
+                        env!("CARGO_PKG_VERSION")
+                    ),
                     "inputSchema": { "type": "object", "properties": {} }
                 }),
                 json!({
@@ -1282,11 +1494,15 @@ pub fn handle_mcp_jsonrpc(
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            let effective_bank = args
-                .get("bank_id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&target_bank_id);
+            // Per-bank endpoint `/mcp/{bank_id}` locks the effective bank so `args.bank_id` cannot escape!
+            let effective_bank = if let Some(locked_bid) = bank_override {
+                locked_bid
+            } else {
+                args.get("bank_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&target_bank_id)
+            };
             let effective_bank_ro = orch
                 .store
                 .get_memory_bank(effective_bank)
@@ -1321,7 +1537,14 @@ pub fn handle_mcp_jsonrpc(
                     .to_string()
                 }
                 "xyzcode_steer" => {
-                    let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if msg.is_empty() {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": "Invalid params: `message` 不能为空" }
+                        });
+                    }
                     let n = orch.push_steer(msg);
                     json!({ "ok": true, "queued_steers": n }).to_string()
                 }
@@ -1333,7 +1556,14 @@ pub fn handle_mcp_jsonrpc(
                             "error": { "code": -32001, "message": "只读标准知识库禁止写入 (read_only=true)" }
                         });
                     }
-                    let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if content.is_empty() {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": "Invalid params: `content` 不能为空" }
+                        });
+                    }
                     let ftype = crate::epistemic_memory::MemoryFactType::parse(
                         args.get("fact_type").and_then(|v| v.as_str()).unwrap_or("world"),
                     );
@@ -1357,7 +1587,11 @@ pub fn handle_mcp_jsonrpc(
                 }
                 "xyzcode_memory_recall" => {
                     let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(8)
+                        .clamp(1, 50) as usize;
                     let dedup = args.get("dedup").and_then(|v| v.as_bool()).unwrap_or(false);
                     let (units, trace) = orch.epistemic_recall(Some(effective_bank), q, None, limit, dedup);
                     json!({
@@ -1382,7 +1616,14 @@ pub fn handle_mcp_jsonrpc(
                             "error": { "code": -32001, "message": "只读标准知识库禁止撤销 (read_only=true)" }
                         });
                     }
-                    let uid = args.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let uid = args.get("unit_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if uid.is_empty() {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": "Invalid params: `unit_id` 不能为空" }
+                        });
+                    }
                     match orch.epistemic_retract(uid) {
                         Ok(pages_cleaned) => json!({ "ok": true, "unit_id": uid, "pages_cleaned": pages_cleaned }).to_string(),
                         Err(e) => json!({ "ok": false, "error": e.to_string() }).to_string(),
@@ -1397,7 +1638,14 @@ pub fn handle_mcp_jsonrpc(
                     json!({ "ok": true, "bank_id": effective_bank, "pages": summary }).to_string()
                 }
                 "xyzcode_pages_read" => {
-                    let slug = args.get("slug").and_then(|v| v.as_str()).unwrap_or("");
+                    let slug = args.get("slug").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if slug.is_empty() {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": "Invalid params: `slug` 不能为空" }
+                        });
+                    }
                     match orch.read_living_page_markdown(Some(effective_bank), slug) {
                         Some(md) => md,
                         None => json!({ "ok": false, "error": format!("未找到活体知识页 '{}'", slug) }).to_string(),

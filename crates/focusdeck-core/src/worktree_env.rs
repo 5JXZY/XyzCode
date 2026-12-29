@@ -161,7 +161,19 @@ pub struct PrDraft {
 
 /// Generates a structured, evidence-backed PR Title & Markdown Body directly from Git Diff + XyzCode Task telemetry.
 pub fn generate_pr_draft(cwd: &Path, related_tasks: &[Task]) -> PrDraft {
-    let (is_git, branch, diffs) = get_workspace_diff(cwd);
+    let (is_git, branch, raw_diffs) = get_workspace_diff(cwd);
+    let diffs: Vec<_> = raw_diffs
+        .into_iter()
+        .filter(|f| {
+            let p = f.path.replace('\\', "/");
+            !p.starts_with(".focusdeck-worktrees/")
+                && !p.starts_with(".xyzcode/")
+                && p != ".focusdeck-worktrees"
+        })
+        .collect();
+    let has_secret_path = diffs
+        .iter()
+        .any(|f| crate::hybrid_review::is_unconditional_secret_path(&f.path));
     let branch_name = if !is_git || branch.is_empty() {
         "main".to_string()
     } else {
@@ -211,7 +223,11 @@ pub fn generate_pr_draft(cwd: &Path, related_tasks: &[Task]) -> PrDraft {
     }
     body.push_str("\n## 审阅自检清单\n");
     body.push_str("- [x] 既有测试红线锁 (`#10`) 未被篡改\n");
-    body.push_str("- [x] 无明文密钥落盘，敏感变量已通过加密保险箱隔离\n");
+    if has_secret_path {
+        body.push_str("- [ ] 检测到疑似机密文件路径（如 `.env`/私钥），提交前请务必移除并改用加密保险箱\n");
+    } else {
+        body.push_str("- [x] 无明文密钥落盘，敏感变量已通过加密保险箱隔离\n");
+    }
     body.push_str("- [ ] 人工完成 Hunk 级 Diff 审阅并合并\n");
 
     PrDraft {
@@ -221,5 +237,26 @@ pub fn generate_pr_draft(cwd: &Path, related_tasks: &[Task]) -> PrDraft {
         changed_files: diffs.len(),
         additions: adds,
         deletions: dels,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn test_pr_draft_filters_internal_dirs_and_flags_secret_files() {
+        let dir = std::env::temp_dir().join(format!("xyz_pr_t_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".xyzcode/rules")).unwrap();
+        let _ = Command::new("git").args(["init"]).current_dir(&dir).output();
+        fs::write(dir.join(".xyzcode/rules/a.md"), "rule\n").unwrap();
+        fs::write(dir.join(".env"), "API_KEY=123\n").unwrap();
+
+        let draft = generate_pr_draft(&dir, &[]);
+        assert!(!draft.body_markdown.contains(".xyzcode/rules/a.md"));
+        assert!(draft.body_markdown.contains("- [ ] 检测到疑似机密文件路径"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

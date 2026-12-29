@@ -1008,21 +1008,24 @@ pub fn companion_sidebar_habitat(
         st.equipped_accessory
     };
 
+    let card_inner_w = (ui.available_width() - 16.0).max(140.0);
     let card_resp = Frame::NONE
         .fill(p.card)
         .corner_radius(CornerRadius::same(14))
         .stroke(Stroke::new(1.0_f32, if evolve_flash { p.primary_bg } else { p.border }))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(8, 7))
         .show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width(card_inner_w);
+                ui.set_max_width(card_inner_w);
                 ui.horizontal(|ui| {
-                    let (rect, pet_resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (rect, pet_resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
                     paint_sunlit_meadow(ui.painter(), rect, p.is_dark, time_secs, true);
                     paint_species_creature_tiered(
                         ui.painter(),
                         rect.center(),
-                        16.5,
+                        15.0,
                         &sp,
                         prog,
                         action,
@@ -1033,32 +1036,20 @@ pub fn companion_sidebar_habitat(
                         show_heart,
                         evolve_flash,
                     );
-                    paint_pet_overlays(ui.painter(), rect.center(), 17.0, shown_acc, is_shiny, time_secs);
+                    paint_pet_overlays(ui.painter(), rect.center(), 15.5, shown_acc, is_shiny, time_secs);
                     if pet_resp.on_hover_text("轻点互动 (+2 XP)").clicked() {
                         evt = CompanionHabitatEvent::PetClicked;
                     }
 
+                    let col_w = (card_inner_w - 40.0 - 6.0).max(96.0);
                     ui.vertical(|ui| {
-                        let col_w = ui.available_width().max(80.0);
                         ui.set_width(col_w);
                         ui.set_max_width(col_w);
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            ui.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
-                            let name_lbl = truncate_chars(&sp.name, 4);
-                            if ui
-                                .add(egui::Label::new(RichText::new(name_lbl).color(p.fg).strong().size(11.2)).sense(Sense::click()))
-                                .on_hover_text("打开 240 种宠物图鉴、工坊与联展")
-                                .clicked()
-                            {
-                                evt = CompanionHabitatEvent::OpenHall;
-                            }
-                            if is_shiny {
-                                ui.label(RichText::new("✦").color(p.warning_fg).size(9.8));
-                            }
+                        ui.allocate_ui(Vec2::new(col_w, 20.0), |ui| {
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
+                                ui.spacing_mut().button_padding = Vec2::new(3.0, 1.0);
                                 if btn_ghost(ui, p, "−").on_hover_text("收起到左下角").clicked() {
                                     evt = CompanionHabitatEvent::Minimize;
                                 }
@@ -1077,10 +1068,30 @@ pub fn companion_sidebar_habitat(
                                 {
                                     evt = CompanionHabitatEvent::ToggleFocusTimer;
                                 }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    let name_lbl = truncate_chars(&sp.name, 4);
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(name_lbl).color(p.fg).strong().size(11.0),
+                                            )
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_text("打开 240 种宠物图鉴、工坊与联展")
+                                        .clicked()
+                                    {
+                                        evt = CompanionHabitatEvent::OpenHall;
+                                    }
+                                    if is_shiny {
+                                        ui.label(RichText::new("✦").color(p.warning_fg).size(9.6));
+                                    }
+                                });
                             });
                         });
 
-                        let bar_w = ui.available_width().max(60.0);
+                        let bar_w = col_w.max(60.0);
                         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 3.5), Sense::hover());
                         ui.painter().rect_filled(bar_rect, CornerRadius::same(2), p.border);
                         let fill_w = (bar_w * prog.clamp(0.05, 1.0)).min(bar_w);
@@ -1176,11 +1187,15 @@ pub fn companion_sidebar_habitat(
                     }
                 });
                 ui.add_space(3.0);
-                ui.label(
-                    RichText::new(truncate_chars(line, 34))
-                        .color(if bubble.is_some() { p.fg } else { p.fg_subtle })
-                        .size(10.0),
-                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(line)
+                            .color(if bubble.is_some() { p.fg } else { p.fg_subtle })
+                            .size(10.0),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(line);
             });
         });
 

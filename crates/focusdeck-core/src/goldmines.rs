@@ -27,10 +27,13 @@ use uuid::Uuid;
 /// Returns true if a relative path looks like a test file.
 pub fn is_test_file_path(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/").to_lowercase();
+    let file_name = norm.rsplit('/').next().unwrap_or(&norm);
     norm.starts_with("tests/")
         || norm.starts_with("test/")
         || norm.contains("/tests/")
         || norm.contains("/__tests__/")
+        || file_name == "tests.rs"
+        || file_name == "test.rs"
         || norm.ends_with(".test.ts")
         || norm.ends_with(".test.tsx")
         || norm.ends_with(".test.js")
@@ -38,8 +41,10 @@ pub fn is_test_file_path(rel_path: &str) -> bool {
         || norm.ends_with(".spec.tsx")
         || norm.ends_with(".spec.js")
         || norm.ends_with("_test.rs")
+        || norm.ends_with("_tests.rs")
         || norm.ends_with("_test.go")
         || norm.ends_with("_test.py")
+        || (file_name.starts_with("test_") && file_name.ends_with(".py"))
 }
 
 /// Checks whether `rel_path` already exists in Git `HEAD` (so editing it would tamper with existing tests!).
@@ -142,20 +147,7 @@ pub fn audit_git_diff_against_contract(
 }
 
 pub fn list_git_changed_files(cwd: &Path) -> Vec<String> {
-    let out = Command::new("git")
-        .args(["status", "--porcelain=v1"])
-        .current_dir(cwd)
-        .output();
-    let Ok(out) = out else { return vec![] };
-    if !out.status.success() {
-        return vec![];
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| l.len() >= 4)
-        .map(|l| l[3..].trim().trim_matches('"').replace('\\', "/"))
-        .filter(|s| !s.is_empty())
-        .collect()
+    crate::git::list_dirty_paths_with_renames(cwd)
 }
 
 // ============================================================================
@@ -632,5 +624,18 @@ pub fn compute_real_roi(tasks: &[Task], dead_end_hits: u32, aci_chars_saved: u64
         estimated_savings_vs_flagship_pct,
         dead_end_prune_hits: dead_end_hits,
         aci_chars_saved,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_test_file_path_covers_tests_rs_and_pytest() {
+        assert!(is_test_file_path("crates/focusdeck-core/src/tests.rs"));
+        assert!(is_test_file_path("src/foo_tests.rs"));
+        assert!(is_test_file_path("pkg/test_auth.py"));
+        assert!(!is_test_file_path("src/attestation.rs"));
     }
 }

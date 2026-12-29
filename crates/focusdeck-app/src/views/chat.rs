@@ -103,7 +103,7 @@ impl FocusDeckApp {
             .corner_radius(CornerRadius { nw: 14, ne: if split_visible { 0 } else { 14 }, sw: 0, se: 0 })
             .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
-                ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
+                ui.allocate_ui(Vec2::new((pane_w - 24.0).max(100.0), 26.0), |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         if !self.sidebar_open && btn_ghost(ui, p, "›").on_hover_text("展开侧栏").clicked() {
@@ -132,9 +132,12 @@ impl FocusDeckApp {
                                 self.inspector_open = true;
                                 self.save_ui_prefs();
                             }
-                            if !self.split_diff_open && btn_ghost(ui, p, "分屏").on_hover_text("打开代码 Diff 与混合审阅分屏").clicked() {
+                            if !split_visible && btn_ghost(ui, p, "分屏").on_hover_text("打开代码 Diff 与混合审阅分屏").clicked() {
                                 self.split_diff_open = true;
                                 self.save_ui_prefs();
+                                if pane_w < 720.0 {
+                                    self.set_toast("当前窗口宽度不足 720px，请拉宽窗口后查看右侧 Diff 与审阅分屏");
+                                }
                             }
                             // Tactile macOS keycap badge for global Command Palette (`⌘P`)
                             if ui
@@ -639,6 +642,9 @@ impl FocusDeckApp {
                                                 self.show_hybrid_review_pane = true;
                                                 self.latest_review_snap = Some(self.orch.run_hybrid_workspace_review());
                                                 self.save_ui_prefs();
+                                                if pane_w < 720.0 {
+                                                    self.set_toast("混合审阅已完成；当前窗口宽度不足 720px，请拉宽窗口查看右侧审阅台");
+                                                }
                                             }
                                             _ => {
                                                 self.show_intent_launchpad = true;
@@ -659,21 +665,28 @@ impl FocusDeckApp {
                                     .stroke(Stroke::new(1.0_f32, p.border))
                                     .inner_margin(Margin::symmetric(12, 7))
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                            ui.painter().circle_filled(dr.center(), 3.0, p.warning);
-                                            ui.label(
-                                                RichText::new("尚未连接模型 API Key · 可在下方切换模型或快捷填入")
-                                                    .color(p.fg_muted)
-                                                    .size(11.4),
-                                            );
+                                        ui.allocate_ui(Vec2::new(ui.available_width(), 24.0), |ui| {
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
                                                 if btn_ghost(ui, p, "更多模型 →").clicked() {
                                                     self.tab = MainTab::Providers;
                                                 }
                                                 if btn_secondary(ui, p, "快捷填入 Key").clicked() {
                                                     self.show_byok_quick_form = true;
                                                 }
+                                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                                    ui.painter().circle_filled(dr.center(), 3.0, p.warning);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new("尚未连接模型 API Key · 可在下方切换模型或快捷填入")
+                                                                .color(p.fg_muted)
+                                                                .size(11.4),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text("尚未连接模型 API Key · 可在下方切换模型或快捷填入");
+                                                });
                                             });
                                         });
                                     });

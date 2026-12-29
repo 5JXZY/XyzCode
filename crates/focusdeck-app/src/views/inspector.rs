@@ -3,13 +3,14 @@
 use crate::state::{FocusDeckApp, InspectorTab, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary_kbd, btn_secondary, hairline_divider, chrome_sub_row, paint_icon,
-    studio_text_input, truncate_chars, NavIcon,
+    btn_ghost, btn_primary_kbd, btn_secondary, btn_tone, hairline_divider, chrome_sub_row,
+    paint_icon, studio_text_input, truncate_chars, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::git::{create_hidden_checkpoint, git_commit_all, git_push_current};
 use focusdeck_core::tools::{desktop::reveal_in_file_manager, load_image_attachment};
 use std::fs;
+use std::sync::Arc;
 
 impl FocusDeckApp {
     /// XyzCode Far-Right Compact Inspector (Changes FILES list, Project Tree, Terminal, FTS5 Memory).
@@ -50,32 +51,48 @@ impl FocusDeckApp {
                             );
                             ui.add_space(6.0);
                             if btn_secondary(ui, p, "一键初始化 Git (git init)").clicked() {
-                                let cwd = self.orch.workspace_dir();
-                                match std::process::Command::new("git").arg("init").current_dir(&cwd).output() {
-                                    Ok(o) if o.status.success() => {
-                                        self.refresh_workspace_views();
-                                        self.set_toast("已成功初始化 Git 仓库，Diff 与无痕检查点已就绪！");
-                                    }
-                                    Ok(o) => self.set_toast(format!(
-                                        "git init 失败: {}",
-                                        String::from_utf8_lossy(&o.stderr).trim()
-                                    )),
-                                    Err(e) => self.set_toast(format!("未检测到 git 命令: {}", e)),
-                                }
+                                let ctx = ui.ctx().clone();
+                                self.spawn_bg_io(
+                                    &ctx,
+                                    Some("正在后台初始化 Git 仓库...".into()),
+                                    true,
+                                    move |orch| {
+                                        let cwd = orch.workspace_dir();
+                                        Some(match std::process::Command::new("git").arg("init").current_dir(&cwd).output() {
+                                            Ok(o) if o.status.success() => {
+                                                "已成功初始化 Git 仓库，Diff 与无痕检查点已就绪！".into()
+                                            }
+                                            Ok(o) => format!(
+                                                "git init 失败: {}",
+                                                String::from_utf8_lossy(&o.stderr).trim()
+                                            ),
+                                            Err(e) => format!("未检测到 git 命令: {}", e),
+                                        })
+                                    },
+                                );
                             }
                         });
                     ui.add_space(6.0);
                 } else {
                     ui.horizontal(|ui| {
                         if btn_secondary(ui, p, "+ 隐式检查点").on_hover_text("Hidden Git Ref 无痕快照").clicked() {
-                            let cwd = self.orch.workspace_dir();
-                            match create_hidden_checkpoint(&cwd, "manual", 0, "手动隐式检查点") {
-                                Some(cp) => {
-                                    let _ = self.orch.store.add_checkpoint(&cp);
-                                    self.set_toast(format!("已创建隐式快照 {}", &cp.commit_hash[..7.min(cp.commit_hash.len())]));
-                                }
-                                None => self.set_toast("快照失败：请先提交一次初始 Commit 后再建无痕检查点"),
-                            }
+                            let ctx = ui.ctx().clone();
+                            self.spawn_bg_io(
+                                &ctx,
+                                Some("正在后台创建隐式快照...".into()),
+                                false,
+                                move |orch| {
+                                    let cwd = orch.workspace_dir();
+                                    Some(match create_hidden_checkpoint(&cwd, "manual", 0, "手动隐式检查点") {
+                                        Some(cp) => {
+                                            let short = cp.commit_hash.chars().take(7).collect::<String>();
+                                            let _ = orch.store.add_checkpoint(&cp);
+                                            format!("已创建隐式快照 {}", short)
+                                        }
+                                        None => "快照失败：请先提交一次初始 Commit 后再建无痕检查点".into(),
+                                    })
+                                },
+                            );
                         }
                         if btn_ghost(ui, p, "↻").clicked() {
                             self.refresh_workspace_views();
@@ -110,22 +127,48 @@ impl FocusDeckApp {
                             && can_commit
                         {
                             let msg = std::mem::take(&mut self.git_commit_msg);
-                            match git_commit_all(&self.orch.workspace_dir(), &msg) {
-                                Ok(out) => {
-                                    self.set_toast(out);
-                                    self.refresh_workspace_views();
-                                }
-                                Err(e) => self.set_toast(format!("提交失败: {}", e)),
-                            }
+                            let ctx = ui.ctx().clone();
+                            self.spawn_bg_io(
+                                &ctx,
+                                Some("正在后台暂存并提交 Git Commit...".into()),
+                                true,
+                                move |orch| {
+                                    Some(match git_commit_all(&orch.workspace_dir(), &msg) {
+                                        Ok(out) => out,
+                                        Err(e) => format!("提交失败: {}", e),
+                                    })
+                                },
+                            );
                         }
                         if btn_secondary(ui, p, "Push").on_hover_text("推送当前分支到 origin").clicked() {
-                            match git_push_current(&self.orch.workspace_dir()) {
-                                Ok(out) => self.set_toast(out),
-                                Err(e) => self.set_toast(format!("Push 失败: {}", e)),
-                            }
+                            let ctx = ui.ctx().clone();
+                            self.spawn_bg_io(
+                                &ctx,
+                                Some("正在后台推送当前分支到 origin...".into()),
+                                false,
+                                move |orch| {
+                                    Some(match git_push_current(&orch.workspace_dir()) {
+                                        Ok(out) => out,
+                                        Err(e) => format!("Push 失败: {}", e),
+                                    })
+                                },
+                            );
                         }
                         if btn_secondary(ui, p, "PR").on_hover_text("生成结构化 PR 摘要并预览提交").clicked() {
-                            self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
+                            let ctx = ui.ctx().clone();
+                            let pr_slot = Arc::clone(&self.bg_pr_draft_ready);
+                            self.spawn_bg_io(
+                                &ctx,
+                                Some("正在后台汇总 Diff 生成 PR 摘要...".into()),
+                                false,
+                                move |orch| {
+                                    let draft = orch.generate_workspace_pr_draft();
+                                    if let Ok(mut slot) = pr_slot.lock() {
+                                        *slot = Some(draft);
+                                    }
+                                    None
+                                },
+                            );
                         }
                     });
                 }
@@ -401,14 +444,35 @@ impl FocusDeckApp {
                             ui.label(RichText::new(truncate_chars(&cp.summary, 18)).color(p.fg_muted).size(11.0))
                                 .on_hover_text(&cp.summary);
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if btn_ghost(ui, p, "回滚").clicked() {
-                                    match self.orch.rollback_checkpoint(&cp.id) {
-                                        Ok(m) => {
-                                            self.set_toast(m);
-                                            self.refresh_workspace_views();
-                                        }
-                                        Err(e) => self.set_toast(e),
+                                let confirming = self.pending_rollback_ckpt_id.as_deref() == Some(cp.id.as_str());
+                                if confirming {
+                                    if btn_ghost(ui, p, "取消").clicked() {
+                                        self.pending_rollback_ckpt_id = None;
                                     }
+                                    if btn_tone(ui, p, "确认回滚", Tone::Danger)
+                                        .on_hover_text("二次确认：将工作区文件回滚到此快照")
+                                        .clicked()
+                                    {
+                                        self.pending_rollback_ckpt_id = None;
+                                        let cp_id = cp.id.clone();
+                                        let ctx = ui.ctx().clone();
+                                        self.spawn_bg_io(
+                                            &ctx,
+                                            Some("正在后台回滚隐式检查点...".into()),
+                                            true,
+                                            move |orch| {
+                                                Some(match orch.rollback_checkpoint(&cp_id) {
+                                                    Ok(m) => m,
+                                                    Err(e) => e,
+                                                })
+                                            },
+                                        );
+                                    }
+                                } else if btn_ghost(ui, p, "回滚")
+                                    .on_hover_text("回滚工作区到此隐式检查点（需二次确认）")
+                                    .clicked()
+                                {
+                                    self.pending_rollback_ckpt_id = Some(cp.id.clone());
                                 }
                             });
                         });
@@ -421,8 +485,16 @@ impl FocusDeckApp {
                 let te = studio_text_input(ui, p, &mut self.term_cmd, "cargo test / git status", false, f32::INFINITY);
                 if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.term_cmd.trim().is_empty() {
                     let cmd = std::mem::take(&mut self.term_cmd);
-                    let _ = self.orch.run_terminal(&cmd);
-                    self.refresh_workspace_views();
+                    let ctx = ui.ctx().clone();
+                    self.spawn_bg_io(
+                        &ctx,
+                        Some(format!("正在后台执行: {}", truncate_chars(&cmd, 24))),
+                        true,
+                        move |orch| {
+                            let (code, _) = orch.run_terminal(&cmd);
+                            Some(format!("终端命令已完成 (exit {})", code))
+                        },
+                    );
                 }
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().id_salt("xyz_insp_term").show(ui, |ui| {

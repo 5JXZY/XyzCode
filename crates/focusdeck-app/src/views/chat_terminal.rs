@@ -44,8 +44,16 @@ impl FocusDeckApp {
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         if qbtn.clicked() {
-                            let _ = self.orch.run_terminal(quick);
-                            self.refresh_workspace_views();
+                            let cmd_s = quick.to_string();
+                            self.spawn_bg_io(
+                                ctx,
+                                Some(format!("正在后台执行: {}", cmd_s)),
+                                true,
+                                move |orch| {
+                                    let (code, _) = orch.run_terminal(&cmd_s);
+                                    Some(format!("命令 `{}` 已完成 (exit {})", cmd_s, code))
+                                },
+                            );
                         }
                     }
                 });
@@ -122,8 +130,16 @@ impl FocusDeckApp {
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing.x = 5.0;
                                             if btn_ghost(ui, p, "▶ 重跑").clicked() {
-                                                let _ = self.orch.run_terminal(&blk.command);
-                                                self.refresh_workspace_views();
+                                                let cmd_s = blk.command.clone();
+                                                self.spawn_bg_io(
+                                                    ctx,
+                                                    Some(format!("正在后台重跑: {}", truncate_chars(&cmd_s, 28))),
+                                                    true,
+                                                    move |orch| {
+                                                        let (code, _) = orch.run_terminal(&cmd_s);
+                                                        Some(format!("重跑完成 (exit {})", code))
+                                                    },
+                                                );
                                             }
                                             if btn_ghost(ui, p, "复制").clicked() {
                                                 ctx.copy_text(blk.output.clone());
@@ -187,8 +203,15 @@ impl FocusDeckApp {
                         || btn_primary(ui, p, "运行").clicked();
                     if run_now && !self.term_cmd.trim().is_empty() {
                         let cmd = std::mem::take(&mut self.term_cmd);
-                        let _ = self.orch.run_terminal(&cmd);
-                        self.refresh_workspace_views();
+                        self.spawn_bg_io(
+                            ctx,
+                            Some(format!("正在后台执行: {}", truncate_chars(&cmd, 28))),
+                            true,
+                            move |orch| {
+                                let (code, _) = orch.run_terminal(&cmd);
+                                Some(format!("命令已完成 (exit {})", code))
+                            },
+                        );
                     }
                 });
             });

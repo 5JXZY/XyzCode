@@ -98,7 +98,7 @@ impl FocusDeckApp {
                 .show(ui, |ui| {
                     ui.set_max_width(content_w);
                     surface_card(ui, p, |ui| {
-                        ui.label(RichText::new("◆ 确定性混合审阅台 (v3.2)").color(p.fg).strong().size(13.0));
+                        ui.label(RichText::new("◆ 确定性混合审阅台").color(p.fg).strong().size(13.0));
                         ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
@@ -231,13 +231,17 @@ impl FocusDeckApp {
                                             DecisionBucket::MaintainerChoice => Tone::Warning,
                                             DecisionBucket::AcceptanceCheck => Tone::Success,
                                         };
-                                        ui.horizontal_wrapped(|ui| {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
                                             pill_badge(ui, p, dec.bucket.zh_label(), tone);
-                                            ui.add(
-                                                egui::Label::new(RichText::new(&dec.action).color(p.fg_muted).size(10.8))
-                                                    .wrap(),
-                                            );
+                                            ui.vertical(|ui| {
+                                                ui.add(
+                                                    egui::Label::new(RichText::new(&dec.action).color(p.fg_muted).size(10.8))
+                                                        .wrap(),
+                                                );
+                                            });
                                         });
+                                        ui.add_space(3.0);
                                     }
                                 }
                             });
@@ -259,7 +263,7 @@ impl FocusDeckApp {
                                             .map(|f| f.rsplit('/').next().unwrap_or(f.as_str()))
                                             .collect::<Vec<_>>()
                                             .join(", ");
-                                        ui.horizontal_wrapped(|ui| {
+                                        ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
                                             pill_badge(ui, p, &g.group_id, Tone::Brand);
                                             pill_badge(
@@ -268,18 +272,20 @@ impl FocusDeckApp {
                                                 g.dominant_affinity.map(|a| a.zh_label()).unwrap_or("独立文件"),
                                                 Tone::Neutral,
                                             );
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(format!(
-                                                        "{} (~{} tok)",
-                                                        truncate_chars(&short_files, 42),
-                                                        format_human_tokens(g.est_tokens)
-                                                    ))
-                                                    .color(p.fg_muted)
-                                                    .size(10.8),
-                                                )
-                                                .wrap(),
-                                            );
+                                            ui.vertical(|ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "{} (~{} tok)",
+                                                            truncate_chars(&short_files, 42),
+                                                            format_human_tokens(g.est_tokens)
+                                                        ))
+                                                        .color(p.fg_muted)
+                                                        .size(10.8),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
                                         });
                                         ui.add_space(3.0);
                                     }
@@ -427,7 +433,7 @@ impl FocusDeckApp {
                                         self.set_toast(format!("已派发精准修复：{}:{}", f.path, f.line));
                                     }
                                     if btn_ghost(ui, p, "× 误报记住")
-                                        .on_hover_text("写入 v3.1 认识论大脑，永久降噪同类误报")
+                                        .on_hover_text("写入认识论大脑，永久降噪同类误报")
                                         .clicked()
                                     {
                                         if self.orch.suppress_review_finding_in_memory(f).is_ok() {

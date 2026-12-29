@@ -11,6 +11,7 @@ use focusdeck_core::companion::FloatingPetMode;
 use focusdeck_core::git::{create_github_pr, create_named_worktree};
 use focusdeck_core::oracle::{format_eta_range, OracleRiskLevel};
 use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode, COORDINATOR_SESSION_ID};
+use std::sync::Arc;
 
 /// Unified Apple/Linear floating sheet frame with concentric 14px corners & ambient backdrop shadow.
 pub(crate) fn modal_sheet_frame(p: &Palette) -> Frame {
@@ -56,6 +57,12 @@ impl FocusDeckApp {
                 ui.add_space(6.0);
                 hairline_divider(ui, p);
                 ui.add_space(8.0);
+                let form_max_h = (ctx.screen_rect().height() - 180.0).clamp(240.0, 520.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("xyz_dispatch_modal_scroll")
+                    .max_height(form_max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
                 ui.label(RichText::new("任务标题").color(p.fg_muted).size(11.8));
                 studio_text_input(ui, p, &mut self.d_title, "20 字以内简短目标", false, f32::INFINITY);
                 ui.add_space(6.0);
@@ -182,6 +189,7 @@ impl FocusDeckApp {
                         });
                     }
                 }
+                });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.d_flagship, "强制旗舰模型");
@@ -277,17 +285,25 @@ impl FocusDeckApp {
                         if btn_primary_kbd(ui, p, "创建并切入", None, ready).clicked() && ready {
                             let b = std::mem::take(&mut self.wt_branch_name);
                             let sc = std::mem::take(&mut self.wt_setup_cmd);
-                            let sc_opt = if sc.trim().is_empty() { None } else { Some(sc.as_str()) };
-                            match create_named_worktree(&self.orch.workspace_dir(), &b, None, sc_opt) {
-                                Ok((wt, setup_msg)) => {
-                                    let _ = self.orch.set_workspace_dir(std::path::Path::new(&wt.worktree_path));
-                                    self.reset_workspace_view_state();
-                                    self.show_worktree_modal = false;
-                                    let extra = setup_msg.map(|m| format!(" · {}", m)).unwrap_or_default();
-                                    self.set_toast(format!("已创建并切入 Worktree「{}」{}", wt.branch, extra));
-                                }
-                                Err(e) => self.set_toast(format!("创建 Worktree 失败: {}", e)),
-                            }
+                            let reset_flag = Arc::clone(&self.bg_workspace_reset_needed);
+                            self.show_worktree_modal = false;
+                            self.spawn_bg_io(
+                                ctx,
+                                Some(format!("正在后台创建并初始化 Worktree「{}」...", b.trim())),
+                                false,
+                                move |orch| {
+                                    let sc_opt = if sc.trim().is_empty() { None } else { Some(sc.as_str()) };
+                                    Some(match create_named_worktree(&orch.workspace_dir(), &b, None, sc_opt) {
+                                        Ok((wt, setup_msg)) => {
+                                            let _ = orch.set_workspace_dir(std::path::Path::new(&wt.worktree_path));
+                                            reset_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                                            let extra = setup_msg.map(|m| format!(" · {}", m)).unwrap_or_default();
+                                            format!("已创建并切入 Worktree「{}」{}", wt.branch, extra)
+                                        }
+                                        Err(e) => format!("创建 Worktree 失败: {}", e),
+                                    })
+                                },
+                            );
                         }
                         if btn_secondary(ui, p, "取消").clicked() {
                             self.show_worktree_modal = false;
@@ -449,9 +465,10 @@ impl FocusDeckApp {
 
                 egui::ScrollArea::vertical()
                     .id_salt("xyzcode_cmd_palette_scroll")
-                    .max_height(396.0)
+                    .max_height(382.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         for (idx, (id, label, tag)) in filtered.iter().enumerate() {
                             let is_sel = idx == self.cmd_palette_idx;
                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
@@ -516,7 +533,10 @@ impl FocusDeckApp {
                             self.show_side_drawer = !self.show_side_drawer;
                         }
                         "new_part" => match self.orch.start_new_conversation_part(None) {
-                            Ok(_) => self.set_toast("已开启新分节 (/new-part)，长期记忆与 FTS5 完整保留"),
+                            Ok(_) => {
+                                self.dropped_doc_names.clear();
+                                self.set_toast("已开启新分节 (/new-part)，长期记忆与 FTS5 完整保留");
+                            }
                             Err(e) => self.set_toast(format!("新分节失败: {}", e)),
                         },
                         "cycle_float_pet" => {
@@ -790,13 +810,20 @@ impl FocusDeckApp {
                             self.set_toast("已复制完整 PR 标题与正文到剪贴板");
                         }
                         if btn_secondary(ui, p, "调用 gh pr create").clicked() {
-                            match create_github_pr(&self.orch.workspace_dir(), &draft.title, &draft.body_markdown) {
-                                Ok(url) => {
-                                    self.set_toast(format!("PR 创建成功：{}", url));
-                                    close = true;
-                                }
-                                Err(e) => self.set_toast(e),
-                            }
+                            let pr_title = draft.title.clone();
+                            let pr_body = draft.body_markdown.clone();
+                            close = true;
+                            self.spawn_bg_io(
+                                ctx,
+                                Some("正在后台调用 gh pr create 提交 PR...".into()),
+                                false,
+                                move |orch| {
+                                    Some(match create_github_pr(&orch.workspace_dir(), &pr_title, &pr_body) {
+                                        Ok(url) => format!("PR 创建成功：{}", url),
+                                        Err(e) => e,
+                                    })
+                                },
+                            );
                         }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if btn_ghost(ui, p, "关闭").clicked() {

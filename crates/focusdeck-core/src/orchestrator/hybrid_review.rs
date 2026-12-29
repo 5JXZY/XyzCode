@@ -154,12 +154,13 @@ impl FocusOrchestrator {
         let snap = self.estimate_hybrid_workspace_review();
         let meta = self.ensure_active_memory_bank();
         let mut out = format!(
-            "# XyzCode v3.2 委托审阅流水线（Delegate Mode · 0 额外 Key）\n\
+            "# XyzCode v{} 委托审阅流水线（Delegate Mode · 0 额外 Key）\n\
              - 工作区：`{}`\n\
              - 规则指纹：`{}`\n\
              - 预估底线：{} 文件 · {} 亲和分组 · 约 {} 输入 + {} 输出 ≈ {} tokens\n\
              - 机密路径硬拦截已排除：{} 个文件\n\
              - 认识论人格：{}\n\n## 亲和审查分组（严禁漏审）\n",
+            env!("CARGO_PKG_VERSION"),
             snap.workspace,
             snap.rule_config_sha256,
             snap.estimate.files,

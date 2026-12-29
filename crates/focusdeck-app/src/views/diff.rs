@@ -10,7 +10,47 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, 
 use focusdeck_core::git::{
     discard_diff_hunk_by_header, revert_single_file, stage_diff_hunk_by_header, FileDiff,
 };
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+fn take_diff_ws_refresh(ctx: &egui::Context) -> bool {
+    let flag = ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(egui::Id::new("xyz_t4_pending_ws_refresh"), || {
+            Arc::new(AtomicBool::new(false))
+        })
+        .clone()
+    });
+    flag.swap(false, Ordering::SeqCst)
+}
+
+fn diff_ws_refresh_flag(ctx: &egui::Context) -> Arc<AtomicBool> {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(egui::Id::new("xyz_t4_pending_ws_refresh"), || {
+            Arc::new(AtomicBool::new(false))
+        })
+        .clone()
+    })
+}
+
+fn is_confirm_armed(ctx: &egui::Context, id_key: &str, target: &str) -> bool {
+    let now = ctx.input(|i| i.time);
+    ctx.data(|d| {
+        d.get_temp::<(String, f64)>(egui::Id::new(id_key))
+            .map(|(k, exp)| k == target && now < exp)
+            .unwrap_or(false)
+    })
+}
+
+fn arm_confirm(ctx: &egui::Context, id_key: &str, target: String) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(id_key), (target, now + 5.0)));
+}
+
+fn clear_confirm(ctx: &egui::Context, id_key: &str) {
+    ctx.data_mut(|d| d.remove::<(String, f64)>(egui::Id::new(id_key)));
+}
 
 impl FocusDeckApp {
     /// XyzCode Center-Right `All Changes` Split Diff Pane with line numbers & inline Note Bubble.
@@ -22,107 +62,109 @@ impl FocusDeckApp {
         pane_w: f32,
         pane_h: f32,
     ) {
-        // 36px Adaptive Right-Pane Tab Strip (`All Changes` / `红蓝修订` / `分镜·参考墙` / `决策矩阵`)
+        if take_diff_ws_refresh(ctx) {
+            self.refresh_workspace_views();
+        }
+        // Adaptive Right-Pane Tab Strip (`All Changes` / `红蓝修订` / `分镜·参考墙` / `决策矩阵`)
         Frame::NONE
             .fill(p.tab_strip)
             .corner_radius(CornerRadius { nw: 0, ne: 14, sw: 0, se: 0 })
             .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
-                ui.allocate_ui(Vec2::new((pane_w - 20.0).max(100.0), 26.0), |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let code_label = if let Some(ref sf) = self.selected_diff_file {
-                            truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 12)
+                ui.set_width((pane_w - 20.0).max(100.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    let code_label = if let Some(ref sf) = self.selected_diff_file {
+                        truncate_chars(sf.rsplit('/').next().unwrap_or(sf), 12)
+                    } else {
+                        "Diff".into()
+                    };
+                    if chrome_pane_tab(
+                        ui,
+                        p,
+                        &code_label,
+                        if !self.show_hybrid_review_pane
+                            && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                        {
+                            Some(p.success)
                         } else {
-                            "Diff".into()
-                        };
-                        if chrome_pane_tab(
-                            ui,
-                            p,
-                            &code_label,
-                            if !self.show_hybrid_review_pane
-                                && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
-                            {
-                                Some(p.success)
-                            } else {
-                                None
-                            },
-                            !self.show_hybrid_review_pane
-                                && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff,
-                        ) {
+                            None
+                        },
+                        !self.show_hybrid_review_pane
+                            && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff,
+                    ) {
+                        self.show_hybrid_review_pane = false;
+                        self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
+                    }
+                    let rev_cnt = self
+                        .latest_review_snap
+                        .as_ref()
+                        .map(|s| s.findings.len())
+                        .unwrap_or(0);
+                    let rev_tab_lbl = if rev_cnt > 0 {
+                        format!("审阅台 ({})", rev_cnt)
+                    } else {
+                        "审阅台".to_string()
+                    };
+                    if chrome_pane_tab(
+                        ui,
+                        p,
+                        &rev_tab_lbl,
+                        if self.show_hybrid_review_pane {
+                            Some(p.accent)
+                        } else if rev_cnt > 0 {
+                            Some(p.warning)
+                        } else {
+                            None
+                        },
+                        self.show_hybrid_review_pane,
+                    ) {
+                        self.show_hybrid_review_pane = true;
+                        if self.latest_review_snap.is_none() {
+                            self.latest_review_snap = Some(self.orch.run_hybrid_workspace_review());
+                        }
+                    }
+                    for (kind, lbl) in [
+                        (focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc, "红蓝"),
+                        (focusdeck_core::professions::WorkspaceCanvasKind::Storyboard, "分镜"),
+                        (focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix, "矩阵"),
+                    ] {
+                        let is_cur = !self.show_hybrid_review_pane
+                            && (self.right_canvas_mode == kind
+                                || (kind == focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix
+                                    && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::ChecklistBoard));
+                        if chrome_pane_tab(ui, p, lbl, if is_cur { Some(p.accent) } else { None }, is_cur) {
                             self.show_hybrid_review_pane = false;
-                            self.right_canvas_mode = focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff;
+                            self.right_canvas_mode = kind;
                         }
-                        let rev_cnt = self
-                            .latest_review_snap
-                            .as_ref()
-                            .map(|s| s.findings.len())
-                            .unwrap_or(0);
-                        let rev_tab_lbl = if rev_cnt > 0 {
-                            format!("审阅台 ({})", rev_cnt)
-                        } else {
-                            "审阅台".to_string()
-                        };
-                        if chrome_pane_tab(
-                            ui,
-                            p,
-                            &rev_tab_lbl,
-                            if self.show_hybrid_review_pane {
-                                Some(p.accent)
-                            } else if rev_cnt > 0 {
-                                Some(p.warning)
-                            } else {
-                                None
-                            },
-                            self.show_hybrid_review_pane,
-                        ) {
-                            self.show_hybrid_review_pane = true;
-                            if self.latest_review_snap.is_none() {
-                                self.latest_review_snap = Some(self.orch.run_hybrid_workspace_review());
-                            }
-                        }
-                        for (kind, lbl) in [
-                            (focusdeck_core::professions::WorkspaceCanvasKind::RedlineDoc, "红蓝"),
-                            (focusdeck_core::professions::WorkspaceCanvasKind::Storyboard, "分镜"),
-                            (focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix, "矩阵"),
-                        ] {
-                            let is_cur = !self.show_hybrid_review_pane
-                                && (self.right_canvas_mode == kind
-                                    || (kind == focusdeck_core::professions::WorkspaceCanvasKind::DecisionMatrix
-                                        && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::ChecklistBoard));
-                            if chrome_pane_tab(ui, p, lbl, if is_cur { Some(p.accent) } else { None }, is_cur) {
-                                self.show_hybrid_review_pane = false;
-                                self.right_canvas_mode = kind;
-                            }
+                    }
+                    if !self.show_hybrid_review_pane
+                        && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                        && self.selected_diff_file.is_some()
+                        && btn_ghost(ui, p, "全部").clicked()
+                    {
+                        self.selected_diff_file = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_ghost(ui, p, "×").on_hover_text("收起右侧分屏").clicked() {
+                            self.split_diff_open = false;
+                            self.save_ui_prefs();
                         }
                         if !self.show_hybrid_review_pane
                             && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
-                            && self.selected_diff_file.is_some()
-                            && btn_ghost(ui, p, "全部").clicked()
                         {
-                            self.selected_diff_file = None;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if btn_ghost(ui, p, "×").on_hover_text("收起右侧分屏").clicked() {
-                                self.split_diff_open = false;
-                                self.save_ui_prefs();
+                            ui.add_space(4.0);
+                            if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
+                                self.refresh_workspace_views();
                             }
-                            if !self.show_hybrid_review_pane
-                                && self.right_canvas_mode == focusdeck_core::professions::WorkspaceCanvasKind::CodeDiff
+                            if !self.diff_cache.2.is_empty()
+                                && btn_ghost(ui, p, "PR")
+                                    .on_hover_text("一键汇总 Diff 与单测验证证据生成 PR 摘要")
+                                    .clicked()
                             {
-                                ui.add_space(6.0);
-                                if btn_ghost(ui, p, "↻").on_hover_text("刷新 Git Diff").clicked() {
-                                    self.refresh_workspace_views();
-                                }
-                                if !self.diff_cache.2.is_empty()
-                                    && btn_ghost(ui, p, "PR")
-                                        .on_hover_text("一键汇总 Diff 与单测验证证据生成 PR 摘要")
-                                        .clicked()
-                                {
-                                    self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
-                                }
+                                self.pr_draft_modal = Some(self.orch.generate_workspace_pr_draft());
                             }
-                        });
+                        }
                     });
                 });
             });
@@ -147,8 +189,8 @@ impl FocusDeckApp {
             .fill(p.canvas)
             .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     ui.label(
                         RichText::new(format!("{} files · {}", self.diff_cache.2.len(), truncate_chars(branch, 12)))
                             .color(p.fg_muted)
@@ -172,7 +214,7 @@ impl FocusDeckApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         Frame::NONE
                             .fill(p.input_bg)
                             .corner_radius(CornerRadius::same(6))
@@ -193,7 +235,7 @@ impl FocusDeckApp {
             });
         hairline_divider(ui, p);
 
-        let body_h = (pane_h - 74.0).max(160.0);
+        let body_h = ui.available_height().max(160.0);
         egui::ScrollArea::both()
             .id_salt("xyz_all_changes_scroll")
             .auto_shrink([false, false])
@@ -254,16 +296,46 @@ impl FocusDeckApp {
                             ui.allocate_ui(Vec2::new((pane_w - 24.0).max(140.0), 22.0), |ui| {
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    if btn_ghost(ui, p, "撤销").on_hover_text("撤销此文件未提交修改").clicked() {
-                                        match revert_single_file(&self.orch.workspace_dir(), &f.path) {
-                                            Ok(m) => {
-                                                if self.selected_diff_file.as_deref() == Some(f.path.as_str()) {
-                                                    self.selected_diff_file = None;
-                                                }
-                                                self.set_toast(m);
-                                                self.refresh_workspace_views();
+                                    let rev_armed = is_confirm_armed(ctx, "xyz_confirm_revert_file", &f.path);
+                                    let rev_btn = if rev_armed {
+                                        ui.add(
+                                            egui::Button::new(RichText::new("确认撤销?").color(p.danger_fg).strong().size(10.6))
+                                                .fill(p.danger_surface)
+                                                .stroke(Stroke::new(1.0_f32, p.danger))
+                                                .corner_radius(CornerRadius::same(5)),
+                                        )
+                                        .on_hover_text("再次点击确认丢弃此文件全部未提交改动")
+                                    } else {
+                                        btn_ghost(ui, p, "撤销").on_hover_text("撤销此文件未提交修改（需二次确认）")
+                                    };
+                                    if rev_btn.clicked() {
+                                        if rev_armed {
+                                            clear_confirm(ctx, "xyz_confirm_revert_file");
+                                            if self.selected_diff_file.as_deref() == Some(f.path.as_str()) {
+                                                self.selected_diff_file = None;
                                             }
-                                            Err(e) => self.set_toast(e),
+                                            let cwd = self.orch.workspace_dir();
+                                            let fpath = f.path.clone();
+                                            let toast = Arc::clone(&self.toast);
+                                            let rflag = diff_ws_refresh_flag(ctx);
+                                            let c = ctx.clone();
+                                            self.set_toast(format!("正在撤销 {} …", fpath));
+                                            self.rt.spawn(async move {
+                                                let res = tokio::task::spawn_blocking(move || revert_single_file(&cwd, &fpath))
+                                                    .await
+                                                    .unwrap_or_else(|e| Err(format!("任务异常: {}", e)));
+                                                if let Ok(mut t) = toast.lock() {
+                                                    *t = Some(match res {
+                                                        Ok(m) => m,
+                                                        Err(e) => e,
+                                                    });
+                                                }
+                                                rflag.store(true, Ordering::SeqCst);
+                                                c.request_repaint();
+                                            });
+                                        } else {
+                                            arm_confirm(ctx, "xyz_confirm_revert_file", f.path.clone());
+                                            self.set_toast(format!("再次点击「确认撤销?」丢弃「{}」未提交改动（5 秒内有效）", f.path));
                                         }
                                     }
                                     ui.label(RichText::new(format!("-{}", f.deletions)).monospace().color(p.danger_fg).size(11.4));
@@ -370,22 +442,53 @@ impl FocusDeckApp {
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                 ui.spacing_mut().item_spacing.x = 3.0;
                                                 if f.status != "??" {
-                                                    if ui
-                                                        .add(
+                                                    let hunk_key = format!("{}#{}", f.path, h_idx);
+                                                    let disc_armed = is_confirm_armed(ctx, "xyz_confirm_discard_hunk", &hunk_key);
+                                                    let disc_btn = if disc_armed {
+                                                        ui.add(
+                                                            egui::Button::new(RichText::new("确认撤回?").color(p.danger_fg).strong().size(10.2))
+                                                                .fill(p.danger_surface)
+                                                                .stroke(Stroke::new(1.0_f32, p.danger))
+                                                                .corner_radius(CornerRadius::same(4)),
+                                                        )
+                                                        .on_hover_text("再次点击确认精准撤销此变更块")
+                                                    } else {
+                                                        ui.add(
                                                             egui::Button::new(RichText::new("撤回").color(p.fg_subtle).size(10.4))
                                                                 .fill(Color32::TRANSPARENT)
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(4)),
                                                         )
-                                                        .on_hover_text("精准撤销此变更块（已暂存块将先安全退回未暂存区）")
-                                                        .clicked()
-                                                    {
-                                                        match discard_diff_hunk_by_header(&self.orch.workspace_dir(), &f.path, &dl.text, h_idx) {
-                                                            Ok(m) => {
-                                                                self.set_toast(m);
-                                                                self.refresh_workspace_views();
-                                                            }
-                                                            Err(e) => self.set_toast(e),
+                                                        .on_hover_text("精准撤销此变更块（需二次确认）")
+                                                    };
+                                                    if disc_btn.clicked() {
+                                                        if disc_armed {
+                                                            clear_confirm(ctx, "xyz_confirm_discard_hunk");
+                                                            let cwd = self.orch.workspace_dir();
+                                                            let fpath = f.path.clone();
+                                                            let hdr = dl.text.clone();
+                                                            let toast = Arc::clone(&self.toast);
+                                                            let rflag = diff_ws_refresh_flag(ctx);
+                                                            let c = ctx.clone();
+                                                            self.set_toast("正在后台撤回此变更块…");
+                                                            self.rt.spawn(async move {
+                                                                let res = tokio::task::spawn_blocking(move || {
+                                                                    discard_diff_hunk_by_header(&cwd, &fpath, &hdr, h_idx)
+                                                                })
+                                                                .await
+                                                                .unwrap_or_else(|e| Err(format!("任务异常: {}", e)));
+                                                                if let Ok(mut t) = toast.lock() {
+                                                                    *t = Some(match res {
+                                                                        Ok(m) => m,
+                                                                        Err(e) => e,
+                                                                    });
+                                                                }
+                                                                rflag.store(true, Ordering::SeqCst);
+                                                                c.request_repaint();
+                                                            });
+                                                        } else {
+                                                            arm_confirm(ctx, "xyz_confirm_discard_hunk", hunk_key);
+                                                            self.set_toast("再次点击「确认撤回?」精准丢弃此变更块（5 秒内有效）");
                                                         }
                                                     }
                                                     if ui
@@ -398,13 +501,27 @@ impl FocusDeckApp {
                                                         .on_hover_text("精准暂存此变更块到 Git 暂存区")
                                                         .clicked()
                                                     {
-                                                        match stage_diff_hunk_by_header(&self.orch.workspace_dir(), &f.path, &dl.text, h_idx) {
-                                                            Ok(m) => {
-                                                                self.set_toast(m);
-                                                                self.refresh_workspace_views();
+                                                        let cwd = self.orch.workspace_dir();
+                                                        let fpath = f.path.clone();
+                                                        let hdr = dl.text.clone();
+                                                        let toast = Arc::clone(&self.toast);
+                                                        let rflag = diff_ws_refresh_flag(ctx);
+                                                        let c = ctx.clone();
+                                                        self.rt.spawn(async move {
+                                                            let res = tokio::task::spawn_blocking(move || {
+                                                                stage_diff_hunk_by_header(&cwd, &fpath, &hdr, h_idx)
+                                                            })
+                                                            .await
+                                                            .unwrap_or_else(|e| Err(format!("任务异常: {}", e)));
+                                                            if let Ok(mut t) = toast.lock() {
+                                                                *t = Some(match res {
+                                                                    Ok(m) => m,
+                                                                    Err(e) => e,
+                                                                });
                                                             }
-                                                            Err(e) => self.set_toast(e),
-                                                        }
+                                                            rflag.store(true, Ordering::SeqCst);
+                                                            c.request_repaint();
+                                                        });
                                                     }
                                                 }
                                                 if ui
@@ -504,15 +621,22 @@ impl FocusDeckApp {
                                                         if btn_primary_kbd(ui, p, "发给 Agent", None, ok).clicked() && ok {
                                                             let note = std::mem::take(&mut self.annotate_note);
                                                             let orch = Arc::clone(&self.orch);
+                                                            let toast = Arc::clone(&self.toast);
                                                             let f_path = af.clone();
                                                             let l_txt = al.clone();
                                                             let c = ctx.clone();
                                                             self.rt.spawn(async move {
-                                                                let _ = orch.send_diff_line_annotation(&f_path, &l_txt, &note).await;
+                                                                let res = orch.send_diff_line_annotation(&f_path, &l_txt, &note).await;
+                                                                if let Ok(mut t) = toast.lock() {
+                                                                    *t = Some(match res {
+                                                                        Ok(_) => "已将行级批注发送给 Agent！".into(),
+                                                                        Err(e) => format!("发送行级批注失败: {}", e),
+                                                                    });
+                                                                }
                                                                 c.request_repaint();
                                                             });
                                                             self.annotate_target = None;
-                                                            self.set_toast("已将行级批注发送给 Agent！");
+                                                            self.set_toast("正在发送行级批注给 Agent…");
                                                         }
                                                         if btn_ghost(ui, p, "取消").clicked() {
                                                             self.annotate_target = None;

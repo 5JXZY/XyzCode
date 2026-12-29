@@ -255,6 +255,20 @@ fn hmac_sha256_b64(key: &[u8], msg: &[u8]) -> String {
     BASE64.encode(mac.finalize().into_bytes())
 }
 
+/// Encodes non-ASCII or control-char header values using RFC 2047 UTF-8 Base64 (`=?UTF-8?B?...?=`)
+/// so HTTP header builders (e.g. `ntfy` Title) never reject Chinese titles.
+pub(crate) fn encode_rfc2047_header(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    if clean.is_ascii() {
+        clean
+    } else {
+        format!("=?UTF-8?B?{}?=", BASE64.encode(clean.as_bytes()))
+    }
+}
+
 pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &str) -> Result<String, String> {
     let t0 = Instant::now();
     let client = reqwest::Client::builder()
@@ -395,7 +409,31 @@ pub async fn send_channel_message(ch: &NotifyChannelConfig, title: &str, body: &
             if url.trim().is_empty() {
                 return Err("缺少 ntfy topicUrl".into());
             }
-            let mut r = client.post(url.trim()).header("Title", title).body(body.to_string());
+            let encoded_title = encode_rfc2047_header(title);
+            let mut r = client
+                .post(url.trim())
+                .header("Title", encoded_title)
+                .body(body.to_string());
+            if let Some(tok) = ch.config.get("token").filter(|s| !s.trim().is_empty()) {
+                r = r.bearer_auth(tok.trim());
+            }
+            r.send().await
+        }
+        "email" => {
+            let url = ch.config.get("url").cloned().unwrap_or_default();
+            let to = ch.config.get("to").cloned().unwrap_or_default();
+            if url.trim().is_empty() || to.trim().is_empty() {
+                return Err("缺少邮件网关 url 或收件邮箱 to".into());
+            }
+            let payload = json!({
+                "to": to.trim(),
+                "subject": title,
+                "title": title,
+                "body": body,
+                "text": text,
+                "ts": Utc::now().to_rfc3339()
+            });
+            let mut r = client.post(url.trim()).json(&payload);
             if let Some(tok) = ch.config.get("token").filter(|s| !s.trim().is_empty()) {
                 r = r.bearer_auth(tok.trim());
             }

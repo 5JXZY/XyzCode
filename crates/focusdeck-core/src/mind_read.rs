@@ -205,12 +205,12 @@ impl PiiShieldSession {
         static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
         let pats = PATTERNS.get_or_init(|| {
             vec![
-                // 18-digit Chinese Citizen ID
-                (Regex::new(r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b").unwrap(), "证件"),
-                // Bank card (16-19 consecutive digits)
-                (Regex::new(r"\b\d{16,19}\b").unwrap(), "银行卡"),
+                // 18-digit Chinese Citizen ID (ASCII word boundary so CJK chars adjacent to digits still match)
+                (Regex::new(r"(?-u:\b)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?-u:\b)").unwrap(), "证件"),
+                // Bank card (16-19 consecutive ASCII digits)
+                (Regex::new(r"(?-u:\b)\d{16,19}(?-u:\b)").unwrap(), "银行卡"),
                 // Mainland China mobile number
-                (Regex::new(r"\b1[3-9]\d{9}\b").unwrap(), "手机"),
+                (Regex::new(r"(?-u:\b)1[3-9]\d{9}(?-u:\b)").unwrap(), "手机"),
                 // Email address
                 (Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").unwrap(), "邮箱"),
                 // Explicit monetary amounts (e.g. ¥500,000 / 人民币120万元 / USD 85,000)
@@ -390,13 +390,23 @@ fn extract_zip_entry_bytes(zip: &[u8], target_name: &str) -> Option<Vec<u8>> {
             if data_end > zip.len() {
                 return None;
             }
+            const MAX_DOCX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
             let raw = &zip[data_start..data_end];
             return match method {
-                0 => Some(raw.to_vec()),
+                0 => {
+                    if raw.len() > MAX_DOCX_ENTRY_BYTES {
+                        None
+                    } else {
+                        Some(raw.to_vec())
+                    }
+                }
                 8 => {
-                    let mut dec = DeflateDecoder::new(raw);
+                    let mut dec = DeflateDecoder::new(raw).take((MAX_DOCX_ENTRY_BYTES + 1) as u64);
                     let mut out = Vec::new();
                     dec.read_to_end(&mut out).ok()?;
+                    if out.len() > MAX_DOCX_ENTRY_BYTES {
+                        return None;
+                    }
                     Some(out)
                 }
                 _ => None,
@@ -414,16 +424,28 @@ fn extract_docx_xml_paragraphs(xml: &str) -> String {
         let mut rest = p_chunk;
         while let Some(idx) = rest.find("<w:t") {
             let after_tag = &rest[idx + 4..];
+            let Some(&next_b) = after_tag.as_bytes().first() else {
+                break;
+            };
+            // Ensure exact `<w:t>` or `<w:t ...>` tag name (exclude `<w:tab/>`, `<w:tbl>`, `<w:tr>`, `<w:tc>`).
+            if next_b != b'>' && !next_b.is_ascii_whitespace() {
+                rest = after_tag;
+                continue;
+            }
             let Some(gt) = after_tag.find('>') else { break };
+            if after_tag[..gt].trim_end().ends_with('/') {
+                rest = &after_tag[gt + 1..];
+                continue;
+            }
             let content_start = &after_tag[gt + 1..];
             let Some(end_t) = content_start.find("</w:t>") else { break };
             let seg = &content_start[..end_t];
             line.push_str(
-                &seg.replace("&amp;", "&")
-                    .replace("&lt;", "<")
+                &seg.replace("&lt;", "<")
                     .replace("&gt;", ">")
                     .replace("&quot;", "\"")
-                    .replace("&apos;", "'"),
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
             );
             rest = &content_start[end_t + 6..];
         }
@@ -683,13 +705,14 @@ pub fn export_deliverable_html(title: &str, prof_name: &str, markdown: &str, out
 </head>
 <body>
   <article class="sheet">
-    <div class="meta">XyzCode v3.0 · {prof}</div>
+    <div class="meta">XyzCode v{ver} · {prof}</div>
     <h1>{title}</h1>
     {body}
     <div class="foot">由 XyzCode 100% Pure Rust 工作台生成 · 按 Ctrl+P 可直接存为高清 PDF</div>
   </article>
 </body>
 </html>"#,
+        ver = env!("CARGO_PKG_VERSION"),
         title = escape_html(title),
         prof = escape_html(prof_name),
         body = body

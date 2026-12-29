@@ -241,8 +241,7 @@ impl FocusDeckApp {
                     if btn_primary(ui, p, "沉淀入册").clicked() && !self.compound_content_input.trim().is_empty() {
                         let t = std::mem::take(&mut self.compound_title_input);
                         let c = std::mem::take(&mut self.compound_content_input);
-                        let lid = self.compound_lens_id.clone();
-                        match self.orch.add_compound_rule(t, lid, c) {
+                        match self.orch.add_compound_rule(t, "compound", c) {
                             Ok(r) => self.set_toast(format!("已沉淀复利原则「{}」（+4 智识 XP）", r.title)),
                             Err(e) => self.set_toast(format!("保存失败: {}", e)),
                         }
