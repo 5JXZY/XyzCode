@@ -1,70 +1,237 @@
-# XyzCode (v3.4.0 · 100% 纯 Rust 原创原生 AI 专注工作台)
+<div align="center">
 
-> **零 Electron · 零 Node · 零 JS/TS/HTML/CSS** — 100% 纯 Rust 原创架构的单文件原生 GPU 桌面多智能体工作台（`xyzcode-studio.exe` + `xyzcode.exe`），集 **极简 5 支柱工作台、上下文银行、认识论长期记忆大脑、任务预言机与抢跑预排、混合精准代码审阅、GitHub 7 维防漏雷达、26 职业读心自适应画布、典藏电子宠物伴侣、双向 MCP 网关与安全保险箱** 于一体。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/logo-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/logo-light.png" />
+  <img src="./docs/assets/logo-light.png" alt="XyzCode Logo" width="88" />
+</picture>
+
+# XyzCode
+
+### One **9.5 MB** Pure-Rust Native AI Focus Workbench — Zero Electron, Zero Node, Zero Bloat.
+
+**Always-On Background Steward · Focus Approval Cockpit (L2) · 6-Level Thinking Effort · Direct Workspace / Full-Access Permissions · 27 Professions · Desktop Digital Egg Companion**
+
+<p>
+  <strong>English</strong> ·
+  <a href="./docs/i18n/README.zh-CN.md">简体中文</a> ·
+  <a href="./docs/i18n/README.zh-TW.md">繁體中文</a> ·
+  <a href="./docs/i18n/README.ja.md">日本語</a> ·
+  <a href="./docs/i18n/README.ko.md">한국어</a>
+</p>
+
+<p>
+  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/Release-v3.5.0-0D9488?style=flat-square" alt="Release v3.5.0" /></a>
+  <img src="https://img.shields.io/badge/Binary-9.58%20MB%20Native-10B981?style=flat-square" alt="Binary 9.58 MB" />
+  <img src="https://img.shields.io/badge/100%25-Pure%20Rust-DEA584?style=flat-square&logo=rust" alt="100% Pure Rust" />
+  <img src="https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-3B82F6?style=flat-square" alt="Multi-OS" />
+  <img src="https://img.shields.io/badge/Tests-94%2F94%20Pass%20(0%20Warnings)-16A34A?style=flat-square" alt="Tests 94/94" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p>
+  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><strong>⬇ Download Prebuilt Binaries</strong></a> ·
+  <a href="#-at-a-glance-benchmarks">Benchmarks</a> ·
+  <a href="#-visual-tour">Visual Tour</a> ·
+  <a href="#-architecture">Architecture</a> ·
+  <a href="./BUILDING.md">Build From Source</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-main-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-main-light.png" />
+  <img src="./docs/assets/hero-main-light.png" alt="XyzCode Native GPU Workbench" width="100%" />
+</picture>
+
+<sub>Automatic Light (Clear Porcelain) & Dark (Glacier Night) themes with adaptive hatching-egg brand mark.</sub>
+
+</div>
 
 ---
 
-## 核心特性总览
+## Why XyzCode?
 
-### 1. 克制极简 5 支柱工作台（晴空瓷白 & 星夜冰川双主题）
-- **5 大极简支柱**：`对话工作台` · `任务与拍板` · `知识与模板` · `提醒与雷达` · `模型与安全`，首页居中留白欢迎区 + 3 张起步卡片 + 4 控件渐进披露输入框，零视觉压迫感。
-- **双主题与自适应徽标**：内置「晴空瓷白」与「星夜冰川」双主题，左上角破壳蛋徽标随明暗模式自动切换。
-- **零打断多流交互**：
-  - **`/side` 零污染旁白抽屉**：主线运行长任务时随时旁问速查，绝不污染主会话上下文。
-  - **运行中 `Steer` 插话纠偏**：不中止当前任务，在下一个工具步边界无缝注入修正指令。
-  - **`/new-part` 清爽换节**：折叠旧窗噪音，完整保留 SQLite FTS5 跨月全文检索。
-- **结构化富文本输出引擎**：实时折叠思考过程、可展开工具调用微卡片、实时执行步骤清单（`update_steps`）、独立结构化文档产物卡片（`create_artifact` + 独立阅读器）、原生表格/Callout/可复制代码块及 `file:line` 源码精准直跳。
+Modern AI coding and productivity apps ship **400–600 MB Electron bundles** that burn gigabytes of RAM just to render a chat box — while still forcing you to babysit every single terminal step or blindly approve giant diffs.
 
-### 2. 上下文银行 · 认识论记忆大脑 · 26 职业读心画布
-- **上下文银行 (`Ctrl+8`)**：跨会话 `#快捷词` 秒调、`{{变量}}` 动态模板插槽、4 套行业精选资产包、0-Token 抽丝剥茧提纯、多条目组合套餐、5 版历史快照回滚与语义去重合并。
-- **认识论长期记忆大脑**：4 路 RRF 混合召回（语义词项 + FTS5 BM25 + 实体图谱 + 时序衰减）、45 规则防记忆投毒与密钥自动脱敏、活文档自动刷新与只读磁盘镜像、误记撤回引用清零与无损恢复。
-- **26 职业场景读心与自适应画布**：面向研发、法务、导演、金融、产品、设计等 26 个专业领域自动切换工作区模板与专属审阅/批注/分镜画布，支持拖入 DOCX / CSV / SRT / 图片与源码文件。
+**XyzCode** is built from scratch in **100% Pure Rust (`egui` GPU + `tokio` + embedded SQLite WAL/FTS5 + pure-Rust Git Worktree engine)** with zero Electron, zero Node.js, and zero Python runtime dependencies:
 
-### 3. 任务预言机 · 并行隔离 Worktree · 混合精准审阅
-- **任务预言机与抢跑预排 (`Ctrl+2`)**：派单前 0-Token 预判耗时区间、消耗、一次通过率与风险归因，提供 3 方案推演对比与 `Step +1/+2` 条件闸门连招。
-- **并行隔离 Worktree 闭环**：一键创建独立 Git Worktree 分支、确定性防撞车端口分配、块级（Hunk）暂存/撤销/旁问手术刀审阅、双模型同题赛马与一键生成 PR 摘要。
-- **混合精准代码审阅**：L0 静态预筛 + 密钥围栏（`.env` / 凭据强制屏蔽）+ 记忆降噪抑制 + 四象限返工对比，支持块状命令终端与 AI 一键排障。
-- **专业角色权限锁与接力流水线**：内置 Code / Architect / Debug / Review / TDD 五大模式，通过确定性代码硬锁限制写入边界。
-
-### 4. GitHub 防漏雷达 · 14 渠道通知中心 · 典藏电子宠物
-- **GitHub 7 维智能防漏雷达**：覆盖 Issue 与 PR 的高危阻塞、审批催促、CI 失败、长期沉睡、提及响应等 7 维评分分诊，内置噪音自动折叠、抗刷屏去重、一键延期（Snooze）与单仓/全账号扫描。
-- **独立通知中心 (`Ctrl+6`)**：支持跨夜免打扰与高危穿透、站内收件箱、系统原生桌面弹窗及 14 类主流通知渠道。
-- **10 系 240 态手工釉艺电子宠物**：支持桌面置顶悬浮 / 窗内右下角 / 关闭三档切换，13 态微动反馈、8 阶进化图鉴、工程成就勋章、25 分钟陪读专注钟与桌面微审批入口。
-
-### 5. 安全保险箱 · 三态能力包 · 双向 MCP 协议栈
-- **加密秘密保险箱 (`secrets.vault`)**：PBKDF2-HMAC-SHA256 + Encrypt-then-MAC 落盘加密；Shell 仅静态解析注入显式引用的 `$XYZ_SECRET_*`，输出自动脱敏，存储隐私护栏硬拦截 AI 访问敏感状态文件。
-- **能力包三态按需加载（常驻 / 清单 / 关）**：清单态仅占单行索引，动态按需挂载，大幅压缩系统提示词开销。
-- **双向 MCP 协议栈 (`Ctrl+9`)**：100% 纯 Rust 实现出站 MCP Client（Stdio + Streamable HTTP）与本地统一 API & MCP 网关（默认关闭、拒绝跨站 `Origin`、OpenSSF 安全响应头、SHA-256 作用域令牌与 6 位配对码远端审批）。
+- **Ultra-lightweight & snappy**: **9.58 MB** GUI binary (`5.88 MB` CLI, **7.73 MB** full portable zip), **0 idle repaint loops**, and a lock-free revision-keyed frame cache (`0 SQLite queries/frame` when idle or typing).
+- **Focus Approval Cockpit (L2)**: Background Steward agents work silently inside isolated Git Worktrees and surface only concise pyramid decision cards (`<= 450 chars`) with **inline colored Worktree Diff drawers**, **keyboard approval flow (`J/K/D/Y/R`)**, and a **15-second Undo Merge safety net**.
+- **Precision controls right in the dialog bar**: Pick your **Model**, **6-level custom Thinking Intensity** (`Off / Auto / Low / Medium / High / Max`), and **Execution Permission Scope** (`Workspace Default / Full Access / Read-Only`) in one click — with live **TPS, Context %, Cache Hit %, and step budget** visible at the bottom.
+- **Beyond coding — 27 Professions**: Automatically adapts workspaces, domain vocabulary builders, and deliverable linters for Software Engineering, **AI Video Production (Anchor Bible + Kling/Runway/Sora/Jimeng dialects + `.srt`/`.csv` export)**, Legal Redline Review, Finance, Product, Design, and more.
 
 ---
 
-## 快速构建与常用命令
+## 📊 At-a-Glance Benchmarks
 
-```powershell
-# 运行全部工作区单元测试与端到端协同基准测试
-cargo test --workspace
+| Dimension | **XyzCode v3.5 (Pure Rust)** | Typical Electron AI IDE | Pure CLI Agent |
+| :--- | :--- | :--- | :--- |
+| **Desktop App Binary** | **9.58 MB** (`7.73 MB` zipped w/ CLI) | 350 – 600 MB | 20 – 80 MB (no GUI) |
+| **Runtime Dependencies** | **Zero** (single native binary) | Chromium + Node.js | Node / Python runtime |
+| **Idle Render & DB Overhead** | **0 FPS idle · 0 SQLite queries/frame** | Continuous renderer IPC | Terminal polling |
+| **Source Codebase** | **103 `.rs` files · 70,516 LOC** (100% Rust) | Mixed TS/JS/C++ | Mixed TS/Python |
+| **Quality Gate** | **94 / 94 Tests · 0 Compiler Warnings** | Varies | Varies |
+| **Parallel Isolation** | **Native Git Worktree + Port Deconfliction** | Manual branches | Single working dir |
+| **Approval Safety Net** | **Inline Worktree Diff + 15s Undo Merge** | Blind apply / manual git | Manual `git reset` |
+| **Thinking & Permissions** | **6-Level Thinking + Workspace / Full / RO** | Buried in settings | CLI flags only |
+| **Local Privacy & Secrets** | **PBKDF2 + Encrypt-then-MAC `secrets.vault`** | Plain `.env` / cloud sync | Plain env vars |
+| **Supported Platforms** | **Win x64 · macOS ARM64/x64 · Linux x64/ARM64** | Win / macOS / Linux | Win / macOS / Linux |
 
-# 编译单文件原生 Release 二进制（100% 纯 Rust 原创代码）
-cargo build --release --workspace
+---
 
-# 启动 XyzCode 原生 GPU 桌面工作台
-.\target\release\xyzcode-studio.exe
+## 🎨 Visual Tour
 
-# XyzCode 纯 Rust CLI 常用指令
-.\target\release\xyzcode.exe status
-.\target\release\xyzcode.exe review
-.\target\release\xyzcode.exe github scan
-.\target\release\xyzcode.exe mcp-client list
-.\target\release\xyzcode.exe rules
-.\target\release\xyzcode.exe role architect
-.\target\release\xyzcode.exe repomap
-.\target\release\xyzcode.exe draft-oracle "重构并发调度器并补全单测"
+### 1. Calm Main Workbench — Model, 6-Level Thinking & Permission Picker in One Bar
+
+Directly below the input box: switch **Model / Local CLI**, tune **Thinking Intensity (`Off / Auto / Low / Medium / High / Max`)**, and toggle **Permissions (`Workspace Default / Full Access / Read-Only`)** — while live `tok/s`, context occupancy, and execution parameters stay visible at a glance.
+
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/assets/hero-main-light.png" alt="Clear Porcelain Light Theme" /></td>
+    <td width="50%"><img src="./docs/assets/hero-main-dark.png" alt="Glacier Night Dark Theme" /></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Clear Porcelain (Light)</strong></td>
+    <td align="center"><strong>Glacier Night (Dark)</strong></td>
+  </tr>
+</table>
+
+---
+
+### 2. Focus Approval Cockpit (L2) — Never Blind-Approve Again
+
+Background Steward workers run in isolated Git Worktrees and deliver verified L2 cards straight to the top of the Cockpit. Expand **inline real Worktree Diffs** (`D`), approve (`Y`) with a **15-second Undo Merge safety net**, send back for escalated rework (`R`), or handle high-stakes blocks & budget fuse grants without touching the mouse.
+
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/assets/cockpit-l2-diff-light.png" alt="Focus Cockpit L2 Inline Diff Light" /></td>
+    <td width="50%"><img src="./docs/assets/cockpit-l2-diff-dark.png" alt="Focus Cockpit L2 Inline Diff Dark" /></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Inline Worktree Diff & Keyboard Approval (Light)</strong></td>
+    <td align="center"><strong>Inline Worktree Diff & Keyboard Approval (Dark)</strong></td>
+  </tr>
+</table>
+
+---
+
+### 3. Structured Agent Output, Split Syntax Diff & Zero-Pollution `/side`
+
+Full streaming reasoning drawer, live `update_steps` progress checklists, independent `create_artifact` document cards, copyable code blocks, clickable `file:line` source jumps, **per-turn exact regenerate & inline edit-resend**, **1-click clean Markdown/HTML executive report export**, and a draggable line-numbered Diff split pane with hunk staging & line annotations.
+
+<p align="center">
+  <img src="./docs/assets/chat-split-diff.png" alt="Structured Output and Split Diff Pane" width="100%" />
+</p>
+
+---
+
+### 4. 27 Professions & Flagship AI Video Production Workbench
+
+Switch seamlessly across **27 specialized professions** (Engineering, AI Video Director, Legal, Finance, Product, Design, Academic, Consulting, etc.). Each profession unlocks tailored **Pro Vocabulary Building Blocks**, **Anchor Bible consistency locks**, target model dialects (Kling / Jimeng / Runway / Sora), **0-Token deliverable linters**, and 1-click `.srt` / `.csv` / batch prompt exports.
+
+<p align="center">
+  <img src="./docs/assets/ai-video-studio.png" alt="AI Video Production Workbench and Pro Vocabulary" width="100%" />
+</p>
+
+---
+
+### 5. Desktop Floating Digital Egg — Companion Meets Zero-Interruption Steward Radar
+
+A collectible 10-family, 240-species handcrafted digital egg that floats in your desktop corner (or inside the window, or turned off anytime). Beyond evolution paths, pasture play, and focus timers, it doubles as your **live L2 Steward Radar**: when a background task passes verification or hits a high-stakes guardrail, the egg surfaces a 1-click approval / jump-to-Diff popover right over other apps.
+
+<p align="center">
+  <img src="./docs/assets/floating-egg-radar.png" alt="Floating Digital Egg Steward Radar" width="100%" />
+</p>
+
+---
+
+## 🏗 Architecture
+
+```mermaid
+flowchart LR
+  UI["Native GPU UI (egui 60fps)<br/>Lock-Free UiFrameCache · 0 Idle SQLite"] --> ORCH["FocusOrchestrator (Pure Rust)"]
+  ORCH --> CHAT["Steward / Direct Stream<br/>6-Level Thinking · /side · Steer"]
+  ORCH --> WORK["Isolated Git Worktree Pool<br/>Port Deconflict · 4-Stage Verify"]
+  WORK --> L2["Focus Cockpit (L2)<br/>Inline Diff · 15s Undo Merge"]
+  ORCH --> BRAIN["Epistemic Memory & Context Bank<br/>SQLite WAL + FTS5 + 4-Way RRF"]
+  ORCH --> SEC["Security & Protocol Layer<br/>PBKDF2 secrets.vault · Dual MCP"]
+  ORCH --> PET["Floating Egg Radar & 14-Channel Notify<br/>GitHub 7D Triage · Wellness Guard"]
 ```
 
 ---
 
-## 版权与开源协议
+## ✨ Full Feature Matrix
 
-Copyright (c) 2026 **XyzCode**. All rights reserved under the **MIT License**（详见 [LICENSE](./LICENSE)）。
+<details>
+<summary><strong>Click to expand all 6 capability pillars (27 Professions · 9 Cognitive Lenses · GitHub Radar · Dual MCP · Plugin Marketplace)</strong></summary>
 
-本项目全部源代码由 XyzCode 以 100% 纯 Rust 独立原创编写，不残留任何第三方复制代码或外部脚本运行时。
+1. **Zero-Friction Startup & Multi-Provider Engine**
+   - Auto-detects local environment API keys (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `MINIMAX_API_KEY`, `GEMINI_API_KEY`, etc.) and installed local CLI drivers (`claude`, `codex`, `gemini`, `dsh`, `opencode`, `ollama`).
+   - Preserves your draft prompt if you hit Enter before adding a key, auto-sending once connected.
+   - Automatic HTTP 400 / 422 compatibility downgrade when upstream gateways reject optional `reasoning_effort` / `stream_options` fields.
+2. **Context Bank & Epistemic Long-Term Memory Brain**
+   - `#shortcut` instant recall, `{{variable}}` template slots, L0 lossless distillation, 5-version history rollback, and 0-token habit phrase discovery.
+   - 4-Way RRF hybrid retrieval (semantic + FTS5 BM25 + entity graph + temporal decay), 45 anti-poisoning rules, Living Pages auto-sync, and lossless retraction/restore.
+3. **Task Oracle, Arena & Boomerang Pipelines**
+   - 0-Token pre-flight ETA, token cost, pass-rate, and risk prediction before dispatching workers.
+   - Speculative `Step +1 / +2` conditional combo queue (`OnSuccess` / `OnFailFallback`).
+   - Multi-Model parallel **Arena** (2 isolated Worktrees side-by-side) and **Boomerang** role-locked handoff pipelines (`Arch → Code → Review`).
+4. **9 Timeless Cognitive Lenses & Personal Compound Handbook**
+   - Selectable directly in the chat bar: First Principles, Feynman Technique, Occam's Razor, Pyramid Principle, 80/20, MVP, Blind Cross-Review, Rule Ablation, and Compound Principles.
+5. **GitHub 7-Dimension Overlooked Radar & 14-Channel Notifications**
+   - Triages overlooked Issues & PRs across 7 risk dimensions with noise folding, snooze, and `user:@me` account-wide scanning.
+   - Quiet-hours policy + high-stakes override across in-app inbox, OS native notifications (Windows / macOS / Linux), and 14 webhook/bot channels.
+6. **Universal Plugin Marketplace, Encrypted Vault & Bidirectional MCP**
+   - Compatible with MCP (`mcpServers` JSON), `plugin.json`, `SKILL.md`, and VSIX with mandatory pre-install security risk audits for unverified community plugins.
+   - Encrypted `secrets.vault` (PBKDF2-HMAC-SHA256 + Encrypt-then-MAC), static least-privilege `$XYZ_SECRET_*` shell injection, and a local Unified API & MCP Gateway (OFF by default, CSRF Origin guard, scoped SHA-256 tokens).
+
+</details>
+
+---
+
+## 🚀 Quick Start & Multi-OS Downloads
+
+### Download Prebuilt Release (`v3.5.0`)
+
+Grab the native package for your OS from [**GitHub Releases**](https://github.com/ZackO2o/XyzCode/releases/latest):
+
+| OS | Architecture | Package | Includes |
+| :--- | :--- | :--- | :--- |
+| **Windows** | x64 (`x86_64`) | `XyzCode-v3.5.0-windows-x64.zip` (**7.73 MB**) | `xyzcode-studio.exe` + `xyzcode.exe` |
+| **macOS** | Apple Silicon (`arm64`) | `XyzCode-v3.5.0-macos-arm64.dmg` | `XyzCode.app` + `xyzcode` CLI |
+| **macOS** | Intel (`x64`) | `XyzCode-v3.5.0-macos-x64.dmg` | `XyzCode.app` + `xyzcode` CLI |
+| **Linux** | x64 (`x86_64`) | `XyzCode-v3.5.0-linux-x64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
+| **Linux** | ARM64 (`aarch64`) | `XyzCode-v3.5.0-linux-arm64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
+
+### Build From Source (Pure Rust)
+
+```bash
+git clone https://github.com/ZackO2o/XyzCode.git
+cd XyzCode
+
+# Run all 94 workspace unit & live E2E tests (zero warnings)
+RUSTFLAGS="-D warnings" cargo test --workspace
+
+# Build optimized LTO native binaries (~9.5 MB GUI + ~5.8 MB CLI)
+cargo build --release --bin xyzcode-studio --bin xyzcode
+```
+
+See [BUILDING.md](./BUILDING.md) for per-OS native packaging (`package-windows.ps1`, `package-macos.sh`, `package-linux.sh`).
+
+### Power Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl/Cmd + P` | Global Command Palette (supports Chinese, English & Pinyin initials like `pb` / `key` / `hb`) |
+| `Ctrl/Cmd + K` | Dispatch Isolated Background Worker / Dual-Model Arena |
+| `Ctrl/Cmd + \` | Toggle Split Syntax-Highlighted Diff & Hybrid Review Pane |
+| `Ctrl/Cmd + J` | Switch Left Pane: Chat ↔ Native Block Terminal |
+| `J / K / D / Y / R` | Focus Cockpit Keyboard Approval: Navigate · Expand Diff · Approve · Rework |
+| `Esc` | Layered dismiss (Modal → Popover → Safely stop live generation) |
+
+---
+
+## 📄 License & Originality
+
+Copyright (c) 2026 **XyzCode**. Released under the [MIT License](./LICENSE).
+100% original pure-Rust implementation with zero third-party script runtimes.
