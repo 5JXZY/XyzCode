@@ -261,15 +261,8 @@ impl FocusDeckApp {
                         .max_height(list_h)
                         .show(ui, |ui| {
                             // --- SECTION 1: Workspace Pillars ---
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("工作台").color(p.fg_subtle).strong().size(11.0));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if btn_ghost(ui, p, "+").on_hover_text("派发后台隔离任务 (Ctrl+K)").clicked() {
-                                        self.show_dispatch_modal = true;
-                                    }
-                                });
-                            });
-                            ui.add_space(3.0);
+                            ui.label(RichText::new("工作台").color(p.fg_subtle).strong().size(11.0));
+                            ui.add_space(4.0);
 
                             let coord_sub = if is_busy {
                                 "推理执行中..."
@@ -430,7 +423,16 @@ impl FocusDeckApp {
                             if !tasks.is_empty() {
                                 ui.add_space(4.0);
                                 for t in tasks.iter().take(2) {
-                                    if chrome_sub_row(ui, p, NavIcon::List, &t.title, t.status.as_str(), self.tab == MainTab::Workers) {
+                                    let st_zh = match t.status {
+                                        focusdeck_core::types::TaskStatus::NeedsReview => "待拍板",
+                                        focusdeck_core::types::TaskStatus::Running | focusdeck_core::types::TaskStatus::Verifying => "运行中",
+                                        focusdeck_core::types::TaskStatus::Reworking => "返工中",
+                                        focusdeck_core::types::TaskStatus::Queued => "排队中",
+                                        focusdeck_core::types::TaskStatus::Done => "已完成",
+                                        _ => "已中止",
+                                    };
+                                    let short_title = crate::widgets::truncate_chars(&t.title, 8);
+                                    if chrome_sub_row(ui, p, NavIcon::List, &short_title, st_zh, self.tab == MainTab::Workers) {
                                         self.tab = MainTab::Workers;
                                     }
                                 }
@@ -455,7 +457,7 @@ impl FocusDeckApp {
                                             self.set_toast(format!("已切换工作区: {}", dir.display()));
                                         }
                                     }
-                                    if btn_ghost(ui, p, "+ 分支")
+                                    if btn_ghost(ui, p, "分支")
                                         .on_hover_text("新建隔离 Git Worktree 分支（独立并行分支 + 初始化脚本）")
                                         .clicked()
                                     {

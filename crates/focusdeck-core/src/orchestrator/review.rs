@@ -71,6 +71,54 @@ impl FocusOrchestrator {
             if let Some(mut task) = self.store.get_task(&tid) {
                 match decision {
                     "approve" => {
+                        // High-stakes pre-dispatch interception: approving authorizes REAL isolated execution!
+                        if item.high_stakes_blocked && task.routed_model == "高危红线拦截" {
+                            let cwd = self.workspace_dir();
+                            let wt = if task.compute_spec.profile == crate::types::ComputeProfile::IsolatedWorktree
+                                && task.worktree.is_none()
+                            {
+                                create_isolated_worktree(&cwd, &task.id)
+                            } else {
+                                task.worktree.clone()
+                            };
+                            if let Some(ref w) = wt {
+                                task.cwd = w.worktree_path.clone();
+                            }
+                            task.worktree = wt;
+                            task.routed_model = self
+                                .store
+                                .get_default_provider()
+                                .map(|p| format!("{}/{}", p.name, p.default_model))
+                                .unwrap_or_else(|| "人工放行执行".into());
+                            task.status = TaskStatus::Queued;
+                            task.last_summary = "人工已拍板放行高危红线，正在隔离环境启动执行...".into();
+                            task.updated_at = Utc::now().to_rfc3339();
+                            self.store.save_task(&task)?;
+
+                            item.status = "acted".into();
+                            item.action_note = Some(if note.trim().is_empty() {
+                                "人工确认安全放行".into()
+                            } else {
+                                note.trim().to_string()
+                            });
+                            item.updated_at = Utc::now().to_rfc3339();
+                            self.store.save_outbox(&item)?;
+
+                            let orch = Arc::clone(self);
+                            let tid_run = task.id.clone();
+                            let extra_note = if note.trim().is_empty() {
+                                None
+                            } else {
+                                Some(format!("用户已人工审批放行高危操作并附注：{}", note.trim()))
+                            };
+                            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                                handle.spawn(async move {
+                                    orch.run_worker_lifecycle(&tid_run, None, extra_note).await;
+                                });
+                            }
+                            return Ok(format!("已放行高危审批「{}」，后台隔离 Worker 已启动执行", task.title));
+                        }
+
                         let mut extra = String::new();
                         if let Some(ref mut wt) = task.worktree {
                             if !wt.merged {

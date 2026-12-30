@@ -467,8 +467,72 @@ impl FocusDeckApp {
         }
         let snap_vocab = std::env::var("FOCUSDECK_SNAPSHOT_VOCAB").ok().as_deref() == Some("1");
         let snap_vocab_upgrade = std::env::var("FOCUSDECK_SNAPSHOT_VOCAB_UPGRADE").ok().as_deref() == Some("1");
+        let snap_cockpit_l2 = std::env::var("FOCUSDECK_SNAPSHOT_COCKPIT_L2").ok().as_deref() == Some("1");
         if snap_vocab || snap_vocab_upgrade {
             let _ = orch.set_profession_id("frontend");
+        }
+        if snap_cockpit_l2 {
+            use focusdeck_core::types::{ComputeSpec, OutboxItem, OutboxLevel, Task, TaskStatus, TokenLedger};
+            let now = chrono::Utc::now().to_rfc3339();
+            let t1 = Task {
+                id: "task_demo_l2_1".into(),
+                session_id: "sess_demo_l2_1".into(),
+                title: "优化并发锁与补齐回归单测".into(),
+                cwd: orch.workspace_dir().to_string_lossy().to_string(),
+                prompt: "将 store.rs 全部锁调用收敛为自愈 helper 并补单测".into(),
+                acceptance_criteria: "cargo test 全绿且 0 警告".into(),
+                expected_files: vec!["crates/focusdeck-core/src/store.rs".into()],
+                check_commands: vec!["cargo test --workspace".into()],
+                status: TaskStatus::NeedsReview,
+                rework_count: 0,
+                escalated: false,
+                defect_history: vec![],
+                token_ledger: TokenLedger { weighted_tau: 14_200, ..Default::default() },
+                token_cap_tau: 300_000,
+                routed_model: "DeepSeek/deepseek-chat".into(),
+                compute_spec: ComputeSpec::default(),
+                worktree: None,
+                last_summary: "4 阶段校验全部通过，等待主人拍板合入主干。".into(),
+                last_diagnosis: None,
+                live_heartbeat: None,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            };
+            let _ = orch.store.save_task(&t1);
+            let _ = orch.store.save_outbox(&OutboxItem {
+                id: "l2_demo_1".into(),
+                task_id: Some(t1.id.clone()),
+                level: OutboxLevel::L2,
+                kind: "delivery".into(),
+                title: "已通过验真：优化并发锁与补齐回归单测".into(),
+                summary: "- **结论**：已完成 `store.rs` 81 处互斥锁收敛与 RAII 事务封装，无破坏性变更。\n- **检验证据**：`cargo test --workspace` **92/92 PASS**，**0 编译警告**。\n- **影响面**：仅改动 `store.rs` 与 `tests.rs`，未改既有公开签名，可安全拍板放行。".into(),
+                diagnosis: None,
+                status: "unread".into(),
+                action_note: None,
+                checkpoint_id: None,
+                base_tree_sha: None,
+                budget_fuse_tripped: false,
+                high_stakes_blocked: false,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            });
+            let _ = orch.store.save_outbox(&OutboxItem {
+                id: "l2_demo_2".into(),
+                task_id: None,
+                level: OutboxLevel::L2,
+                kind: "l5_proposal".into(),
+                title: "L5 护栏提案：禁止在 UI 主线程直接调用 git/shell".into(),
+                summary: "- **触发根因**：近 3 轮巡检共拦截 6 处同步阻塞主线程的重 I/O。\n- **建议规则**：所有 Git/Shell/MCP 探针统一走 `spawn_bg_io` 后台线程并回传 Toast。".into(),
+                diagnosis: None,
+                status: "unread".into(),
+                action_note: None,
+                checkpoint_id: None,
+                base_tree_sha: None,
+                budget_fuse_tripped: false,
+                high_stakes_blocked: false,
+                created_at: now.clone(),
+                updated_at: now,
+            });
         }
         let snap_loading = std::env::var("FOCUSDECK_SNAPSHOT_LOADING").ok().as_deref() == Some("1");
         if snap_loading {

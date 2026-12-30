@@ -6263,3 +6263,208 @@ fn test_track2_unified_mcp_json_headers_audit_and_same_host_plugin_urls() {
 
     let _ = fs::remove_dir_all(&state);
 }
+
+
+#[test]
+fn test_v35_steward_cockpit_l2_full_lifecycle_e2e() {
+    use crate::types::{
+        ComputeProfile, ComputeSpec, L5Proposal, OutboxItem, OutboxLevel, ProviderKind, TaskStatus,
+    };
+
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let repo = make_temp_dir("xyz_v35_steward_repo");
+    let state = make_temp_dir("xyz_v35_steward_state");
+
+    // 1. Initialize real Git repo so Worktree isolation + real merge work end-to-end
+    Command::new("git").args(["init", "-b", "main"]).current_dir(&repo).output().unwrap();
+    Command::new("git").args(["config", "user.email", "steward@xyzcode.dev"]).current_dir(&repo).output().unwrap();
+    Command::new("git").args(["config", "user.name", "XyzCode"]).current_dir(&repo).output().unwrap();
+    fs::write(repo.join("README.md"), "# Steward Test\n").unwrap();
+    Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
+    Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output().unwrap();
+
+    // 2. Start a real local mock OpenAI-compatible HTTP server so Steward Worker runs for real!
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let body = serde_json::json!({
+                "id": "chatcmpl-steward-e2e",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "已完成隔离检查与最小修复，全部验收标准通过。"
+                    },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+        }
+    });
+
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+    orch.save_provider(
+        ProviderKind::Custom,
+        "MockStewardLLM".into(),
+        format!("http://127.0.0.1:{}/v1", port),
+        "sk-mock-steward".into(),
+        "mock-flagship".into(),
+        "mock-fast".into(),
+        true,
+    )
+    .unwrap();
+
+    rt.block_on(async {
+        // A. High-Stakes pre-dispatch block -> `approve` MUST actually execute the worker (not fake Done!)
+        let hs_task = orch
+            .dispatch_task(
+                "高危数据库清理审批",
+                "请帮我检查是否需要执行 DROP TABLE temp_logs",
+                "确认安全后再执行",
+                vec![],
+                vec![],
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(hs_task.status, TaskStatus::NeedsReview);
+        assert_eq!(hs_task.routed_model, "高危红线拦截");
+        let hs_card = orch
+            .store
+            .list_outbox(true)
+            .into_iter()
+            .find(|o| o.task_id.as_deref() == Some(hs_task.id.as_str()))
+            .expect("high-stakes task must emit unread L2 card");
+        assert!(hs_card.high_stakes_blocked);
+
+        let approve_hs_msg = orch.act_outbox(&hs_card.id, "approve", "已人工核验为测试库").unwrap();
+        assert!(approve_hs_msg.contains("已放行高危审批"));
+        let hs_after_approve = orch.store.get_task(&hs_task.id).unwrap();
+        assert_ne!(
+            hs_after_approve.status,
+            TaskStatus::Done,
+            "approving pre-dispatch high-stakes block must launch worker, NOT fake Done!"
+        );
+
+        // Wait for the launched worker to finish and emit a real delivery L2 card
+        let mut delivery_card: Option<OutboxItem> = None;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if let Some(c) = orch
+                .store
+                .list_outbox(true)
+                .into_iter()
+                .find(|o| o.task_id.as_deref() == Some(hs_task.id.as_str()) && !o.high_stakes_blocked)
+            {
+                delivery_card = Some(c);
+                break;
+            }
+        }
+        let delivery_card = delivery_card.expect("high-stakes approved worker must complete & emit delivery L2 card");
+
+        // B. Rework decision -> escalates model, increments rework_count, and re-runs worker
+        let rework_msg = orch.act_outbox(&delivery_card.id, "rework", "请补充边界说明").unwrap();
+        assert!(rework_msg.contains("打回并升模返工"));
+        let t_reworked = orch.store.get_task(&hs_task.id).unwrap();
+        assert_eq!(t_reworked.rework_count, 1);
+        assert!(t_reworked.escalated);
+
+        // Wait for reworked delivery card, then Approve -> cleanly merges Worktree & marks Done!
+        let mut delivery2: Option<OutboxItem> = None;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if let Some(c) = orch
+                .store
+                .list_outbox(true)
+                .into_iter()
+                .find(|o| o.task_id.as_deref() == Some(hs_task.id.as_str()) && o.id != delivery_card.id)
+            {
+                delivery2 = Some(c);
+                break;
+            }
+        }
+        let delivery2 = delivery2.expect("reworked worker must emit fresh L2 delivery card");
+        let final_ok = orch.act_outbox(&delivery2.id, "approve", "验收通过").unwrap();
+        assert!(final_ok.contains("已拍板放行"));
+        assert_eq!(orch.store.get_task(&hs_task.id).unwrap().status, TaskStatus::Done);
+
+        // C. Budget fuse + grant_budget -> expands cap & resumes
+        let t_bud = orch
+            .dispatch_task_with_compute(
+                "预算测试任务",
+                "只读梳理 README",
+                "完成",
+                vec![],
+                vec![],
+                false,
+                None,
+                ComputeSpec {
+                    profile: ComputeProfile::FsDirect,
+                    remote_target: None,
+                    ssh_jump_host: None,
+                    gpu_required: false,
+                },
+                None,
+            )
+            .unwrap();
+        let before_cap = t_bud.token_cap_tau;
+        let gmsg = orch.grant_budget(&t_bud.id, 150_000).unwrap();
+        assert!(gmsg.contains("+150K"));
+        assert!(orch.store.get_task(&t_bud.id).unwrap().token_cap_tau >= before_cap + 150_000);
+
+        // D. L5 Self-Harness Proposal L2 card -> approve updates l5_proposals to accepted
+        let prop = L5Proposal {
+            id: "l5_steward_test".into(),
+            top_failure_code: 3,
+            occurrence_count: 3,
+            layer: crate::types::AgentLayer::Harness,
+            pyramid_level: "Tool/Hook".into(),
+            title: "禁止主线程阻塞 Git".into(),
+            rationale: "防止 UI 卡顿".into(),
+            suggested_action: "统一使用 spawn_bg_io".into(),
+            status: "pending".into(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        orch.store.save_l5_proposal(&prop).unwrap();
+        let l5_card = OutboxItem {
+            id: "l2_l5_steward".into(),
+            task_id: None,
+            level: OutboxLevel::L2,
+            kind: "l5_proposal".into(),
+            title: "L5 提案：禁止主线程阻塞 Git".into(),
+            summary: "建议固化为主线程红线。".into(),
+            diagnosis: None,
+            status: "unread".into(),
+            action_note: None,
+            checkpoint_id: None,
+            base_tree_sha: None,
+            budget_fuse_tripped: false,
+            high_stakes_blocked: false,
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        orch.store.save_outbox(&l5_card).unwrap();
+        let l5_ok = orch.act_outbox(&l5_card.id, "approve", "").unwrap();
+        assert!(l5_ok.contains("已采纳"));
+        assert_eq!(
+            orch.store.list_l5_proposals().into_iter().find(|p| p.id == "l5_steward_test").unwrap().status,
+            "accepted"
+        );
+    });
+
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&state);
+}

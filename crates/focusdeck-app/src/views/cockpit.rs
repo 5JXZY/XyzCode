@@ -4,9 +4,9 @@
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, btn_primary, btn_secondary, btn_tone, empty_state, hairline_divider,
-    kpi_tile, chrome_worker_update_card, page_header, pill_badge, rich_markdown_block,
-    studio_text_input, surface_card, tinted_card, truncate_chars, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, btn_tone, chrome_worker_update_card,
+    collapsible_section, empty_state, hairline_divider, kpi_tile, page_header, pill_badge,
+    rich_markdown_block, studio_text_input, surface_card, tinted_card, truncate_chars, Tone,
 };
 use eframe::egui::{self, Align, CornerRadius, Rect, RichText, Sense, Vec2};
 use focusdeck_core::oracle::{
@@ -29,9 +29,54 @@ impl FocusDeckApp {
             ui,
             p,
             "专注拍板台",
-            "查看任务耗时预估、提前排布下一轮指令，以及集中验收已完成的交付",
+            "核心 L2 交付集中拍板放行 · 零打扰后台并发推进 · 耗时预言与提前出招",
             |_| {},
         );
+
+        let races = self.orch.list_arena_races();
+        let lb = self.orch.arena_leaderboard();
+        // 3s-throttled background probe for Arena contender git diffs & L2 drift checks (zero per-frame git!)
+        let need_probe = (!races.is_empty() || !unread_l2.is_empty())
+            && self
+                .cockpit_cache_at
+                .map(|t| t.elapsed() >= std::time::Duration::from_secs(3))
+                .unwrap_or(true);
+        if need_probe && !self.cockpit_probe_busy.swap(true, Ordering::SeqCst) {
+            self.cockpit_cache_at = Some(std::time::Instant::now());
+            let orch = Arc::clone(&self.orch);
+            let arena_cache = Arc::clone(&self.cockpit_arena_cache);
+            let drift_cache = Arc::clone(&self.cockpit_drift_cache);
+            let busy_flag = Arc::clone(&self.cockpit_probe_busy);
+            let race_contenders: Vec<focusdeck_core::arena::ArenaContender> = races
+                .iter()
+                .take(2)
+                .flat_map(|r| [r.contender_a.clone(), r.contender_b.clone()])
+                .collect();
+            let outbox_ids: Vec<String> = unread_l2.iter().map(|it| it.id.clone()).collect();
+            let ctx_c = ctx.clone();
+            self.rt.spawn_blocking(move || {
+                let mut next_arena = std::collections::HashMap::new();
+                for c in &race_contenders {
+                    next_arena.insert(c.task_id.clone(), orch.inspect_arena_contender(c));
+                }
+                let mut next_drift = std::collections::HashMap::new();
+                for oid in &outbox_ids {
+                    if let Some(dr) = orch.check_outbox_drift(oid) {
+                        next_drift.insert(oid.clone(), dr);
+                    }
+                }
+                if let Ok(mut ac) = arena_cache.lock() {
+                    *ac = next_arena;
+                }
+                if let Ok(mut dc) = drift_cache.lock() {
+                    *dc = next_drift;
+                }
+                busy_flag.store(false, Ordering::SeqCst);
+                ctx_c.request_repaint();
+            });
+        }
+        let arena_snap = self.cockpit_arena_cache.lock().map(|g| g.clone()).unwrap_or_default();
+        let drift_snap = self.cockpit_drift_cache.lock().map(|g| g.clone()).unwrap_or_default();
 
         egui::ScrollArea::vertical().id_salt("amber_cockpit_scroll").show(ui, |ui| {
             ui.columns(4, |cols| {
@@ -41,7 +86,7 @@ impl FocusDeckApp {
                     "待你拍板 (L2)",
                     "<=450字",
                     &unread_l2.len().to_string(),
-                    if unread_l2.is_empty() { "当前零打扰" } else { "建议按序拍板" },
+                    if unread_l2.is_empty() { "当前零打扰" } else { "请优先确认放行" },
                     (unread_l2.len() as f32 / 5.0).min(1.0),
                     if unread_l2.is_empty() { Tone::Success } else { Tone::Orange },
                 );
@@ -80,13 +125,27 @@ impl FocusDeckApp {
             ui.add_space(12.0);
 
             // ================================================================
-            // TASK ORACLE RADAR & SPECULATIVE NEXT-MOVE QUEUE (预言机 × 提前出招)
+            // 1. PRIORITY FIRST: L2 STEWARD APPROVAL QUEUE (待你拍板置顶，一眼即达!)
+            // ================================================================
+            self.render_cockpit_l2_decisions(ui, ctx, p, unread_l2, &drift_snap);
+
+            ui.add_space(10.0);
+
+            // ================================================================
+            // 2. COLLAPSIBLE: TASK ORACLE RADAR & SPECULATIVE NEXT-MOVE QUEUE
             // ================================================================
             let cal = self.orch.oracle_calibration();
             let all_moves = self.orch.list_speculative_moves(None);
             let pending_cnt = all_moves.iter().filter(|m| m.status == MoveStatus::Pending).count();
-
-            surface_card(ui, p, |ui| {
+            let oracle_sub = format!(
+                "校准 {} 次 · 误差 ±{:.0}s · 命中 {}%{}",
+                cal.samples,
+                cal.mae_secs,
+                cal.accuracy_pct(),
+                if pending_cnt > 0 { format!(" · 已预排 {} 招", pending_cnt) } else { String::new() }
+            );
+            let oracle_default_open = unread_l2.is_empty() || pending_cnt > 0 || !self.oracle_draft_prompt.trim().is_empty();
+            collapsible_section(ui, p, "xyz_cockpit_oracle", "任务预言机与提前出招", &oracle_sub, Tone::Brand, oracle_default_open, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("任务预言机与提前出招").color(p.fg).strong().size(13.6));
                     ui.label(
@@ -565,56 +624,12 @@ impl FocusDeckApp {
             ui.add_space(10.0);
 
             // ================================================================
-            // P1-7 MULTI-MODEL ARENA + P1-5 BOOMERANG PIPELINE LAUNCHER
+            // 3. COLLAPSIBLE: MULTI-MODEL ARENA + BOOMERANG PIPELINE LAUNCHER
             // ================================================================
-            let races = self.orch.list_arena_races();
-            let lb = self.orch.arena_leaderboard();
-
-            // 3s-throttled background probe for Arena contender git diffs & L2 drift checks (zero per-frame git!)
-            let need_probe = (!races.is_empty() || !unread_l2.is_empty())
-                && self
-                    .cockpit_cache_at
-                    .map(|t| t.elapsed() >= std::time::Duration::from_secs(3))
-                    .unwrap_or(true);
-            if need_probe && !self.cockpit_probe_busy.swap(true, Ordering::SeqCst) {
-                self.cockpit_cache_at = Some(std::time::Instant::now());
-                let orch = Arc::clone(&self.orch);
-                let arena_cache = Arc::clone(&self.cockpit_arena_cache);
-                let drift_cache = Arc::clone(&self.cockpit_drift_cache);
-                let busy_flag = Arc::clone(&self.cockpit_probe_busy);
-                let race_contenders: Vec<focusdeck_core::arena::ArenaContender> = races
-                    .iter()
-                    .take(2)
-                    .flat_map(|r| [r.contender_a.clone(), r.contender_b.clone()])
-                    .collect();
-                let outbox_ids: Vec<String> = unread_l2.iter().map(|it| it.id.clone()).collect();
-                let ctx_c = ctx.clone();
-                self.rt.spawn_blocking(move || {
-                    let mut next_arena = std::collections::HashMap::new();
-                    for c in &race_contenders {
-                        next_arena.insert(c.task_id.clone(), orch.inspect_arena_contender(c));
-                    }
-                    let mut next_drift = std::collections::HashMap::new();
-                    for oid in &outbox_ids {
-                        if let Some(dr) = orch.check_outbox_drift(oid) {
-                            next_drift.insert(oid.clone(), dr);
-                        }
-                    }
-                    if let Ok(mut ac) = arena_cache.lock() {
-                        *ac = next_arena;
-                    }
-                    if let Ok(mut dc) = drift_cache.lock() {
-                        *dc = next_drift;
-                    }
-                    busy_flag.store(false, Ordering::SeqCst);
-                    ctx_c.request_repaint();
-                });
-            }
-            let arena_snap = self.cockpit_arena_cache.lock().map(|g| g.clone()).unwrap_or_default();
-            let drift_snap = self.cockpit_drift_cache.lock().map(|g| g.clone()).unwrap_or_default();
-            surface_card(ui, p, |ui| {
+            let arena_sub = format!("{} 场双模型赛马 · 接力棒流水线", races.len());
+            let arena_default_open = !races.is_empty();
+            collapsible_section(ui, p, "xyz_cockpit_arena", "多模型同题赛马 Arena & 接力棒", &arena_sub, Tone::Purple, arena_default_open, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("多模型同题赛马 Arena & Boomerang 接力棒").color(p.fg).strong().size(13.6));
                     pill_badge(ui, p, &format!("{} 场赛马", races.len()), Tone::Brand);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if btn_accent(ui, p, "+ 发起新赛马").clicked() {
@@ -707,13 +722,19 @@ impl FocusDeckApp {
                                     if race.winner_slot.is_none() {
                                         ui.add_space(4.0);
                                         if btn_primary(ui, p, &format!("采纳胜者 {} 并清理另一分支", cont.slot_label)).clicked() {
-                                            match self.orch.adopt_arena_winner(&race.id, &cont.slot_label) {
-                                                Ok(msg) => {
-                                                    self.set_toast(msg);
-                                                    self.refresh_workspace_views();
-                                                }
-                                                Err(e) => self.set_toast(e),
-                                            }
+                                            let rid = race.id.clone();
+                                            let slot = cont.slot_label.clone();
+                                            self.spawn_bg_io(
+                                                ctx,
+                                                Some(format!("正在合并胜者槽位 {} 并清理另一分支...", slot)),
+                                                true,
+                                                move |orch| {
+                                                    Some(match orch.adopt_arena_winner(&rid, &slot) {
+                                                        Ok(msg) => msg,
+                                                        Err(e) => format!("采纳胜者失败: {}", e),
+                                                    })
+                                                },
+                                            );
                                         }
                                     }
                                 });
@@ -738,144 +759,205 @@ impl FocusDeckApp {
                     });
                 }
             });
-
-            ui.add_space(10.0);
-            if unread_l2.is_empty() {
-                surface_card(ui, p, |ui| {
-                    ui.horizontal(|ui| {
-                        pill_badge(ui, p, "✓ 零打扰", Tone::Success);
-                        ui.label(
-                            RichText::new("当前无待拍板 L2 交付卡；后台 Worker 静默推进中，可直接在上方预言机提前排布下轮指令。")
-                                .color(p.fg_muted)
-                                .size(12.0),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if btn_secondary(ui, p, "+ 派发任务").clicked() {
-                                self.show_dispatch_modal = true;
-                            }
-                        });
-                    });
-                });
-                return;
-            }
-
-            for item in unread_l2 {
-                surface_card(ui, p, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let tone = if item.high_stakes_blocked {
-                            Tone::Danger
-                        } else if item.budget_fuse_tripped {
-                            Tone::Warning
-                        } else if item.kind == "l5_proposal" {
-                            Tone::Purple
-                        } else {
-                            Tone::Orange
-                        };
-                        let label = if item.high_stakes_blocked {
-                            "高危红线"
-                        } else if item.budget_fuse_tripped {
-                            "保险丝熔断"
-                        } else if item.kind == "l5_proposal" {
-                            "L5 自进化"
-                        } else {
-                            "Needs You"
-                        };
-                        pill_badge(ui, p, label, tone);
-                        ui.label(RichText::new(&item.title).color(p.fg).strong().size(14.5));
-                    });
-                    if let Some(ref d) = item.diagnosis {
-                        ui.add_space(6.0);
-                        tinted_card(ui, p, Tone::Danger, |ui| {
-                            ui.label(
-                                RichText::new(format!("#{:02} · {} — {}", d.code, d.layer.label(), d.title))
-                                    .color(p.danger_fg)
-                                    .strong()
-                                    .size(12.2),
-                            );
-                            ui.label(RichText::new(&d.one_click_cure).color(p.fg_muted).size(12.0));
-                        });
-                    }
-                    ui.add_space(8.0);
-                    // XyzCode defense: bound L2 summary inside scrollable area so Approve/Rework/Dismiss
-                    // buttons at the bottom NEVER get pushed off-screen on long summaries!
-                    egui::ScrollArea::vertical()
-                        .id_salt(format!("l2_summary_scroll_{}", item.id))
-                        .max_height(210.0)
-                        .show(ui, |ui| {
-                            rich_markdown_block(ui, p, &item.summary);
-                        });
-
-                    // F2 (FIG. 03): Live Workspace Drift Guard (W@v1 -> W@v2) & Dual Continuation Semantics
-                    let drift_opt = drift_snap.get(&item.id);
-                    if let Some(ref dr) = drift_opt {
-                        if dr.drifted {
-                            ui.add_space(8.0);
-                            tinted_card(ui, p, Tone::Orange, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    pill_badge(ui, p, "文件漂移 W@v1 -> W@v2", Tone::Orange);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "暂停期间主干已变更 {} 个文件（{}），请选择诚实续跑语义：",
-                                            dr.changed_files.len(),
-                                            dr.changed_files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
-                                        ))
-                                        .color(p.fg)
-                                        .size(11.8),
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                let note_c = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
-                                ui.horizontal_wrapped(|ui| {
-                                    if btn_secondary(ui, p, "隔离分支续跑 (W@v1)")
-                                        .on_hover_text("保留旧进程世界观，在 W@v1 隔离 Worktree 跑完再合并，绝不覆盖主干 W@v2 新改动")
-                                        .clicked()
-                                    {
-                                        if let Ok(m) = self.orch.continue_outbox_with_semantics(&item.id, ContinueMode::ResumeIsolatedV1, &note_c) {
-                                            self.set_toast(m);
-                                            self.refresh_workspace_views();
-                                        }
-                                    }
-                                    if btn_primary(ui, p, "重接最新主干 (W@v2)")
-                                        .on_hover_text("基于最新主干 W@v2 启动干净续跑，并自动注入 v1->v2 外部变更摘要")
-                                        .clicked()
-                                    {
-                                        if let Ok(m) = self.orch.continue_outbox_with_semantics(&item.id, ContinueMode::AttachLatestV2, &note_c) {
-                                            self.set_toast(m);
-                                            self.refresh_workspace_views();
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                    }
-                    ui.add_space(10.0);
-
-                    let mut note = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
-                    let mut refresh = false;
-                    ui.horizontal(|ui| {
-                        studio_text_input(ui, p, &mut note, "可选补充意见或返工指示...", false, 280.0);
-                        if btn_primary(ui, p, "拍板放行").clicked() {
-                            if let Ok(m) = self.orch.act_outbox(&item.id, "approve", &note) {
-                                self.set_toast(m);
-                                refresh = true;
-                            }
-                        }
-                        if btn_tone(ui, p, "打回返工", Tone::Orange).clicked() {
-                            let reason = if note.is_empty() { "按验真清单打回" } else { &note };
-                            if let Ok(m) = self.orch.act_outbox(&item.id, "rework", reason) {
-                                self.set_toast(m);
-                            }
-                        }
-                    });
-                    self.outbox_notes.insert(item.id.clone(), note);
-                    if refresh {
-                        self.refresh_workspace_views();
-                    }
-                });
-                ui.add_space(10.0);
-            }
             ui.add_space(24.0);
         });
+    }
+
+    fn render_cockpit_l2_decisions(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Palette,
+        unread_l2: &[focusdeck_core::types::OutboxItem],
+        drift_snap: &std::collections::HashMap<String, focusdeck_core::types::WorkspaceDriftReport>,
+    ) {
+        if unread_l2.is_empty() {
+            surface_card(ui, p, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(ui, p, "✓ 零打扰", Tone::Success);
+                    ui.label(
+                        RichText::new("当前无待拍板 L2 交付卡；常驻管家在后台静默推进，完成后自动汇入此处等你拍板。")
+                            .color(p.fg_muted)
+                            .size(12.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if btn_secondary(ui, p, "+ 派发任务").clicked() {
+                            self.show_dispatch_modal = true;
+                        }
+                    });
+                });
+            });
+            return;
+        }
+
+        for item in unread_l2 {
+            ui.push_id(&item.id, |ui| {
+                surface_card(ui, p, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let tone = if item.high_stakes_blocked {
+                        Tone::Danger
+                    } else if item.budget_fuse_tripped {
+                        Tone::Warning
+                    } else if item.kind == "l5_proposal" {
+                        Tone::Purple
+                    } else {
+                        Tone::Orange
+                    };
+                    let label = if item.high_stakes_blocked {
+                        "高危红线"
+                    } else if item.budget_fuse_tripped {
+                        "预算熔断"
+                    } else if item.kind == "l5_proposal" {
+                        "L5 自进化"
+                    } else {
+                        "待拍板"
+                    };
+                    pill_badge(ui, p, label, tone);
+                    ui.label(RichText::new(&item.title).color(p.fg).strong().size(14.0));
+                });
+                if let Some(ref d) = item.diagnosis {
+                    ui.add_space(6.0);
+                    tinted_card(ui, p, Tone::Danger, |ui| {
+                        ui.label(
+                            RichText::new(format!("#{:02} · {} — {}", d.code, d.layer.label(), d.title))
+                                .color(p.danger_fg)
+                                .strong()
+                                .size(12.0),
+                        );
+                        ui.label(RichText::new(&d.one_click_cure).color(p.fg_muted).size(11.8));
+                    });
+                }
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(format!("l2_summary_scroll_{}", item.id))
+                    .max_height(190.0)
+                    .show(ui, |ui| {
+                        rich_markdown_block(ui, p, &item.summary);
+                    });
+
+                // F2 (FIG. 03): Live Workspace Drift Guard (W@v1 -> W@v2) & Dual Continuation Semantics
+                if let Some(dr) = drift_snap.get(&item.id) {
+                    if dr.drifted {
+                        ui.add_space(8.0);
+                        tinted_card(ui, p, Tone::Orange, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(ui, p, "文件漂移 W@v1 -> W@v2", Tone::Orange);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "暂停期间主干已变更 {} 个文件（{}），请选择续跑方式：",
+                                        dr.changed_files.len(),
+                                        dr.changed_files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                                    ))
+                                    .color(p.fg)
+                                    .size(11.6),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            let note_c = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
+                            ui.horizontal_wrapped(|ui| {
+                                if btn_secondary(ui, p, "隔离分支续跑 (W@v1)")
+                                    .on_hover_text("在 W@v1 隔离 Worktree 跑完再合并，绝不覆盖主干 W@v2 新改动")
+                                    .clicked()
+                                {
+                                    match self.orch.continue_outbox_with_semantics(&item.id, ContinueMode::ResumeIsolatedV1, &note_c) {
+                                        Ok(m) => {
+                                            self.set_toast(m);
+                                            self.bg_refresh_needed.store(true, Ordering::SeqCst);
+                                        }
+                                        Err(e) => self.set_toast(format!("续跑失败: {}", e)),
+                                    }
+                                }
+                                if btn_primary(ui, p, "重接最新主干 (W@v2)")
+                                    .on_hover_text("基于最新主干 W@v2 启动干净续跑，并自动注入 v1->v2 外部变更摘要")
+                                    .clicked()
+                                {
+                                    match self.orch.continue_outbox_with_semantics(&item.id, ContinueMode::AttachLatestV2, &note_c) {
+                                        Ok(m) => {
+                                            self.set_toast(m);
+                                            self.bg_refresh_needed.store(true, Ordering::SeqCst);
+                                        }
+                                        Err(e) => self.set_toast(format!("续跑失败: {}", e)),
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+                ui.add_space(8.0);
+
+                let mut note = self.outbox_notes.get(&item.id).cloned().unwrap_or_default();
+                let is_l5 = item.kind == "l5_proposal";
+                let approve_lbl = if is_l5 {
+                    "采纳提案"
+                } else if item.high_stakes_blocked {
+                    "确认安全放行并执行"
+                } else {
+                    "拍板放行"
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                    studio_text_input(ui, p, &mut note, "可选补充意见或返工指示...", false, 260.0);
+                    if btn_primary(ui, p, approve_lbl).clicked() {
+                        let oid = item.id.clone();
+                        let n_clone = note.clone();
+                        if item.high_stakes_blocked {
+                            match self.orch.act_outbox(&oid, "approve", &n_clone) {
+                                Ok(m) => {
+                                    self.set_toast(m);
+                                    self.bg_refresh_needed.store(true, Ordering::SeqCst);
+                                }
+                                Err(e) => self.set_toast(format!("放行失败: {}", e)),
+                            }
+                        } else {
+                            self.spawn_bg_io(
+                                ctx,
+                                Some("正在执行拍板放行与分支合并检查...".into()),
+                                true,
+                                move |orch| {
+                                    Some(match orch.act_outbox(&oid, "approve", &n_clone) {
+                                        Ok(m) => m,
+                                        Err(e) => format!("拍板失败: {}", e),
+                                    })
+                                },
+                            );
+                        }
+                    }
+                    if item.budget_fuse_tripped {
+                        if let Some(ref tid) = item.task_id {
+                            if btn_accent(ui, p, "扩容 +150k 续跑").clicked() {
+                                match self.orch.grant_budget(tid, 150_000) {
+                                    Ok(m) => {
+                                        let _ = self.orch.act_outbox(&item.id, "dismiss", "已扩容续跑");
+                                        self.set_toast(m);
+                                    }
+                                    Err(e) => self.set_toast(format!("扩容失败: {}", e)),
+                                }
+                            }
+                        }
+                    }
+                    if !is_l5 && !item.high_stakes_blocked && btn_tone(ui, p, "打回返工", Tone::Orange).clicked() {
+                        let reason = if note.trim().is_empty() { "按验真清单打回" } else { note.trim() };
+                        match self.orch.act_outbox(&item.id, "rework", reason) {
+                            Ok(m) => self.set_toast(m),
+                            Err(e) => self.set_toast(format!("打回返工失败: {}", e)),
+                        }
+                    }
+                    let dismiss_lbl = if is_l5 { "驳回提案" } else { "忽略止损" };
+                    if btn_ghost(ui, p, dismiss_lbl).clicked() {
+                        match self.orch.act_outbox(&item.id, "dismiss", &note) {
+                            Ok(m) => {
+                                self.set_toast(m);
+                                self.bg_refresh_needed.store(true, Ordering::SeqCst);
+                            }
+                            Err(e) => self.set_toast(format!("操作失败: {}", e)),
+                        }
+                    }
+                });
+                self.outbox_notes.insert(item.id.clone(), note);
+                });
+            });
+            ui.add_space(8.0);
+        }
     }
 
     pub(super) fn render_workers_view(&mut self, ui: &mut egui::Ui, p: &Palette, tasks: &[Task]) {
@@ -927,6 +1009,17 @@ impl FocusDeckApp {
                 );
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if t.status.is_active()
+                            && btn_tone(ui, p, "中止", Tone::Danger)
+                                .on_hover_text("安全中止该后台隔离 Worker")
+                                .clicked()
+                        {
+                            if self.orch.cancel_worker_task(&t.id) {
+                                self.set_toast(format!("已发送中止信号给后台任务「{}」", t.title));
+                            } else {
+                                self.set_toast("该任务未处于可中止运行态");
+                            }
+                        }
                         if btn_ghost(ui, p, "+ 为此会话预排下招").clicked() {
                             self.oracle_target_id = t.id.clone();
                             self.tab = MainTab::Cockpit;

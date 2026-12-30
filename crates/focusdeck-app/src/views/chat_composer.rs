@@ -977,71 +977,14 @@ impl FocusDeckApp {
                 });
 
             let bar_w = ui.available_width();
-            // 3. 1-Click Execution Parameters (adapt cleanly in narrow Split-View so controls NEVER overlap!)
+            // 3. Clean Restrained Execution Controls: Keep active PII visible + single `⋯` param menu;
+            //    full active parameters stay scannable at a glance on the bottom telemetry strip!
             let cur_effort = self.orch.reasoning_effort();
-            let eff_short = match cur_effort {
-                focusdeck_core::types::ReasoningEffort::Auto => "推理:自动",
-                focusdeck_core::types::ReasoningEffort::Low => "推理:低",
-                focusdeck_core::types::ReasoningEffort::Medium => "推理:中",
-                focusdeck_core::types::ReasoningEffort::High => "推理:高",
-            };
-            if bar_w > 340.0
-                && composer_quiet_pill(ui, p, eff_short, false, 10.6)
-                    .on_hover_text("点击切换推理深度（自动 / 低 / 中 / 高）")
-                    .clicked()
-            {
-                let next_eff = cur_effort.next();
-                let _ = self.orch.set_reasoning_effort(next_eff);
-                self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
-            }
-
             let cur_spec = self.orch.default_compute_spec();
-            let prof_short = match cur_spec.profile {
-                ComputeProfile::FsDirect => "L0直连",
-                ComputeProfile::LocalShell => "L1终端",
-                ComputeProfile::IsolatedWorktree => "L2隔离",
-                ComputeProfile::RemoteSshGpu => "L3远端",
-            };
-            if bar_w > 460.0
-                && composer_quiet_pill(ui, p, prof_short, false, 10.6)
-                    .on_hover_text("点击切换算力隔离档位（L0 文件直连 / L1 本机终端 / L2 Worktree 隔离 / L3 远端）")
-                    .clicked()
-            {
-                let next_prof = match cur_spec.profile {
-                    ComputeProfile::FsDirect => ComputeProfile::LocalShell,
-                    ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
-                    ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
-                    ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
-                };
-                let next_spec = ComputeSpec {
-                    profile: next_prof,
-                    remote_target: cur_spec.remote_target.clone(),
-                    ssh_jump_host: cur_spec.ssh_jump_host.clone(),
-                    gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
-                };
-                let _ = self.orch.set_default_compute_spec(&next_spec);
-                self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
-            }
-
             let cur_steps = self.orch.max_agent_steps();
-            if bar_w > 520.0
-                && composer_quiet_pill(ui, p, &format!("{}步", cur_steps), false, 10.6)
-                    .on_hover_text("点击切换每轮最大自主工具步数（15 / 25 / 40 / 60 步）")
-                    .clicked()
-            {
-                let next_steps = match cur_steps {
-                    0..=15 => 25,
-                    16..=25 => 40,
-                    26..=40 => 60,
-                    _ => 15,
-                };
-                let _ = self.orch.set_max_agent_steps(next_steps);
-                self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
-            }
-
             let pii_on = self.orch.pii_shield_enabled();
-            // Always surface active PII Shield (`脱敏●`) even in narrow split view (critical for Legal/Finance)!
-            if (pii_on || bar_w > 320.0)
+
+            if (pii_on || bar_w > 300.0)
                 && composer_quiet_pill(
                     ui,
                     p,
@@ -1055,51 +998,48 @@ impl FocusDeckApp {
                 self.open_exclusive_composer_popover("pii");
             }
 
-            // Compact overflow menu in split view so L0..L3 compute profile & max-steps remain 1-click reachable!
-            if bar_w <= 520.0 {
-                ui.menu_button(RichText::new("⋯").color(p.fg_muted).strong().size(11.6), |ui| {
-                    ui.label(RichText::new("执行参数").color(p.fg_subtle).size(10.4));
-                    if ui.button(format!("推理深度：{}（切换）", cur_effort.label())).clicked() {
-                        let next_eff = cur_effort.next();
-                        let _ = self.orch.set_reasoning_effort(next_eff);
-                        self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
-                        ui.close_menu();
-                    }
-                    if ui.button(format!("算力档位：{}（切换）", cur_spec.profile.label())).clicked() {
-                        let next_prof = match cur_spec.profile {
-                            ComputeProfile::FsDirect => ComputeProfile::LocalShell,
-                            ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
-                            ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
-                            ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
-                        };
-                        let next_spec = ComputeSpec {
-                            profile: next_prof,
-                            remote_target: cur_spec.remote_target.clone(),
-                            ssh_jump_host: cur_spec.ssh_jump_host.clone(),
-                            gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
-                        };
-                        let _ = self.orch.set_default_compute_spec(&next_spec);
-                        self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
-                        ui.close_menu();
-                    }
-                    if ui.button(format!("最大自主步数：{} 步（切换）", cur_steps)).clicked() {
-                        let next_steps = match cur_steps {
-                            0..=15 => 25,
-                            16..=25 => 40,
-                            26..=40 => 60,
-                            _ => 15,
-                        };
-                        let _ = self.orch.set_max_agent_steps(next_steps);
-                        self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
-                        ui.close_menu();
-                    }
-                    if !pii_on && bar_w <= 320.0 && ui.button("隐私脱敏护盾设置").clicked() {
-                        self.open_exclusive_composer_popover("pii");
-                        ui.close_menu();
-                    }
-                });
-                ui.add_space(4.0);
-            }
+            ui.menu_button(RichText::new("⋯").color(p.fg_muted).strong().size(11.6), |ui| {
+                ui.label(RichText::new("执行参数").color(p.fg_subtle).size(10.4));
+                if ui.button(format!("推理深度：{}（切换）", cur_effort.label())).clicked() {
+                    let next_eff = cur_effort.next();
+                    let _ = self.orch.set_reasoning_effort(next_eff);
+                    self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
+                    ui.close_menu();
+                }
+                if ui.button(format!("算力档位：{}（切换）", cur_spec.profile.label())).clicked() {
+                    let next_prof = match cur_spec.profile {
+                        ComputeProfile::FsDirect => ComputeProfile::LocalShell,
+                        ComputeProfile::LocalShell => ComputeProfile::IsolatedWorktree,
+                        ComputeProfile::IsolatedWorktree => ComputeProfile::RemoteSshGpu,
+                        ComputeProfile::RemoteSshGpu => ComputeProfile::FsDirect,
+                    };
+                    let next_spec = ComputeSpec {
+                        profile: next_prof,
+                        remote_target: cur_spec.remote_target.clone(),
+                        ssh_jump_host: cur_spec.ssh_jump_host.clone(),
+                        gpu_required: next_prof == ComputeProfile::RemoteSshGpu,
+                    };
+                    let _ = self.orch.set_default_compute_spec(&next_spec);
+                    self.set_toast(format!("算力档位已切换为：{}", next_prof.label()));
+                    ui.close_menu();
+                }
+                if ui.button(format!("最大自主步数：{} 步（切换）", cur_steps)).clicked() {
+                    let next_steps = match cur_steps {
+                        0..=15 => 25,
+                        16..=25 => 40,
+                        26..=40 => 60,
+                        _ => 15,
+                    };
+                    let _ = self.orch.set_max_agent_steps(next_steps);
+                    self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
+                    ui.close_menu();
+                }
+                if !pii_on && bar_w <= 300.0 && ui.button("隐私脱敏护盾设置").clicked() {
+                    self.open_exclusive_composer_popover("pii");
+                    ui.close_menu();
+                }
+            });
+            ui.add_space(4.0);
 
             // 4. Right-Aligned Actions: Send/Stop · Mode · Lens · Dynamic Domain Vocab
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1276,7 +1216,7 @@ impl FocusDeckApp {
                         .size(10.4),
                 );
             }
-            if spd.last_completion_tokens > 0 && ui.available_width() > 140.0 {
+            if spd.last_completion_tokens > 0 && ui.available_width() > 200.0 {
                 ui.label(RichText::new("·").color(p.border_strong).size(10.4));
                 ui.label(
                     RichText::new(format!(
@@ -1287,6 +1227,26 @@ impl FocusDeckApp {
                     .monospace()
                     .color(p.fg_subtle)
                     .size(10.4),
+                );
+            }
+            if ui.available_width() > 220.0 {
+                let eff_s = match self.orch.reasoning_effort() {
+                    focusdeck_core::types::ReasoningEffort::Auto => "推理:自动",
+                    focusdeck_core::types::ReasoningEffort::Low => "推理:低",
+                    focusdeck_core::types::ReasoningEffort::Medium => "推理:中",
+                    focusdeck_core::types::ReasoningEffort::High => "推理:高",
+                };
+                let prof_s = match self.orch.default_compute_spec().profile {
+                    ComputeProfile::FsDirect => "L0直连",
+                    ComputeProfile::LocalShell => "L1终端",
+                    ComputeProfile::IsolatedWorktree => "L2隔离",
+                    ComputeProfile::RemoteSshGpu => "L3远端",
+                };
+                ui.label(RichText::new("·").color(p.border_strong).size(10.4));
+                ui.label(
+                    RichText::new(format!("{} · {} · {}步", eff_s, prof_s, self.orch.max_agent_steps()))
+                        .color(p.fg_subtle)
+                        .size(10.2),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

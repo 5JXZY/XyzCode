@@ -3,8 +3,8 @@
 use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, hairline_divider,
-    chrome_pane_tab, pill_badge, studio_text_input, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_primary_kbd, btn_secondary, chrome_pane_tab,
+    hairline_divider, pill_badge, studio_text_input, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::types::{provider_presets, Task, COORDINATOR_SESSION_ID};
@@ -565,12 +565,39 @@ impl FocusDeckApp {
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("直接输入你的想法，或点选下方入口快速起步 · 按 Ctrl+P 随时呼出全部能力")
+                                    RichText::new("直接说出想法，或点下方入口快速起步")
                                         .color(p.fg_muted)
                                         .size(12.2),
                                 );
+                                ui.add_space(10.0);
+                                // Quiet 1-line Steward & Profession Status Pill (at-a-glance clarity!)
+                                let cur_prof = self.orch.resolved_profession();
+                                let mode_zh = if self.orch.mode() == focusdeck_core::types::InteractionMode::Steward {
+                                    "常驻管家"
+                                } else {
+                                    "单线直聊"
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.add_space(((col_w - 280.0).max(0.0)) * 0.5);
+                                    if btn_ghost(ui, p, &format!("{} · {}", mode_zh, cur_prof.name))
+                                        .on_hover_text("点击切换 27 种职业场景与工作台")
+                                        .clicked()
+                                    {
+                                        self.show_intent_launchpad = true;
+                                    }
+                                    if l2_count > 0 {
+                                        if btn_accent(ui, p, &format!("● {} 项待拍板 →", l2_count))
+                                            .on_hover_text("前往专注拍板台集中验收交付")
+                                            .clicked()
+                                        {
+                                            self.tab = MainTab::Cockpit;
+                                        }
+                                    } else {
+                                        pill_badge(ui, p, "零待拍板", Tone::Success);
+                                    }
+                                });
                             });
-                            ui.add_space(24.0);
+                            ui.add_space(20.0);
 
                             // 3 Equal-Height Calm Starter Cards
                             let starters = [
@@ -586,7 +613,7 @@ impl FocusDeckApp {
                                 ),
                                 (
                                     "★ 切换职业场景",
-                                    "按研发 / 法务 / 导演 / 金融等 26 场景自适应",
+                                    "27 种职业自适应 · 含 AI 视频 / 研发 / 法务",
                                     "starter_intent",
                                 ),
                             ];
