@@ -109,7 +109,10 @@ pub(super) fn resolve_npm_cmd_node_target(cmd_path: &Path) -> Option<(PathBuf, P
             let rel = after[..end].trim_start_matches(['\\', '/']);
             let low_rel = rel.to_ascii_lowercase();
             if low_rel.ends_with(".js") || low_rel.ends_with(".mjs") || low_rel.ends_with(".cjs") {
-                let script = dir.join(rel.replace('/', "\\"));
+                let mut script = dir.to_path_buf();
+                for seg in rel.split(['\\', '/']).filter(|s| !s.is_empty()) {
+                    script.push(seg);
+                }
                 if script.is_file() {
                     let local_node = dir.join("node.exe");
                     let node_bin = if local_node.is_file() {

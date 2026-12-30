@@ -1014,22 +1014,34 @@ fn test_live_browser_shell_timeout_and_desktop_operations() {
     drop(srv);
 
     // 2. Live Shell timeout kill + secret stripping + guardrail block
-    let ok_sh = execute_sandboxed_shell_with_timeout(&ws, "Write-Output 'CMD_OK_99'", true, 10);
+    let echo_cmd = if cfg!(target_os = "windows") {
+        "Write-Output 'CMD_OK_99'"
+    } else {
+        "echo 'CMD_OK_99'"
+    };
+    let ok_sh = execute_sandboxed_shell_with_timeout(&ws, echo_cmd, true, 10);
     assert!(ok_sh.ok && ok_sh.raw_output_for_human.contains("CMD_OK_99"));
 
     let blk_sh = execute_sandboxed_shell_with_timeout(&ws, "git push --force origin main", true, 5);
     assert!(blk_sh.blocked_high_stakes.is_some());
 
-    let to_sh = execute_sandboxed_shell_with_timeout(&ws, "Start-Sleep -Seconds 8", true, 1);
+    let sleep_cmd = if cfg!(target_os = "windows") {
+        "Start-Sleep -Seconds 8"
+    } else {
+        "sleep 8"
+    };
+    let to_sh = execute_sandboxed_shell_with_timeout(&ws, sleep_cmd, true, 1);
     assert!(!to_sh.ok && to_sh.summary.contains("超时强杀"));
 
-    // 3. Live Desktop windows + dry_run click + dangerous hotkey guardrail
-    let wins = run_desktop_windows();
-    assert!(wins.ok);
-    let dry = run_desktop_action(&json!({ "action": "click", "x": 120, "y": 240, "dry_run": true }), true);
-    assert!(dry.ok);
-    let blk_hk = run_desktop_action(&json!({ "action": "hotkey", "keys": "Alt+F4" }), true);
-    assert!(blk_hk.blocked_high_stakes.is_some());
+    // 3. Live Desktop windows + dry_run click + dangerous hotkey guardrail (Windows native GUI)
+    if cfg!(target_os = "windows") {
+        let wins = run_desktop_windows();
+        assert!(wins.ok);
+        let dry = run_desktop_action(&json!({ "action": "click", "x": 120, "y": 240, "dry_run": true }), true);
+        assert!(dry.ok);
+        let blk_hk = run_desktop_action(&json!({ "action": "hotkey", "keys": "Alt+F4" }), true);
+        assert!(blk_hk.blocked_high_stakes.is_some());
+    }
 
     let _ = fs::remove_dir_all(&ws);
 }
@@ -3384,10 +3396,12 @@ fn test_v23_seven_dimension_stress_and_hardening() {
     assert_eq!(translate_hotkey_to_sendkeys("ctrl+shift+p"), "^+p");
     assert_eq!(translate_hotkey_to_sendkeys("alt+tab"), "%{TAB}");
     assert_eq!(translate_hotkey_to_sendkeys("enter"), "{ENTER}");
-    let dt_cn = run_desktop_action(&json!({"action": "type", "text": "中文多行\n测试输入", "dry_run": true}), true);
-    assert!(dt_cn.ok);
-    let dt_blk = run_desktop_action(&json!({"action": "hotkey", "keys": "Alt+F4"}), true);
-    assert!(!dt_blk.ok && dt_blk.blocked_high_stakes.is_some());
+    if cfg!(target_os = "windows") {
+        let dt_cn = run_desktop_action(&json!({"action": "type", "text": "中文多行\n测试输入", "dry_run": true}), true);
+        assert!(dt_cn.ok);
+        let dt_blk = run_desktop_action(&json!({"action": "hotkey", "keys": "Alt+F4"}), true);
+        assert!(!dt_blk.ok && dt_blk.blocked_high_stakes.is_some());
+    }
 
     // 5. Thinking Speed / Pre-Turn DB Latency: Batch ledger hit bump + O(1) count_messages
     let mut rule_ids = Vec::new();
@@ -6286,34 +6300,65 @@ fn test_v35_steward_cockpit_l2_full_lifecycle_e2e() {
     Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
     Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output().unwrap();
 
-    // 2. Start a real local mock OpenAI-compatible HTTP server so Steward Worker runs for real!
+    // 2. Start a real local mock OpenAI-compatible HTTP server (fully drains POST body so Windows never sends TCP RST!)
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
+        use std::io::{Read, Write};
         for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 4096];
-            let _ = std::io::Read::read(&mut stream, &mut buf);
-            let body = serde_json::json!({
-                "id": "chatcmpl-steward-e2e",
-                "object": "chat.completion",
-                "choices": [{
-                    "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": "已完成隔离检查与最小修复，全部验收标准通过。"
-                    },
-                    "finish_reason": "stop"
-                }],
-                "usage": { "prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165 }
-            })
-            .to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                let mut req_bytes = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            req_bytes.extend_from_slice(&tmp[..n]);
+                            if expected_total.is_none() {
+                                if let Some(hdr_end) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    let hdr_str = String::from_utf8_lossy(&req_bytes[..hdr_end]).to_ascii_lowercase();
+                                    let cl = hdr_str
+                                        .lines()
+                                        .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                                        .unwrap_or(0);
+                                    expected_total = Some(hdr_end + 4 + cl);
+                                }
+                            }
+                            if let Some(tot) = expected_total {
+                                if req_bytes.len() >= tot {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let body = serde_json::json!({
+                    "id": "chatcmpl-steward-e2e",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "已完成隔离检查与最小修复，全部验收标准通过。"
+                        },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165 }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            });
         }
     });
 
