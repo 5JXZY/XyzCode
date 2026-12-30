@@ -106,6 +106,17 @@ pub struct TerminalBlock {
     pub created_at: String,
 }
 
+/// 15-second Undo Safety Net record captured immediately before an L2 Worktree merge.
+#[derive(Debug, Clone)]
+pub struct L2MergeUndoRecord {
+    pub outbox_id: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub repo_cwd: PathBuf,
+    pub prev_head: String,
+    pub merged_at: std::time::Instant,
+}
+
 pub struct FocusOrchestrator {
     pub state_dir: PathBuf,
     pub store: Arc<FocusStore>,
@@ -146,6 +157,8 @@ pub struct FocusOrchestrator {
     pub last_recall_trace: Mutex<Option<SearchTrace>>,
     /// v3.1: Cumulative count of historical Dead-Ends intercepted before rework!
     pub total_dead_end_intercepts: AtomicU64,
+    /// v3.5: 15-second Undo Safety Net for the most recent L2 Worktree merge.
+    pub last_l2_merge_undo: Mutex<Option<L2MergeUndoRecord>>,
 }
 
 impl FocusOrchestrator {
@@ -244,6 +257,7 @@ impl FocusOrchestrator {
             moodboard_images: Mutex::new(Vec::new()),
             last_recall_trace: Mutex::new(None),
             total_dead_end_intercepts: AtomicU64::new(0),
+            last_l2_merge_undo: Mutex::new(None),
         });
         // Non-punitive 48h warm return + real-world holiday/anniversary check
         let mut comp_st = orch.companion_state();
@@ -433,6 +447,27 @@ impl FocusOrchestrator {
         target.updated_at = Utc::now().to_rfc3339();
         self.store.upsert_provider(&target)?;
         Ok(target)
+    }
+
+    /// Zero-network startup probe returning ready local model sources: `(source_kind, label)`
+    /// (`"env"` for detected API key env vars, `"cli"` for installed local CLI engines).
+    pub fn detect_ready_startup_sources(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let presets = provider_presets();
+        for (kind, var_name, _key) in detect_env_provider_keys() {
+            let name = presets
+                .iter()
+                .find(|p| p.kind == kind)
+                .map(|p| p.name)
+                .unwrap_or("API");
+            out.push(("env".into(), format!("{} ({})", name, var_name)));
+        }
+        if let Ok(drivers) = self.cli_drivers.lock() {
+            for d in drivers.iter().filter(|d| d.installed) {
+                out.push((format!("cli:{}", d.id), d.name.clone()));
+            }
+        }
+        out
     }
 
     /// Scans local environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.) and imports them cleanly.
@@ -1221,6 +1256,138 @@ impl FocusOrchestrator {
             .rev()
             .find(|m| m.role == "user")
             .map(|m| m.content)
+    }
+
+    /// v3.5: Finds the exact user prompt that preceded a specific assistant turn (so clicking `↻ 重答`
+    /// on any historical assistant reply regenerates THAT turn instead of mistakenly re-running the latest turn).
+    pub fn prompt_for_assistant_turn(&self, assistant_turn: u32) -> Option<String> {
+        let msgs = self.store.list_messages(COORDINATOR_SESSION_ID, false, 160);
+        msgs.iter()
+            .rev()
+            .find(|m| m.role == "user" && m.turn <= assistant_turn)
+            .map(|m| m.content.clone())
+            .or_else(|| self.last_user_prompt())
+    }
+
+    /// v3.5: Exports a clean, executive-ready briefing (Markdown or standalone styled HTML)
+    /// filtering out raw tool JSON / reasoning noise, saved to `<workspace>/.xyzcode/reports/`.
+    pub fn export_clean_executive_report(
+        &self,
+        up_to_msg_id: Option<&str>,
+        as_html: bool,
+    ) -> Result<PathBuf, String> {
+        let all = self.store.list_messages(COORDINATOR_SESSION_ID, false, 120);
+        let mut selected: Vec<&ChatMessage> = Vec::new();
+        for m in &all {
+            if m.id == "msg_welcome_0" {
+                continue;
+            }
+            selected.push(m);
+            if up_to_msg_id == Some(m.id.as_str()) {
+                break;
+            }
+        }
+        if selected.is_empty() {
+            return Err("当前尚无可供导出的正式对话内容".into());
+        }
+        let prof = self.resolved_profession();
+        let now_str = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let out_dir = self.workspace_dir().join(".xyzcode").join("reports");
+        std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建导出目录失败: {}", e))?;
+
+        let last_assistant = selected
+            .iter()
+            .rev()
+            .find(|m| m.role != "user")
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        let tool_verified_cnt: usize = selected.iter().map(|m| m.tool_calls.len()).sum();
+
+        let mut md = String::new();
+        md.push_str(&format!("# XyzCode 交付汇报稿 · {}\n\n", prof.name));
+        md.push_str(&format!(
+            "> 生成时间：{} ｜ 工作区：`{}` ｜ 核验工具步数：{}\n\n",
+            now_str,
+            self.workspace_dir().display(),
+            tool_verified_cnt
+        ));
+        if !last_assistant.trim().is_empty() {
+            let lead: String = last_assistant
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .take(4)
+                .collect::<Vec<_>>()
+                .join("\n");
+            md.push_str("## 核心结论摘录\n\n");
+            md.push_str(&lead);
+            md.push_str("\n\n---\n\n");
+        }
+        md.push_str("## 完整交付记录\n\n");
+        for m in &selected {
+            if m.role == "user" {
+                md.push_str(&format!("### 需求指令（Turn #{}）\n\n{}\n\n", m.turn, m.content.trim()));
+            } else {
+                let model = m.model_label.as_deref().unwrap_or("XyzCode");
+                md.push_str(&format!("### 交付方案（{} · Turn #{}）\n\n{}\n\n", model, m.turn, m.content.trim()));
+                if !m.tool_calls.is_empty() {
+                    let ok_n = m.tool_calls.iter().filter(|t| t.status == "done").count();
+                    md.push_str(&format!(
+                        "_本轮已通过 {} / {} 项实机工具核验。_\n\n",
+                        ok_n,
+                        m.tool_calls.len()
+                    ));
+                }
+            }
+        }
+
+        if !as_html {
+            let path = out_dir.join(format!("xyzcode-report-{}.md", stamp));
+            std::fs::write(&path, md).map_err(|e| format!("写入 Markdown 报告失败: {}", e))?;
+            return Ok(path);
+        }
+
+        let esc = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        let mut sections = String::new();
+        for m in &selected {
+            let is_user = m.role == "user";
+            let role_lbl = if is_user {
+                format!("需求指令 · Turn #{}", m.turn)
+            } else {
+                format!("交付方案 · {} · Turn #{}", m.model_label.as_deref().unwrap_or("XyzCode"), m.turn)
+            };
+            let cls = if is_user { "card user" } else { "card assistant" };
+            sections.push_str(&format!(
+                "<section class=\"{}\"><div class=\"meta\">{}</div><pre class=\"body\">{}</pre></section>\n",
+                cls,
+                esc(&role_lbl),
+                esc(m.content.trim())
+            ));
+        }
+        let html = format!(
+            "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>XyzCode 交付汇报稿 · {}</title>\
+<style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:36px 20px;line-height:1.65}}\
+.wrap{{max-width:860px;margin:0 auto}}.hdr{{border-bottom:1px solid #e2e8f0;padding-bottom:16px;margin-bottom:24px}}\
+.hdr h1{{margin:0 0 6px;font-size:24px}}.hdr p{{margin:0;color:#64748b;font-size:13px}}\
+.card{{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px 20px;margin-bottom:14px}}\
+.card.user{{background:#f1f5f9}}.meta{{font-size:12px;font-weight:600;color:#0d9488;margin-bottom:8px}}\
+.body{{margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:14px}}</style></head>\
+<body><div class=\"wrap\"><header class=\"hdr\"><h1>XyzCode 交付汇报稿 · {}</h1>\
+<p>生成时间：{} ｜ 工作区：{} ｜ 实机核验步数：{}</p></header>{}</div></body></html>",
+            esc(&prof.name),
+            esc(&prof.name),
+            esc(&now_str),
+            esc(&self.workspace_dir().display().to_string()),
+            tool_verified_cnt,
+            sections
+        );
+        let path = out_dir.join(format!("xyzcode-report-{}.html", stamp));
+        std::fs::write(&path, html).map_err(|e| format!("写入 HTML 报告失败: {}", e))?;
+        Ok(path)
     }
 
     // =========================================================================

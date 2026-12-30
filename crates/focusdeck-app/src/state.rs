@@ -87,15 +87,20 @@ pub(crate) struct FocusDeckApp {
     pub(crate) cmd_palette_just_opened: bool,
     pub(crate) toast: Arc<Mutex<Option<String>>>,
 
-    // Onboarding
+    // Onboarding & Zero-Friction Auto-Detect
     pub(crate) show_byok_quick_form: bool,
     pub(crate) ob_preset_idx: usize,
     pub(crate) ob_api_key: String,
+    pub(crate) pending_send_after_key: Option<String>,
+    pub(crate) startup_ready_sources: Vec<(String, String)>,
 
     // Chat state
     pub(crate) chat_input: String,
     pub(crate) last_saved_draft: String,
     pub(crate) show_archived_chat: bool,
+    pub(crate) chat_scroll_pinned_bottom: bool,
+    pub(crate) editing_user_msg_id: Option<String>,
+    pub(crate) editing_user_msg_draft: String,
     pub(crate) expanded_thinking_msgs: HashSet<String>,
     pub(crate) expanded_tool_calls: HashSet<String>,
     pub(crate) selected_cli: String,
@@ -312,6 +317,11 @@ pub(crate) struct FocusDeckApp {
     pub(crate) cockpit_cache_at: Option<std::time::Instant>,
     pub(crate) cockpit_arena_cache: Arc<Mutex<HashMap<String, focusdeck_core::arena::ArenaLiveMetrics>>>,
     pub(crate) cockpit_drift_cache: Arc<Mutex<HashMap<String, focusdeck_core::types::WorkspaceDriftReport>>>,
+    pub(crate) cockpit_l2_diff_open: HashSet<String>,
+    pub(crate) cockpit_l2_diff_cache: Arc<Mutex<HashMap<String, Vec<FileDiff>>>>,
+    pub(crate) cockpit_l2_diff_loading: Arc<Mutex<HashSet<String>>>,
+    pub(crate) cockpit_selected_l2_idx: usize,
+    pub(crate) cockpit_focus_note_id: Option<String>,
 
     // Workflow form
     pub(crate) wf_domain_filter: Option<focusdeck_core::professions::ProfessionDomain>,
@@ -803,6 +813,43 @@ impl FocusDeckApp {
         let presets = provider_presets();
         let first = &presets[0];
         let specs = all_channel_specs();
+        let startup_ready_sources = orch.detect_ready_startup_sources();
+        let snap_cockpit_diff = std::env::var("FOCUSDECK_SNAPSHOT_COCKPIT_DIFF").ok().as_deref() == Some("1");
+        let mut init_l2_diff_open = HashSet::new();
+        let mut init_l2_diff_map: HashMap<String, Vec<FileDiff>> = HashMap::new();
+        if snap_cockpit_l2 && snap_cockpit_diff {
+            use focusdeck_core::git::DiffLine;
+            init_l2_diff_open.insert("l2_demo_1".into());
+            init_l2_diff_map.insert(
+                "l2_demo_1".into(),
+                vec![
+                    FileDiff {
+                        path: "crates/focusdeck-core/src/store.rs".into(),
+                        status: "M".into(),
+                        additions: 14,
+                        deletions: 6,
+                        lines: vec![
+                            DiffLine { kind: '@', text: "@@ -42,8 +42,14 @@ impl FocusStore {".into() },
+                            DiffLine { kind: '-', text: "-        let conn = self.conn.lock().unwrap();".into() },
+                            DiffLine { kind: '+', text: "+        let conn = self.lock_conn(); // Poison-resilient RAII helper".into() },
+                            DiffLine { kind: ' ', text: "         conn.execute(\"BEGIN IMMEDIATE\", [])?;".into() },
+                            DiffLine { kind: '+', text: "+        let _guard = TxRollbackGuard::new(&conn);".into() },
+                        ],
+                    },
+                    FileDiff {
+                        path: "crates/focusdeck-core/src/tests.rs".into(),
+                        status: "M".into(),
+                        additions: 28,
+                        deletions: 0,
+                        lines: vec![
+                            DiffLine { kind: '@', text: "@@ -5710,0 +5711,28 @@ fn test_store_poison_recovery() {".into() },
+                            DiffLine { kind: '+', text: "+    let store = FocusStore::open_in_memory().expect(\"mem db\");".into() },
+                            DiffLine { kind: '+', text: "+    assert_eq!(store.list_tasks().len(), 0);".into() },
+                        ],
+                    },
+                ],
+            );
+        }
 
         Self {
             rt,
@@ -836,6 +883,8 @@ impl FocusDeckApp {
             show_byok_quick_form: false,
             ob_preset_idx: 0,
             ob_api_key: String::new(),
+            pending_send_after_key: None,
+            startup_ready_sources,
             chat_input: if snap_vocab_upgrade {
                 "帮我做一个好看的页面，带个弹窗能筛选列表和切换导航".into()
             } else {
@@ -843,6 +892,9 @@ impl FocusDeckApp {
             },
             last_saved_draft: saved_draft,
             show_archived_chat: false,
+            chat_scroll_pinned_bottom: true,
+            editing_user_msg_id: None,
+            editing_user_msg_draft: String::new(),
             expanded_thinking_msgs: HashSet::new(),
             expanded_tool_calls: HashSet::new(),
             selected_cli: String::new(),
@@ -1051,6 +1103,11 @@ impl FocusDeckApp {
             cockpit_cache_at: None,
             cockpit_arena_cache: Arc::new(Mutex::new(HashMap::new())),
             cockpit_drift_cache: Arc::new(Mutex::new(HashMap::new())),
+            cockpit_l2_diff_open: init_l2_diff_open,
+            cockpit_l2_diff_cache: Arc::new(Mutex::new(init_l2_diff_map)),
+            cockpit_l2_diff_loading: Arc::new(Mutex::new(HashSet::new())),
+            cockpit_selected_l2_idx: 0,
+            cockpit_focus_note_id: None,
             wf_domain_filter: None,
             wf_title: String::new(),
             wf_prompt: String::new(),

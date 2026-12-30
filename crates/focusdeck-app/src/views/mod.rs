@@ -6,6 +6,7 @@ mod chat_composer;
 mod chat_messages;
 mod chat_terminal;
 mod cockpit;
+mod cockpit_l2;
 mod cognitive_lenses_ui;
 mod diff;
 mod domain_vocab_ui;
@@ -444,6 +445,51 @@ impl eframe::App for FocusDeckApp {
                 egui::FontId::proportional(12.2),
                 p.fg,
             );
+        }
+
+        // v3.5: 15-second Undo Safety Net floating pill after an L2 Worktree merge
+        if let Some((undo_title, rem_secs)) = self.orch.active_l2_merge_undo() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            egui::Area::new(egui::Id::new("xyzcode_l2_undo_bar"))
+                .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(CornerRadius::same(12))
+                        .stroke(Stroke::new(1.2_f32, p.orange))
+                        .inner_margin(Margin::symmetric(14, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                pill_badge(ui, &p, &format!("{}s 可反悔", rem_secs), Tone::Orange);
+                                ui.label(
+                                    egui::RichText::new(format!("已拍板合并「{}」", undo_title))
+                                        .color(p.fg)
+                                        .strong()
+                                        .size(11.8),
+                                );
+                                if btn_secondary(ui, &p, "↺ 撤销本次合并").clicked() {
+                                    self.spawn_bg_io(
+                                        ctx,
+                                        Some("正在安全回滚刚才的 L2 合并…".into()),
+                                        true,
+                                        |orch| {
+                                            Some(match orch.undo_last_l2_merge() {
+                                                Ok(m) => m,
+                                                Err(e) => format!("撤销失败: {}", e),
+                                            })
+                                        },
+                                    );
+                                }
+                                if btn_ghost(ui, &p, "×").clicked() {
+                                    if let Ok(mut slot) = self.orch.last_l2_merge_undo.lock() {
+                                        *slot = None;
+                                    }
+                                }
+                            });
+                        });
+                });
         }
 
         // Floating Bottom-Right Toast with Automatic 4.2s Auto-Dismiss (never stays stuck!)

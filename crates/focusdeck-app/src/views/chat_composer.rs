@@ -1096,7 +1096,16 @@ impl FocusDeckApp {
                             text = "请分析这张图片的内容并指出关键问题或可执行建议。".into();
                         }
                         if !self.try_run_slash_command(&text, ctx) {
-                            self.send_chat_async(text, ctx);
+                            if all_provs.is_empty() && self.selected_cli.is_empty() {
+                                // Zero-Friction Draft Preservation: keep prompt & open quick-connect form!
+                                self.pending_send_after_key = Some(text.clone());
+                                self.chat_input = text;
+                                self.show_byok_quick_form = true;
+                                self.set_toast("已暂存你的问题，填入 API Key 或启用本机模型后将自动发出");
+                            } else {
+                                self.chat_scroll_pinned_bottom = true;
+                                self.send_chat_async(text, ctx);
+                            }
                         }
                     }
                 }

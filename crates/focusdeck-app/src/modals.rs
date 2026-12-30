@@ -364,7 +364,7 @@ impl FocusDeckApp {
                         ui,
                         p,
                         &mut self.cmd_palette_query,
-                        "输入命令或关键词筛选... (↑↓ 选择 · Enter 执行 · Esc 关闭)",
+                        "输入中文、英文或拼音首字母（如 pb 拍板 / key 模型 / sp 职业 / hb 汇报）...",
                         false,
                         (ui.available_width() - 48.0).max(200.0),
                     );
@@ -381,64 +381,69 @@ impl FocusDeckApp {
                 ui.add_space(6.0);
 
                 let q = self.cmd_palette_query.trim().to_lowercase();
-                let all_commands: Vec<(&str, &str, &str)> = vec![
-                    ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K"),
-                    ("open_arena", "发起双模型同题赛马 Arena（双 Worktree 并发对比）", "/arena"),
-                    ("gen_pr", "生成结构化 AI PR 摘要 / 一键调用 gh 提 PR", "/pr"),
-                    ("open_repomap", "生成并预览纯 Rust 零依赖 RepoMap 仓库代码骨架", "/repomap"),
-                    ("scan_rules", "扫描仓库原生规则 (AGENTS.md / .cursorrules / Glob)", "/rules"),
-                    ("toggle_side", "开关零污染临时旁白抽屉 (/side)", "/side"),
-                    ("new_part", "开启新对话分节（保留 FTS5 原文与 70/30 记忆）", "/new-part"),
-                    ("cycle_float_pet", "切换右下角悬浮电子宠物（桌面悬浮 ↔ 窗内 ↔ 关闭）", "FLOAT"),
-                    ("new_worktree", "新建隔离 Git Worktree 分支（支持 Setup 脚本）", "+ 分支"),
-                    ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Ctrl J"),
-                    ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Ctrl \\"),
-                    ("toggle_sidebar", "展开 / 收起左侧 Agents & Projects 边栏", "Ctrl B"),
-                    ("fork_latest", "F1 原子分叉当前 Turn + 隔离 Worktree", "/fork"),
-                    ("flat_gc", "F5 执行隐式检查点扁平 GC 瘦身", "/gc"),
-                    ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "/compact"),
-                    ("l5_evolve", "运行 L5 护栏自进化分析", "/evolve"),
-                    ("digest", "生成零 Token 工作日报", "/digest"),
-                    ("export_settings", "导出无密便携配置 (settings.json)", "JSON"),
-                    ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode"),
-                    ("toggle_theme", "切换明暗主题：晴空瓷白 ↔ 星夜冰川（含双主题徽标）", "/theme"),
-                    ("open_cockpit", "打开专注拍板台与任务预言机", "Ctrl 2"),
-                    ("open_workers", "打开后台隔离任务池", "Ctrl 7"),
-                    ("open_goldmines", "打开质量与安全体检", "AUDIT"),
-                    ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 3"),
-                    ("open_brain", "打开长期记忆认识论大脑", "/brain"),
-                    ("open_workflows", "打开职业场景与自定义工作流", "Ctrl 8"),
-                    ("open_intent", "打开全职业读心启动台「你想做什么？」", "/intent"),
-                    ("open_review", "运行混合精准审阅与行为影响简报", "/review"),
-                    ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 4"),
-                    ("open_github_radar", "打开 GitHub PR/Issue 智能防漏雷达", "RADAR"),
-                    ("open_providers", "打开模型与本机 CLI 配置", "Ctrl 5"),
-                    ("open_plugins", "打开全生态插件市场（兼容 MCP / plugin.json / SKILL.md / VSIX）", "Ctrl 6"),
-                    ("open_vocab", "打开当前职业行家积木与参考辞典（组件/条款/镜头/参考系）", "/vocab"),
-                    ("open_lenses", "打开 9 大思维法与个人复利手册", "/lens"),
-                    ("lens_first_principles", "启用思维透镜：第一性原理（复现找根因）", "/第一性"),
-                    ("lens_feynman", "启用思维透镜：费曼学习法（大白话讲透）", "/费曼"),
-                    ("lens_occams_razor", "启用思维透镜：奥卡姆剃刀（精简去冗余）", "/奥卡姆"),
-                    ("wellness_break", "起身活动一下（重置专注计时 + 宠物暖心 XP）", "REST"),
-                    ("wellness_open", "打开贴心作息与健康守护设置", "CARE"),
-                    ("open_gateway", "打开安全保险箱 · 能力包 · 本地网关与远端配对", "Ctrl 9"),
-                    ("open_pet", "打开典藏数码蛋孵化殿与宠物伙伴", "PET"),
-                    ("open_pet_metaverse", "进入数码蛋元宇宙广场（漫游 · 建造 · 讨伐 · 串门）", "META"),
-                    ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX"),
-                    ("open_pet_studio", "打开工坊软装、随身配饰与盲盒礼盒", "DECOR"),
-                    ("open_pet_pasture", "打开 3 宠牧场、抛球解压、小黄鸭排错与技能", "PASTURE"),
-                    ("open_pet_recipes", "打开 12 条奇遇配方与离线联展分享", "JOGRESS"),
-                    ("hatch_pet", "破壳孵化当前数码蛋", "HATCH"),
+                // (id, label, tag, pinyin_initials_and_aliases)
+                let all_commands: Vec<(&str, &str, &str, &str)> = vec![
+                    ("open_cockpit", "打开专注拍板台与任务预言机", "Ctrl 2", "pb pbt zzpb l2 approve cockpit"),
+                    ("dispatch", "派发后台隔离 Worker 任务", "Ctrl K", "pf rw pfrw worker task"),
+                    ("export_report_md", "导出纯净交付汇报稿 (Markdown)", "REPORT", "hb bg dc dchb report export md"),
+                    ("export_report_html", "导出精美独立汇报稿 (HTML)", "HTML", "hb bg dc html report export"),
+                    ("open_arena", "发起双模型同题赛马 Arena（双 Worktree 并发对比）", "/arena", "sm arena race"),
+                    ("gen_pr", "生成结构化 AI PR 摘要 / 一键调用 gh 提 PR", "/pr", "pr gh pull"),
+                    ("open_repomap", "生成并预览纯 Rust 零依赖 RepoMap 仓库代码骨架", "/repomap", "gj repomap map"),
+                    ("scan_rules", "扫描仓库原生规则 (AGENTS.md / .cursorrules / Glob)", "/rules", "gz rules"),
+                    ("toggle_side", "开关零污染临时旁白抽屉 (/side)", "/side", "pw side btw"),
+                    ("new_part", "开启新对话分节（保留 FTS5 原文与 70/30 记忆）", "/new-part", "fj xfj newpart"),
+                    ("cycle_float_pet", "切换右下角悬浮电子宠物（桌面悬浮 ↔ 窗内 ↔ 关闭）", "FLOAT", "xf cw dan pet float"),
+                    ("new_worktree", "新建隔离 Git Worktree 分支（支持 Setup 脚本）", "+ 分支", "fz wt worktree branch"),
+                    ("toggle_term", "切换左侧窗格：对话 Chat ↔ 原生终端", "Ctrl J", "zd term terminal"),
+                    ("toggle_diff", "展开 / 收起 All Changes 语法着色 Diff 分屏", "Ctrl \\", "fp diff changes"),
+                    ("toggle_sidebar", "展开 / 收起左侧 Agents & Projects 边栏", "Ctrl B", "cbl sidebar"),
+                    ("fork_latest", "F1 原子分叉当前 Turn + 隔离 Worktree", "/fork", "fh fc fork"),
+                    ("flat_gc", "F5 执行隐式检查点扁平 GC 瘦身", "/gc", "gc jcd checkpoint"),
+                    ("soft_compact", "执行 0.6E 热缓软压（FTS5 原文永存）", "/compact", "ry ys compact"),
+                    ("l5_evolve", "运行 L5 护栏自进化分析", "/evolve", "l5 jh evolve"),
+                    ("digest", "生成零 Token 工作日报", "/digest", "rb digest"),
+                    ("export_settings", "导出无密便携配置 (settings.json)", "JSON", "pz settings dotfiles"),
+                    ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode", "gj zl ms mode steward"),
+                    ("toggle_theme", "切换明暗主题：晴空瓷白 ↔ 星夜冰川（含双主题徽标）", "/theme", "zt ma theme dark light"),
+                    ("open_workers", "打开后台隔离任务池", "Ctrl 7", "rwc ht workers"),
+                    ("open_goldmines", "打开质量与安全体检", "AUDIT", "tj zl audit"),
+                    ("open_bank", "打开上下文银行 · 快捷输入与提纯", "Ctrl 3", "yh sxw bank"),
+                    ("open_brain", "打开长期记忆认识论大脑", "/brain", "dn jy brain memory"),
+                    ("open_workflows", "打开职业场景与自定义工作流", "Ctrl 8", "gzl zy workflow"),
+                    ("open_intent", "打开全职业读心启动台「你想做什么？」（含 AI 视频）", "/intent", "sp ai zy dx intent video"),
+                    ("open_review", "运行混合精准审阅与行为影响简报", "/review", "sy review"),
+                    ("open_notify", "打开消息提醒中心（站内箱 · 免打扰 · 14 渠道）", "Ctrl 4", "tx tz notify"),
+                    ("open_github_radar", "打开 GitHub PR/Issue 智能防漏雷达", "RADAR", "gh ld github radar"),
+                    ("open_providers", "打开模型与本机 CLI 配置", "Ctrl 5", "mx key api cli ollama provider"),
+                    ("open_plugins", "打开全生态插件市场（兼容 MCP / plugin.json / SKILL.md / VSIX）", "Ctrl 6", "cj sc plugin market"),
+                    ("open_vocab", "打开当前职业行家积木与参考辞典（组件/条款/镜头/参考系）", "/vocab", "hj jm cd vocab"),
+                    ("open_lenses", "打开 9 大思维法与个人复利手册", "/lens", "sw fl lens"),
+                    ("lens_first_principles", "启用思维透镜：第一性原理（复现找根因）", "/第一性", "dyx first"),
+                    ("lens_feynman", "启用思维透镜：费曼学习法（大白话讲透）", "/费曼", "fm feynman"),
+                    ("lens_occams_razor", "启用思维透镜：奥卡姆剃刀（精简去冗余）", "/奥卡姆", "akm occam"),
+                    ("wellness_break", "起身活动一下（重置专注计时 + 宠物暖心 XP）", "REST", "xx hd rest break"),
+                    ("wellness_open", "打开贴心作息与健康守护设置", "CARE", "jk zx care wellness"),
+                    ("open_gateway", "打开安全保险箱 · 能力包 · 本地网关与远端配对", "Ctrl 9", "aq wg mcp gateway"),
+                    ("open_pet", "打开典藏数码蛋孵化殿与宠物伙伴", "PET", "cw dan egg pet"),
+                    ("open_pet_metaverse", "进入数码蛋元宇宙广场（漫游 · 建造 · 讨伐 · 串门）", "META", "yyz meta"),
+                    ("open_pet_dex", "浏览全部 240 种宠物图鉴", "DEX", "tj dex"),
+                    ("open_pet_studio", "打开工坊软装、随身配饰与盲盒礼盒", "DECOR", "gf ps decor"),
+                    ("open_pet_pasture", "打开 3 宠牧场、抛球解压、小黄鸭排错与技能", "PASTURE", "mc xhy pasture"),
+                    ("open_pet_recipes", "打开 12 条奇遇配方与离线联展分享", "JOGRESS", "pf qy jogress"),
+                    ("hatch_pet", "破壳孵化当前数码蛋", "HATCH", "fh pk hatch"),
                 ];
 
                 let filtered: Vec<(&str, &str, &str)> = all_commands
                     .into_iter()
-                    .filter(|(id, label, tag)| {
+                    .filter(|(id, label, tag, aliases)| {
                         q.is_empty()
                             || label.to_lowercase().contains(&q)
                             || tag.to_lowercase().contains(&q)
                             || id.contains(&q)
+                            || aliases.split_whitespace().any(|a| a.starts_with(&q) || a.contains(&q))
                     })
+                    .map(|(id, label, tag, _)| (id, label, tag))
                     .collect();
 
                 if !filtered.is_empty() {
@@ -528,6 +533,20 @@ impl FocusDeckApp {
                     self.show_cmd_palette = false;
                     match cmd {
                         "dispatch" => self.show_dispatch_modal = true,
+                        "export_report_md" => match self.orch.export_clean_executive_report(None, false) {
+                            Ok(path) => {
+                                ctx.copy_text(path.display().to_string());
+                                self.set_toast(format!("已导出 Markdown 汇报稿（路径已复制）：{}", path.display()));
+                            }
+                            Err(e) => self.set_toast(e),
+                        },
+                        "export_report_html" => match self.orch.export_clean_executive_report(None, true) {
+                            Ok(path) => {
+                                ctx.copy_text(path.display().to_string());
+                                self.set_toast(format!("已导出独立 HTML 汇报稿（路径已复制）：{}", path.display()));
+                            }
+                            Err(e) => self.set_toast(e),
+                        },
                         "toggle_side" => {
                             self.tab = MainTab::Chat;
                             self.show_side_drawer = !self.show_side_drawer;

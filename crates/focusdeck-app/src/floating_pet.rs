@@ -6,7 +6,7 @@
 //! - `FloatingPetMode::WindowCorner`: Floats cleanly at the bottom-right corner inside XyzCode.
 //! - `FloatingPetMode::Off`: Completely hidden (re-enable anytime from Sidebar or Pet Hall).
 
-use crate::state::FocusDeckApp;
+use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
     btn_accent, btn_ghost, btn_primary, btn_secondary, egg_craft_badge, hairline_divider,
@@ -101,7 +101,9 @@ impl FocusDeckApp {
                     .input(|i| i.viewport().monitor_size)
                     .unwrap_or(Vec2::new(1920.0, 1080.0));
                 let pod_size = if self.floating_pet_expanded {
-                    Vec2::new(258.0, 324.0)
+                    Vec2::new(258.0, 328.0)
+                } else if unread_l2_count > 0 {
+                    Vec2::new(222.0, 224.0)
                 } else {
                     Vec2::new(166.0, 188.0)
                 };
@@ -194,6 +196,46 @@ impl FocusDeckApp {
             p.border_strong
         };
         let pod_w = if self.floating_pet_expanded { 226.0 } else { 134.0 };
+
+        // v3.5: Desktop Steward Radar Callout Bubble above the floating egg when L2 items await approval!
+        if unread_l2_count > 0 && !self.floating_pet_expanded {
+            let has_high_stakes = unread_l2.iter().any(|it| it.high_stakes_blocked);
+            let callout_bg = if has_high_stakes { p.danger_surface } else { p.card };
+            let callout_border = if has_high_stakes { p.danger } else { p.orange };
+            let callout_fg = if has_high_stakes { p.danger_fg } else { p.fg };
+            let radar_txt = if has_high_stakes {
+                let t = unread_l2
+                    .iter()
+                    .find(|it| it.high_stakes_blocked)
+                    .map(|it| truncate_chars(&it.title, 14))
+                    .unwrap_or_default();
+                format!("● 高危待批：{} →", t)
+            } else {
+                format!("● 管家来报：{} 项等你拍板 →", unread_l2_count)
+            };
+            let callout = Frame::NONE
+                .fill(callout_bg)
+                .corner_radius(CornerRadius::same(11))
+                .stroke(Stroke::new(1.1_f32, callout_border))
+                .inner_margin(Margin::symmetric(9, 5))
+                .show(ui, |ui| {
+                    ui.set_width(196.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(&radar_txt).color(callout_fg).strong().size(10.6))
+                            .truncate(),
+                    );
+                });
+            let c_resp = callout
+                .response
+                .interact(Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("点击立即打开「专注拍板台」查看改动 Diff 并拍板");
+            if c_resp.clicked() {
+                self.tab = MainTab::Cockpit;
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            ui.add_space(4.0);
+        }
 
         Frame::NONE
             .fill(pod_bg)
@@ -374,11 +416,25 @@ impl FocusDeckApp {
                         ui.label(RichText::new(truncate_chars(&top_l2.title, 26)).color(p.fg).strong().size(10.8));
                         ui.horizontal(|ui| {
                             if btn_primary(ui, p, "✓ 同意").clicked() {
-                                let res = self.orch.act_outbox(&top_l2.id, "approve", "悬浮蛋桌面一键拍板");
-                                self.set_toast(res.unwrap_or_else(|e| e.to_string()));
-                                self.refresh_workspace_views();
+                                let oid = top_l2.id.clone();
+                                self.spawn_bg_io(
+                                    ctx,
+                                    Some("悬浮蛋正在拍板放行…".into()),
+                                    true,
+                                    move |orch| {
+                                        Some(match orch.act_outbox(&oid, "approve", "悬浮蛋桌面一键拍板") {
+                                            Ok(m) => m,
+                                            Err(e) => format!("拍板失败: {}", e),
+                                        })
+                                    },
+                                );
                             }
-                            if btn_secondary(ui, p, "× 忽略").clicked() {
+                            if btn_secondary(ui, p, "看 Diff").clicked() {
+                                self.tab = MainTab::Cockpit;
+                                self.cockpit_l2_diff_open.insert(top_l2.id.clone());
+                                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                            }
+                            if btn_ghost(ui, p, "忽略").clicked() {
                                 let res = self.orch.act_outbox(&top_l2.id, "dismiss", "悬浮蛋桌面忽略");
                                 self.set_toast(res.unwrap_or_else(|e| e.to_string()));
                             }

@@ -6468,3 +6468,138 @@ fn test_v35_steward_cockpit_l2_full_lifecycle_e2e() {
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_v35_l2_diff_undo_merge_turn_prompt_and_report_export_e2e() {
+    use crate::git::{create_isolated_worktree, head_commit_sha};
+    use crate::types::{ChatMessage, ComputeSpec, InteractionMode, OutboxItem, OutboxLevel, Task, TaskStatus, TokenLedger, COORDINATOR_SESSION_ID};
+    use std::process::Command;
+
+    let repo = make_temp_dir("xyz_v35_l2_undo_repo");
+    let state = make_temp_dir("xyz_v35_l2_undo_state");
+    fs::write(repo.join("app.rs"), "pub fn ver() -> u32 { 1 }\n").unwrap();
+    for args in [
+        vec!["init"],
+        vec!["config", "user.email", "test@xyzcode.local"],
+        vec!["config", "user.name", "XyzCodeTest"],
+        vec!["add", "."],
+        vec!["commit", "-m", "init"],
+    ] {
+        let out = Command::new("git").args(&args).current_dir(&repo).output().unwrap();
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+
+    let before_head = head_commit_sha(&repo).expect("repo head");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(repo.clone())).unwrap();
+
+    // 1. Create isolated Worktree with BOTH tracked edit & untracked new file
+    let wt = create_isolated_worktree(&repo, "t_v35_undo").expect("create worktree");
+    let wt_dir = std::path::PathBuf::from(&wt.worktree_path);
+    fs::write(wt_dir.join("app.rs"), "pub fn ver() -> u32 { 2 }\n").unwrap();
+    fs::write(wt_dir.join("notes.txt"), "isolated worker artifact\n").unwrap();
+
+    let now = Utc::now().to_rfc3339();
+    let task = Task {
+        id: "t_v35_undo".into(),
+        session_id: "s_v35_undo".into(),
+        title: "升级版本号并新增说明".into(),
+        cwd: wt.worktree_path.clone(),
+        prompt: "bump ver".into(),
+        acceptance_criteria: "ok".into(),
+        expected_files: vec!["app.rs".into()],
+        check_commands: vec![],
+        status: TaskStatus::NeedsReview,
+        rework_count: 0,
+        escalated: false,
+        defect_history: vec![],
+        token_ledger: TokenLedger::default(),
+        token_cap_tau: 100_000,
+        routed_model: "mock".into(),
+        compute_spec: ComputeSpec::default(),
+        worktree: Some(wt),
+        last_summary: "done".into(),
+        last_diagnosis: None,
+        live_heartbeat: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    orch.store.save_task(&task).unwrap();
+    let card = OutboxItem {
+        id: "l2_v35_undo".into(),
+        task_id: Some(task.id.clone()),
+        level: OutboxLevel::L2,
+        kind: "delivery".into(),
+        title: "交付：升级版本号".into(),
+        summary: "已改 app.rs 并新建 notes.txt".into(),
+        diagnosis: None,
+        status: "unread".into(),
+        action_note: None,
+        checkpoint_id: None,
+        base_tree_sha: None,
+        budget_fuse_tripped: false,
+        high_stakes_blocked: false,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    orch.store.save_outbox(&card).unwrap();
+
+    // 2. Inspect L2 Diff BEFORE approval -> must see both `app.rs` (M) and `notes.txt` (A)
+    let diffs = orch.inspect_outbox_diff(&card.id);
+    assert!(diffs.iter().any(|d| d.path == "app.rs" && d.additions >= 1), "must include tracked diff: {:?}", diffs);
+    assert!(diffs.iter().any(|d| d.path == "notes.txt" && d.status == "A"), "must include untracked diff: {:?}", diffs);
+
+    // 3. Approve L2 card -> merges into main AND arms 15s Undo Safety Net!
+    let msg = orch.act_outbox(&card.id, "approve", "").unwrap();
+    assert!(msg.contains("已拍板放行"), "unexpected approve msg: {}", msg);
+    assert_eq!(fs::read_to_string(repo.join("app.rs")).unwrap().trim(), "pub fn ver() -> u32 { 2 }");
+    assert!(repo.join("notes.txt").exists());
+    let undo_info = orch.active_l2_merge_undo().expect("undo safety net must be armed");
+    assert!(undo_info.1 <= 15);
+
+    // 4. Trigger 15s Undo Merge -> safely rolls back main HEAD & restores NeedsReview/unread!
+    let undo_msg = orch.undo_last_l2_merge().expect("undo merge must succeed");
+    assert!(undo_msg.contains("已撤销"), "unexpected undo msg: {}", undo_msg);
+    assert_eq!(head_commit_sha(&repo).unwrap(), before_head);
+    assert_eq!(fs::read_to_string(repo.join("app.rs")).unwrap().trim(), "pub fn ver() -> u32 { 1 }");
+    assert!(!repo.join("notes.txt").exists());
+    assert_eq!(orch.store.get_task(&task.id).unwrap().status, TaskStatus::NeedsReview);
+    assert_eq!(orch.store.get_outbox(&card.id).unwrap().status, "unread");
+    assert!(orch.active_l2_merge_undo().is_none());
+
+    // 5. Exact-turn prompt lookup (`prompt_for_assistant_turn`) + Clean Markdown/HTML Report Export
+    let mk_msg = |id: &str, turn: u32, role: &str, content: &str| ChatMessage {
+        id: id.into(),
+        session_id: COORDINATOR_SESSION_ID.into(),
+        turn,
+        role: role.into(),
+        content: content.into(),
+        mode: InteractionMode::Steward,
+        tool_calls: vec![],
+        dispatched_task_ids: vec![],
+        model_label: if role == "assistant" { Some("DeepSeek".into()) } else { None },
+        reasoning_summary: None,
+        plan_steps: vec![],
+        artifacts: vec![],
+        turn_metrics: None,
+        compacted: false,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    orch.store.append_message(&mk_msg("u2", 2, "user", "第一轮问题：设计架构")).unwrap();
+    orch.store.append_message(&mk_msg("a2", 2, "assistant", "第一轮结论：分层清晰")).unwrap();
+    orch.store.append_message(&mk_msg("u3", 3, "user", "第二轮问题：检查风险")).unwrap();
+    orch.store.append_message(&mk_msg("a3", 3, "assistant", "第二轮结论：无 <script> 注入")).unwrap();
+
+    assert_eq!(orch.prompt_for_assistant_turn(2).as_deref(), Some("第一轮问题：设计架构"));
+    assert_eq!(orch.prompt_for_assistant_turn(3).as_deref(), Some("第二轮问题：检查风险"));
+
+    let md_path = orch.export_clean_executive_report(Some("a3"), false).expect("md export");
+    let md_txt = fs::read_to_string(&md_path).unwrap();
+    assert!(md_txt.contains("XyzCode 交付汇报稿") && md_txt.contains("第一轮结论：分层清晰"));
+
+    let html_path = orch.export_clean_executive_report(Some("a3"), true).expect("html export");
+    let html_txt = fs::read_to_string(&html_path).unwrap();
+    assert!(html_txt.contains("<!DOCTYPE html>") && html_txt.contains("&lt;script&gt;"));
+
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&state);
+}

@@ -109,6 +109,132 @@ pub fn is_git_repo(cwd: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns the current `HEAD` commit hash if `cwd` is a Git repository with at least one commit.
+pub fn head_commit_sha(cwd: &Path) -> Option<String> {
+    if !is_git_repo(cwd) {
+        return None;
+    }
+    run_git(cwd, &["rev-parse", "--verify", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Safely rolls back an immediately-preceding `--no-ff` L2 merge commit (`HEAD^1 == prev_head`)
+/// ONLY when no subsequent commits or uncommitted edits exist on top of it.
+pub fn rollback_merge_to_commit(repo_cwd: &Path, prev_head: &str) -> Result<String, String> {
+    let target = prev_head.trim();
+    if target.is_empty() || !target.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("无效的回滚目标 Commit 哈希".into());
+    }
+    if !is_git_repo(repo_cwd) {
+        return Err("当前工作区不是有效的 Git 仓库".into());
+    }
+    let dirty = run_git(repo_cwd, &["status", "--porcelain=v1"]).unwrap_or_default();
+    if !dirty.trim().is_empty() {
+        return Err("工作区已有新的未提交改动，为保护现场已取消自动回滚".into());
+    }
+    let parent1 = run_git(repo_cwd, &["rev-parse", "--verify", "HEAD^1"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let cur_head = head_commit_sha(repo_cwd).unwrap_or_default();
+    if cur_head == target {
+        return Ok("当前分支已处于合并前状态".into());
+    }
+    if parent1 != target {
+        return Err("主干已产生新的后续提交，为防丢失工作已取消自动回滚".into());
+    }
+    run_git(repo_cwd, &["reset", "--hard", target])?;
+    Ok(format!("已安全撤销本次合并，主干已回到 {}", &target[..target.len().min(8)]))
+}
+
+/// Inspects an isolated Worker Worktree's real file diffs (both uncommitted edits and commits on the worker branch)
+/// for inline L2 Steward review before approval!
+pub fn get_worktree_review_diff(wt: &WorktreeInfo) -> Vec<FileDiff> {
+    let wt_path = Path::new(&wt.worktree_path);
+    if !wt_path.exists() || !is_git_repo(wt_path) {
+        return vec![];
+    }
+    let repo_cwd = Path::new(&wt.repo_cwd);
+    let base_ref = head_commit_sha(repo_cwd).unwrap_or_else(|| "HEAD".into());
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // 1. Committed + staged + unstaged tracked diff against repo base HEAD
+    if let Ok(name_st) = run_git(wt_path, &["diff", "--name-status", &base_ref]) {
+        for line in name_st.lines().take(30) {
+            let mut cols = line.split('\t');
+            let Some(code) = cols.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(path_raw) = cols.last().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let rel = path_raw.trim_matches('"').replace('\\', "/");
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            let patch = run_git(wt_path, &["diff", &base_ref, "--", &rel]).unwrap_or_default();
+            let mut diff_lines = Vec::new();
+            let mut adds = 0usize;
+            let mut dels = 0usize;
+            for pl in patch.lines().take(120) {
+                let kind = if pl.starts_with('+') && !pl.starts_with("+++") {
+                    adds += 1;
+                    '+'
+                } else if pl.starts_with('-') && !pl.starts_with("---") {
+                    dels += 1;
+                    '-'
+                } else if pl.starts_with("@@") {
+                    '@'
+                } else {
+                    ' '
+                };
+                diff_lines.push(DiffLine { kind, text: pl.to_string() });
+            }
+            files.push(FileDiff {
+                path: rel,
+                status: code.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "M".into()),
+                additions: adds,
+                deletions: dels,
+                lines: diff_lines,
+            });
+        }
+    }
+
+    // 2. Also include untracked new files created inside the isolated Worktree
+    if let Ok(st) = run_git(wt_path, &["status", "--porcelain=v1"]) {
+        for line in st.lines().take(30) {
+            let Some((code, rel, _)) = parse_porcelain_line(line) else {
+                continue;
+            };
+            if code != "??" || !seen.insert(rel.clone()) {
+                continue;
+            }
+            let mut diff_lines = Vec::new();
+            let mut adds = 0usize;
+            if let Ok(content) = fs::read_to_string(wt_path.join(&rel)) {
+                for l in content.lines().take(100) {
+                    adds += 1;
+                    diff_lines.push(DiffLine {
+                        kind: '+',
+                        text: format!("+{}", l),
+                    });
+                }
+            }
+            files.push(FileDiff {
+                path: rel,
+                status: "A".into(),
+                additions: adds,
+                deletions: 0,
+                lines: diff_lines,
+            });
+        }
+    }
+
+    files
+}
+
 /// Captures a Hidden Git Ref snapshot using a temporary GIT_INDEX_FILE so the user's real
 /// staging area & active branch commits are 100% untouched.
 pub fn create_hidden_checkpoint(

@@ -5,7 +5,8 @@ use crate::companion::{CompanionAction, GeneAxis};
 use crate::git::{
     compact_hidden_checkpoints, compute_drift_diff_summary, compute_workspace_tree_sha,
     create_hidden_checkpoint, create_isolated_worktree, fork_worktree_from_commit,
-    merge_and_cleanup_worktree, restore_hidden_checkpoint,
+    get_workspace_diff, get_worktree_review_diff, head_commit_sha, merge_and_cleanup_worktree,
+    restore_hidden_checkpoint, rollback_merge_to_commit, FileDiff,
 };
 use crate::goldmines::{compute_real_roi, generate_l5_proposal, run_harness_decay_audit};
 use crate::types::{
@@ -122,10 +123,23 @@ impl FocusOrchestrator {
                         let mut extra = String::new();
                         if let Some(ref mut wt) = task.worktree {
                             if !wt.merged {
+                                let pre_merge_head = head_commit_sha(std::path::Path::new(&wt.repo_cwd));
                                 match merge_and_cleanup_worktree(wt, &format!("focusdeck: {}", task.title)) {
                                     Ok(m) => {
                                         wt.merged = true;
                                         extra = format!("；{}", m);
+                                        if let Some(prev_head) = pre_merge_head {
+                                            if let Ok(mut undo_slot) = self.last_l2_merge_undo.lock() {
+                                                *undo_slot = Some(super::L2MergeUndoRecord {
+                                                    outbox_id: item.id.clone(),
+                                                    task_id: task.id.clone(),
+                                                    task_title: task.title.clone(),
+                                                    repo_cwd: std::path::PathBuf::from(&wt.repo_cwd),
+                                                    prev_head,
+                                                    merged_at: Instant::now(),
+                                                });
+                                            }
+                                        }
                                         let bid = self.active_memory_bank_id();
                                         let btag = format!("branch:{}", wt.branch);
                                         if let Ok(promoted) = self.store.merge_branch_memories_to_main(&bid, &btag) {
@@ -255,6 +269,71 @@ impl FocusOrchestrator {
             return Err("未找到指定隐式检查点".into());
         };
         restore_hidden_checkpoint(&ckpt)
+    }
+
+    /// v3.5: Loads real isolated Worktree diffs for an L2 Outbox approval card so users never "blind-approve".
+    pub fn inspect_outbox_diff(&self, outbox_id: &str) -> Vec<FileDiff> {
+        let Some(item) = self.store.get_outbox(outbox_id) else {
+            return vec![];
+        };
+        if let Some(ref tid) = item.task_id {
+            if let Some(task) = self.store.get_task(tid) {
+                if let Some(ref wt) = task.worktree {
+                    let wt_diffs = get_worktree_review_diff(wt);
+                    if !wt_diffs.is_empty() {
+                        return wt_diffs;
+                    }
+                }
+                let task_cwd = std::path::PathBuf::from(&task.cwd);
+                if task_cwd.exists() {
+                    return get_workspace_diff(&task_cwd).2;
+                }
+            }
+        }
+        vec![]
+    }
+
+    /// v3.5: Returns `(task_title, remaining_secs)` if a recent L2 Worktree merge is still within the 15s Undo window.
+    pub fn active_l2_merge_undo(&self) -> Option<(String, u64)> {
+        let guard = self.last_l2_merge_undo.lock().ok()?;
+        let rec = guard.as_ref()?;
+        let elapsed = rec.merged_at.elapsed().as_secs();
+        if elapsed < 15 {
+            Some((rec.task_title.clone(), 15 - elapsed))
+        } else {
+            None
+        }
+    }
+
+    /// v3.5: 15-second Undo Safety Net — safely rolls back the immediately-preceding L2 merge
+    /// and restores the task & outbox card to `NeedsReview` / `unread`.
+    pub fn undo_last_l2_merge(&self) -> Result<String, String> {
+        let rec = self
+            .last_l2_merge_undo
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .ok_or_else(|| "当前没有可撤销的近期 L2 合并".to_string())?;
+        if rec.merged_at.elapsed().as_secs() > 20 {
+            return Err("撤销窗口已过，请使用 Git 检查点手动回滚".into());
+        }
+        let git_msg = rollback_merge_to_commit(&rec.repo_cwd, &rec.prev_head)?;
+        if let Some(mut task) = self.store.get_task(&rec.task_id) {
+            task.status = TaskStatus::NeedsReview;
+            if let Some(ref mut wt) = task.worktree {
+                wt.merged = false;
+            }
+            task.last_summary = format!("已撤销本次拍板合并（{}），等待重新决策。", git_msg);
+            task.updated_at = Utc::now().to_rfc3339();
+            let _ = self.store.save_task(&task);
+        }
+        if let Some(mut item) = self.store.get_outbox(&rec.outbox_id) {
+            item.status = "unread".into();
+            item.action_note = Some("用户已撤销上次放行合并".into());
+            item.updated_at = Utc::now().to_rfc3339();
+            let _ = self.store.save_outbox(&item);
+        }
+        Ok(format!("已撤销「{}」的拍板合并：{}", rec.task_title, git_msg))
     }
 
     // ---- F1: Atomic Turn + Workspace Filesystem Fork ----

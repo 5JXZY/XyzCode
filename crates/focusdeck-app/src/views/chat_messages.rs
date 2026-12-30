@@ -3,9 +3,9 @@
 use crate::state::{FocusDeckApp, InspectorTab};
 use crate::theme::Palette;
 use crate::widgets::{
-    btn_accent, btn_ghost, extract_file_line_refs, hairline_divider, chrome_icon_action,
-    chrome_user_bubble, chrome_worker_update_card, paint_chrome_spinner, paint_shimmer_bar,
-    pill_badge, rich_markdown_block, NavIcon, Tone,
+    btn_accent, btn_ghost, btn_primary, btn_secondary, chrome_icon_action, chrome_user_bubble,
+    chrome_worker_update_card, extract_file_line_refs, hairline_divider, paint_chrome_spinner,
+    paint_shimmer_bar, pill_badge, rich_markdown_block, studio_text_input, NavIcon, Tone,
 };
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::context_bank::BankCategory;
@@ -69,8 +69,58 @@ impl FocusDeckApp {
         // Borderless XyzCode Message Stream + XyzCode Collapsible Thinking Drawer + Expandable Tool Cards!
         for m in msgs {
             if m.role == "user" {
-                chrome_user_bubble(ui, p, &m.content);
-                ui.add_space(12.0);
+                if self.editing_user_msg_id.as_deref() == Some(m.id.as_str()) {
+                    ui.push_id(&m.id, |ui| {
+                        Frame::NONE
+                            .fill(p.card)
+                            .corner_radius(CornerRadius::same(12))
+                            .stroke(Stroke::new(1.2_f32, p.accent_border))
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                studio_text_input(
+                                    ui,
+                                    p,
+                                    &mut self.editing_user_msg_draft,
+                                    "修改指令内容后点击重发...",
+                                    false,
+                                    ui.available_width(),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        let ready = !self.editing_user_msg_draft.trim().is_empty();
+                                        if btn_primary(ui, p, "重发此轮").clicked() && ready && !is_busy {
+                                            let next_prompt = std::mem::take(&mut self.editing_user_msg_draft);
+                                            self.editing_user_msg_id = None;
+                                            self.chat_scroll_pinned_bottom = true;
+                                            self.send_chat_async(next_prompt, ctx);
+                                        }
+                                        if btn_secondary(ui, p, "取消").clicked() {
+                                            self.editing_user_msg_id = None;
+                                            self.editing_user_msg_draft.clear();
+                                        }
+                                    });
+                                });
+                            });
+                    });
+                } else {
+                    chrome_user_bubble(ui, p, &m.content);
+                    if !is_busy {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if btn_ghost(ui, p, "✎ 编辑重发")
+                                    .on_hover_text("修改这条指令并重新发送")
+                                    .clicked()
+                                {
+                                    self.editing_user_msg_id = Some(m.id.clone());
+                                    self.editing_user_msg_draft = m.content.clone();
+                                }
+                            });
+                        });
+                    }
+                }
+                ui.add_space(10.0);
             } else {
                 // Subtle Assistant Turn Identity Eyebrow (`● XyzCode · Model`)
                 ui.horizontal(|ui| {
@@ -411,10 +461,11 @@ impl FocusDeckApp {
                         }
                     }
                     if !is_busy && btn_ghost(ui, p, "↻ 重答")
-                        .on_hover_text("基于上一条用户指令重新生成本轮回答")
+                        .on_hover_text("精确基于本轮对应的用户指令重新生成回答")
                         .clicked()
                     {
-                        if let Some(prev_q) = self.orch.last_user_prompt() {
+                        if let Some(prev_q) = self.orch.prompt_for_assistant_turn(m.turn) {
+                            self.chat_scroll_pinned_bottom = true;
                             self.send_chat_async(prev_q, ctx);
                         }
                     }
@@ -444,6 +495,27 @@ impl FocusDeckApp {
                                     snippet
                                 );
                                 self.ask_side_async(q, ctx);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("导出纯净汇报稿 (.md)").clicked() {
+                                match self.orch.export_clean_executive_report(Some(&m.id), false) {
+                                    Ok(path) => {
+                                        ctx.copy_text(path.display().to_string());
+                                        self.set_toast(format!("已导出 Markdown 汇报稿（路径已复制）：{}", path.display()));
+                                    }
+                                    Err(e) => self.set_toast(e),
+                                }
+                                ui.close_menu();
+                            }
+                            if ui.button("导出精美汇报稿 (.html)").clicked() {
+                                match self.orch.export_clean_executive_report(Some(&m.id), true) {
+                                    Ok(path) => {
+                                        ctx.copy_text(path.display().to_string());
+                                        self.set_toast(format!("已导出独立 HTML 汇报稿（路径已复制）：{}", path.display()));
+                                    }
+                                    Err(e) => self.set_toast(e),
+                                }
                                 ui.close_menu();
                             }
                         });

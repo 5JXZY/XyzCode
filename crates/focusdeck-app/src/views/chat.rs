@@ -347,12 +347,12 @@ impl FocusDeckApp {
                                 ui.set_width(col_w);
                                 ui.set_max_width(col_w);
 
-                egui::ScrollArea::vertical()
+                let scroll_out = egui::ScrollArea::vertical()
                     .id_salt("xyz_chat_stream")
                     .auto_shrink([false, false])
                     .min_scrolled_height(feed_h)
                     .max_height(feed_h)
-                    .stick_to_bottom(msgs.len() > 1 || is_busy)
+                    .stick_to_bottom(self.chat_scroll_pinned_bottom && (msgs.len() > 1 || is_busy))
                     .show(ui, |ui| {
                         // Progressive Disclosure: Expert Role/Rules/RepoMap Strip is hidden by default until user clicks `工具`!
                         if self.show_expert_strip || self.show_intent_launchpad {
@@ -683,13 +683,17 @@ impl FocusDeckApp {
                             ui.add_space(18.0);
                         }
 
-                        // Framed whisper BYOK bar (aligned cleanly with starter cards; expands on click)
-                        if no_providers {
+                        // Framed whisper BYOK / Auto-Detected Local Source bar (zero-friction TTFV!)
+                        if no_providers && self.selected_cli.is_empty() {
+                            let ready_first = self.startup_ready_sources.first().cloned();
                             if !self.show_byok_quick_form {
                                 Frame::NONE
-                                    .fill(p.tab_strip)
+                                    .fill(if ready_first.is_some() { p.accent_surface } else { p.tab_strip })
                                     .corner_radius(CornerRadius::same(10))
-                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if ready_first.is_some() { p.accent_border } else { p.border },
+                                    ))
                                     .inner_margin(Margin::symmetric(12, 7))
                                     .show(ui, |ui| {
                                         ui.allocate_ui(Vec2::new(ui.available_width(), 24.0), |ui| {
@@ -701,18 +705,49 @@ impl FocusDeckApp {
                                                 if btn_secondary(ui, p, "快捷填入 Key").clicked() {
                                                     self.show_byok_quick_form = true;
                                                 }
+                                                if let Some((ref src_kind, ref src_lbl)) = ready_first {
+                                                    if btn_primary(ui, p, "一键启用").clicked() {
+                                                        if src_kind == "env" {
+                                                            match self.orch.import_env_providers() {
+                                                                Ok(list) if !list.is_empty() => {
+                                                                    self.set_toast(format!("已自动导入并启用：{}", list.join("、")));
+                                                                    if let Some(pending) = self.pending_send_after_key.take() {
+                                                                        self.send_chat_async(pending, ctx);
+                                                                    }
+                                                                }
+                                                                Ok(_) => self.set_toast("未检测到有效环境变量 Key，请手动填入"),
+                                                                Err(e) => self.set_toast(format!("自动导入失败: {}", e)),
+                                                            }
+                                                        } else if let Some(cli_id) = src_kind.strip_prefix("cli:") {
+                                                            self.selected_cli = cli_id.to_string();
+                                                            self.set_toast(format!("已一键启用本机 CLI 引擎：{}", src_lbl));
+                                                            if let Some(pending) = self.pending_send_after_key.take() {
+                                                                self.send_chat_async(pending, ctx);
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                                                     let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                                    ui.painter().circle_filled(dr.center(), 3.0, p.warning);
+                                                    ui.painter().circle_filled(
+                                                        dr.center(),
+                                                        3.0,
+                                                        if ready_first.is_some() { p.success } else { p.warning },
+                                                    );
+                                                    let msg_txt = if let Some((_, ref lbl)) = ready_first {
+                                                        format!("检测到本机已就绪：{} · 点右侧一键启用", lbl)
+                                                    } else {
+                                                        "尚未连接模型 API Key · 可在下方切换模型或快捷填入".into()
+                                                    };
                                                     ui.add(
                                                         egui::Label::new(
-                                                            RichText::new("尚未连接模型 API Key · 可在下方切换模型或快捷填入")
-                                                                .color(p.fg_muted)
+                                                            RichText::new(&msg_txt)
+                                                                .color(if ready_first.is_some() { p.fg } else { p.fg_muted })
                                                                 .size(11.4),
                                                         )
                                                         .truncate(),
                                                     )
-                                                    .on_hover_text("尚未连接模型 API Key · 可在下方切换模型或快捷填入");
+                                                    .on_hover_text(msg_txt);
                                                 });
                                             });
                                         });
@@ -728,7 +763,12 @@ impl FocusDeckApp {
                                         ui.vertical(|ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                ui.label(RichText::new("快捷连接主力模型 (BYOK)").color(p.fg).strong().size(12.2));
+                                                let title_lbl = if self.pending_send_after_key.is_some() {
+                                                    "已暂存你的问题 · 连接模型后将自动发出"
+                                                } else {
+                                                    "快捷连接主力模型 (BYOK)"
+                                                };
+                                                ui.label(RichText::new(title_lbl).color(p.fg).strong().size(12.2));
                                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                     if btn_ghost(ui, p, "收起").clicked() {
                                                         self.show_byok_quick_form = false;
@@ -777,6 +817,10 @@ impl FocusDeckApp {
                                                     self.ob_api_key.clear();
                                                     self.show_byok_quick_form = false;
                                                     self.set_toast(format!("已激活 {} ({})", pr.name, pr.default_model));
+                                                    if let Some(pending) = self.pending_send_after_key.take() {
+                                                        self.chat_input.clear();
+                                                        self.send_chat_async(pending, ctx);
+                                                    }
                                                 }
                                             });
                                         });
@@ -789,6 +833,28 @@ impl FocusDeckApp {
                             self.render_chat_message_stream(ui, ctx, p, is_busy, &msgs, archived_hidden_count, tasks);
                         }
                     });
+
+                // Smart Scroll-Lock & Quiet `↓ 回到最新` Jump Pill
+                let max_scroll_y = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                let dist_from_bottom = max_scroll_y - scroll_out.state.offset.y;
+                if max_scroll_y > 40.0 {
+                    if dist_from_bottom > 56.0 {
+                        self.chat_scroll_pinned_bottom = false;
+                    } else if dist_from_bottom <= 16.0 {
+                        self.chat_scroll_pinned_bottom = true;
+                    }
+                } else {
+                    self.chat_scroll_pinned_bottom = true;
+                }
+                if !self.chat_scroll_pinned_bottom && !is_fresh_welcome {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if btn_secondary(ui, p, "↓ 回到最新").clicked() {
+                                self.chat_scroll_pinned_bottom = true;
+                            }
+                        });
+                    });
+                }
 
                 ui.add_space(6.0);
 
