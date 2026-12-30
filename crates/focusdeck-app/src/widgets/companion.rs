@@ -948,7 +948,25 @@ pub fn companion_sidebar_habitat(
 ) -> CompanionHabitatEvent {
     let mut evt = CompanionHabitatEvent::None;
     let time_secs = ui.input(|i| i.time);
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    // Lightweight event-driven repaint: NEVER burn 30 FPS continuously while idle or unadopted!
+    if st.adopted {
+        let active_anim = show_heart
+            || evolve_flash
+            || active_workers > 0
+            || matches!(
+                action,
+                CompanionAction::Thinking
+                    | CompanionAction::Coding
+                    | CompanionAction::Exploring
+                    | CompanionAction::Guarding
+                    | CompanionAction::Celebrating
+            );
+        if active_anim {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+        } else if focus_remaining_secs.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
 
     let sp = st.current_species();
     let (primary, _) = species_colors(&sp);

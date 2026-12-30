@@ -17,7 +17,9 @@ use focusdeck_core::project_rules::RulesEvalReport;
 use focusdeck_core::repo_map::RepoMapSummary;
 use focusdeck_core::tools::ImageAttachment;
 use focusdeck_core::types::{
-    provider_presets, ComputeProfile, InteractionMode, VerbatimRecallHit, COORDINATOR_SESSION_ID,
+    provider_presets, ChatMessage, ComputeProfile, DecoupledTelemetry, InteractionMode,
+    ModelSpeedSnapshot, NotifyChannelConfig, OutboxItem, ProviderConfig, RealRoiSummary, Task,
+    VerbatimRecallHit, COORDINATOR_SESSION_ID,
 };
 use focusdeck_core::worktree_env::PrDraft;
 use std::collections::{HashMap, HashSet};
@@ -59,6 +61,72 @@ pub(crate) enum CompanionHallTab {
     StudioDecor,
     RecipesJogress,
     PastureSkills,
+}
+
+pub(crate) struct StartupProbeResult {
+    pub(crate) diff_cache: (bool, String, Vec<FileDiff>),
+    pub(crate) file_entries: Vec<WorkspaceEntry>,
+    pub(crate) worktrees: Vec<LiveWorktree>,
+    pub(crate) flat_files: Vec<String>,
+    pub(crate) rules_report: RulesEvalReport,
+    pub(crate) ready_sources: Vec<(String, String)>,
+}
+
+/// Lock-free revision-keyed frame cache: eliminates redundant per-frame SQLite queries during idle / mouse / typing!
+pub(crate) struct UiFrameCache {
+    pub(crate) store_rev: u64,
+    pub(crate) refreshed_at: std::time::Instant,
+    pub(crate) tasks: Vec<Task>,
+    pub(crate) unread_l2: Vec<OutboxItem>,
+    pub(crate) providers: Vec<ProviderConfig>,
+    pub(crate) channels: Vec<NotifyChannelConfig>,
+    pub(crate) roi: RealRoiSummary,
+    pub(crate) active_msgs: Vec<ChatMessage>,
+    pub(crate) all_msgs: Vec<ChatMessage>,
+    pub(crate) speed_snap: ModelSpeedSnapshot,
+    pub(crate) comp_state: focusdeck_core::companion::CompanionState,
+    pub(crate) unread_ntf: usize,
+    pub(crate) gh_act: usize,
+    pub(crate) bank_cnt: usize,
+    pub(crate) plg_cnt: usize,
+    pub(crate) has_habits: bool,
+    pub(crate) tel: DecoupledTelemetry,
+    pub(crate) wl_ratio: f64,
+}
+
+impl Default for UiFrameCache {
+    fn default() -> Self {
+        Self {
+            store_rev: 0,
+            refreshed_at: std::time::Instant::now() - std::time::Duration::from_secs(60),
+            tasks: Vec::new(),
+            unread_l2: Vec::new(),
+            providers: Vec::new(),
+            channels: Vec::new(),
+            roi: RealRoiSummary::default(),
+            active_msgs: Vec::new(),
+            all_msgs: Vec::new(),
+            speed_snap: ModelSpeedSnapshot {
+                tps: 0.0,
+                is_live: false,
+                cache_hit_pct: 0,
+                context_tokens: 0,
+                context_window: 128_000,
+                context_pct: 0,
+                active_messages: 0,
+                last_duration_ms: 0,
+                last_completion_tokens: 0,
+            },
+            comp_state: focusdeck_core::companion::CompanionState::default(),
+            unread_ntf: 0,
+            gh_act: 0,
+            bank_cnt: 0,
+            plg_cnt: 0,
+            has_habits: false,
+            tel: DecoupledTelemetry::default(),
+            wl_ratio: 0.0,
+        }
+    }
 }
 
 pub(crate) struct FocusDeckApp {
@@ -311,6 +379,8 @@ pub(crate) struct FocusDeckApp {
     pub(crate) bg_refresh_needed: Arc<AtomicBool>,
     pub(crate) bg_workspace_reset_needed: Arc<AtomicBool>,
     pub(crate) bg_pr_draft_ready: Arc<Mutex<Option<PrDraft>>>,
+    pub(crate) startup_bg_slot: Arc<Mutex<Option<StartupProbeResult>>>,
+    pub(crate) frame_cache: UiFrameCache,
     pub(crate) cli_probing: Arc<AtomicBool>,
     pub(crate) pending_rollback_ckpt_id: Option<String>,
     pub(crate) cockpit_probe_busy: Arc<AtomicBool>,
@@ -686,11 +756,47 @@ impl FocusDeckApp {
         }
 
         let cwd = orch.workspace_dir();
-        let diff_cache = get_workspace_diff(&cwd);
-        let file_entries = list_workspace_entries(&cwd, "");
-        let worktrees = list_git_worktrees(&cwd);
-        let flat_files = orch.list_workspace_files_flat(240);
-        let rules_report = orch.evaluate_workspace_rules(&[]);
+        let startup_bg_slot: Arc<Mutex<Option<StartupProbeResult>>> = Arc::new(Mutex::new(None));
+        let (diff_cache, file_entries, worktrees, flat_files, rules_report, startup_ready_sources) =
+            if is_snapshot_mode {
+                (
+                    get_workspace_diff(&cwd),
+                    list_workspace_entries(&cwd, ""),
+                    list_git_worktrees(&cwd),
+                    orch.list_workspace_files_flat(240),
+                    orch.evaluate_workspace_rules(&[]),
+                    orch.detect_ready_startup_sources(),
+                )
+            } else {
+                // Ultra-lightweight instant startup (<120ms): run Git/FS/CLI probes off the UI thread!
+                let orch_bg = Arc::clone(&orch);
+                let cwd_bg = cwd.clone();
+                let slot_bg = Arc::clone(&startup_bg_slot);
+                let ctx_bg = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = orch_bg.refresh_cli_drivers();
+                    let probe = StartupProbeResult {
+                        diff_cache: get_workspace_diff(&cwd_bg),
+                        file_entries: list_workspace_entries(&cwd_bg, ""),
+                        worktrees: list_git_worktrees(&cwd_bg),
+                        flat_files: orch_bg.list_workspace_files_flat(240),
+                        rules_report: orch_bg.evaluate_workspace_rules(&[]),
+                        ready_sources: orch_bg.detect_ready_startup_sources(),
+                    };
+                    if let Ok(mut s) = slot_bg.lock() {
+                        *s = Some(probe);
+                    }
+                    ctx_bg.request_repaint();
+                });
+                (
+                    (false, String::new(), Vec::new()),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    RulesEvalReport::default(),
+                    Vec::new(),
+                )
+            };
         let saved_draft = orch.store.get_meta("ui_chat_draft").unwrap_or_default();
         let all_provs_init = orch.store.list_providers();
         let init_arena_a = all_provs_init.first().map(|x| x.id.clone()).unwrap_or_default();
@@ -715,8 +821,8 @@ impl FocusDeckApp {
             }
             let _ = orch.pet_react_to_command("帮我排查这个 panic 报错并按第一性原理找根因", false);
         }
-        let show_companion_adopt = snap_adopt
-            || (snapshot_out.is_none() && !comp_st.adopted && !comp_st.dismissed_onboarding);
+        // Keep first open calm & lightweight: never block cold launch with a modal (user clicks `领养` anytime in sidebar!)
+        let show_companion_adopt = snap_adopt;
         let show_companion_hall = snap_hall || snap_dex || snap_studio || snap_recipes || snap_pasture || snap_metaverse;
         let companion_hall_tab = if snap_metaverse {
             CompanionHallTab::Metaverse
@@ -813,7 +919,6 @@ impl FocusDeckApp {
         let presets = provider_presets();
         let first = &presets[0];
         let specs = all_channel_specs();
-        let startup_ready_sources = orch.detect_ready_startup_sources();
         let snap_cockpit_diff = std::env::var("FOCUSDECK_SNAPSHOT_COCKPIT_DIFF").ok().as_deref() == Some("1");
         let mut init_l2_diff_open = HashSet::new();
         let mut init_l2_diff_map: HashMap<String, Vec<FileDiff>> = HashMap::new();
@@ -1097,6 +1202,8 @@ impl FocusDeckApp {
             bg_refresh_needed: Arc::new(AtomicBool::new(false)),
             bg_workspace_reset_needed: Arc::new(AtomicBool::new(false)),
             bg_pr_draft_ready: Arc::new(Mutex::new(None)),
+            startup_bg_slot,
+            frame_cache: UiFrameCache::default(),
             cli_probing: Arc::new(AtomicBool::new(false)),
             pending_rollback_ckpt_id: None,
             cockpit_probe_busy: Arc::new(AtomicBool::new(false)),
@@ -1131,6 +1238,35 @@ impl FocusDeckApp {
             snapshot_frame: 0,
             snapshot_force_floating_overlay,
         }
+    }
+
+    /// Refreshes cached SQLite projections ONLY when `store.revision()` changed or TTL elapsed
+    /// (turns 20 SQLite SELECTs/frame into 0 SELECTs/frame during smooth idle/hover/typing!).
+    pub(crate) fn sync_frame_cache(&mut self, is_busy: bool) {
+        let cur_rev = self.orch.store.revision();
+        let elapsed_ms = self.frame_cache.refreshed_at.elapsed().as_millis();
+        let ttl_ms = if is_busy { 250 } else { 1500 };
+        if self.frame_cache.store_rev == cur_rev && elapsed_ms < ttl_ms {
+            return;
+        }
+        self.frame_cache.tasks = self.orch.store.list_tasks();
+        self.frame_cache.unread_l2 = self.orch.store.list_outbox(true);
+        self.frame_cache.providers = self.orch.store.list_providers();
+        self.frame_cache.channels = self.orch.store.list_notify_channels();
+        self.frame_cache.roi = self.orch.compute_roi();
+        self.frame_cache.active_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
+        self.frame_cache.all_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 160);
+        self.frame_cache.speed_snap = self.orch.model_speed_snapshot();
+        self.frame_cache.comp_state = self.orch.companion_state();
+        self.frame_cache.unread_ntf = self.orch.unread_notification_count();
+        self.frame_cache.gh_act = self.orch.github_actionable_count();
+        self.frame_cache.bank_cnt = self.orch.list_bank_entries().len();
+        self.frame_cache.plg_cnt = self.orch.installed_plugins().len();
+        self.frame_cache.has_habits = !self.orch.list_habit_candidates().is_empty();
+        self.frame_cache.tel = self.orch.get_decoupled_telemetry();
+        self.frame_cache.wl_ratio = (self.frame_cache.speed_snap.context_pct as f64) / 100.0;
+        self.frame_cache.store_rev = cur_rev;
+        self.frame_cache.refreshed_at = std::time::Instant::now();
     }
 
     pub(crate) fn set_toast(&self, msg: impl Into<String>) {

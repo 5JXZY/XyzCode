@@ -99,15 +99,15 @@ impl FocusDeckApp {
                     }
                     ui.add_space(6.0);
                     let in_knowledge = matches!(self.tab, MainTab::Bank | MainTab::Workflows);
-                    let habit_dot = if !self.orch.list_habit_candidates().is_empty() { Some(p.orange) } else { None };
+                    let habit_dot = if self.frame_cache.has_habits { Some(p.orange) } else { None };
                     if app_rail_icon_btn(ui, p, NavIcon::Brain, "知识与模板 · 上下文 / 记忆大脑 / 职业 (Ctrl+3)", in_knowledge, habit_dot) {
                         if !in_knowledge {
                             self.tab = MainTab::Bank;
                         }
                     }
                     ui.add_space(6.0);
-                    let unread_ntf = self.orch.unread_notification_count();
-                    let gh_act = self.orch.github_actionable_count();
+                    let unread_ntf = self.frame_cache.unread_ntf;
+                    let gh_act = self.frame_cache.gh_act;
                     let ntf_dot = if unread_ntf > 0 || gh_act > 0 { Some(p.orange) } else { None };
                     if app_rail_icon_btn(ui, p, NavIcon::Broadcast, "提醒与雷达 · 站内箱 / GitHub 防漏 / 14 渠道 (Ctrl+4)", self.tab == MainTab::Notify, ntf_dot) {
                         self.tab = MainTab::Notify;
@@ -130,7 +130,7 @@ impl FocusDeckApp {
 
                 // Bottom Rail: Theme Toggle + Live Mini Digital Pet Avatar
                 ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
-                    let comp = self.orch.companion_state();
+                    let comp = self.frame_cache.comp_state.clone();
                     let sp = comp.current_species();
                     let (av, av_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                     ui.painter().circle_filled(av.center(), 13.5, p.card_elevated);
@@ -239,7 +239,7 @@ impl FocusDeckApp {
                     ui.add_space(10.0);
 
                     // Scrollable Bots + Projects Body (reserving exact height for Companion Habitat + divider + bottom status bar)
-                    let comp_state = self.orch.companion_state();
+                    let comp_state = self.frame_cache.comp_state.clone();
                     let show_habitat = comp_state.visible && !comp_state.minimized;
                     let has_squad_row = active_workers > 0
                         || comp_state.current_visitor_id.is_some()
@@ -332,7 +332,7 @@ impl FocusDeckApp {
                             // Pillar 3: Knowledge, Memory Brain & Profession Templates
                             let in_knowledge = matches!(self.tab, MainTab::Bank | MainTab::Workflows);
                             let prof = self.orch.resolved_profession();
-                            let bank_cnt = self.orch.list_bank_entries().len();
+                            let bank_cnt = self.frame_cache.bank_cnt;
                             let know_sub = format!("{} · {} 条上下文资产", prof.name, bank_cnt);
                             if chrome_nav_row(
                                 ui,
@@ -353,8 +353,8 @@ impl FocusDeckApp {
                             ui.add_space(3.0);
 
                             // Pillar 4: Notifications & GitHub Smart Radar
-                            let unread_ntf = self.orch.unread_notification_count();
-                            let gh_act = self.orch.github_actionable_count();
+                            let unread_ntf = self.frame_cache.unread_ntf;
+                            let gh_act = self.frame_cache.gh_act;
                             let ch_sub = if unread_ntf > 0 && gh_act > 0 {
                                 format!("{} 未读 · GitHub {} 待处理", unread_ntf, gh_act)
                             } else if unread_ntf > 0 {
@@ -390,7 +390,7 @@ impl FocusDeckApp {
                             // Pillar 5: Models, Universal Plugin Marketplace & Security Gateway
                             let in_settings = matches!(self.tab, MainTab::Providers | MainTab::Plugins | MainTab::Gateway);
                             let gw_on = self.orch.gateway_addr().is_some();
-                            let plg_n = self.orch.installed_plugins().len();
+                            let plg_n = self.frame_cache.plg_cnt;
                             let set_sub = if let Some(dp) = providers.iter().find(|x| x.is_default).or_else(|| providers.first()) {
                                 if plg_n > 0 {
                                     format!("{} · {} 款插件", dp.name, plg_n)
@@ -667,8 +667,8 @@ impl FocusDeckApp {
                     if let Some(done_msg) = self.orch.poll_companion_focus_timer() {
                         self.set_toast(done_msg);
                     }
-                    let tel = self.orch.get_decoupled_telemetry();
-                    let wl = self.orch.context_waterline();
+                    let tel = self.frame_cache.tel.clone();
+                    let wl_ratio = self.frame_cache.wl_ratio;
                     let (comp_act, comp_bubble, comp_xp_pop, comp_heart, comp_flash, focus_rem) = self
                         .orch
                         .companion_rt
@@ -678,7 +678,7 @@ impl FocusDeckApp {
                                 &comp_state,
                                 is_busy,
                                 unread_l2.len(),
-                                wl.ratio,
+                                wl_ratio,
                             );
                             let now = std::time::Instant::now();
                             (

@@ -291,6 +291,7 @@ impl FocusOrchestrator {
             allow_dispatch: false,
             enforce_guardrails: true,
             protect_existing_tests: true,
+            allow_outside_workspace: false,
             max_steps: 2,
             token_cap_tau: 60_000,
             steer_queue: None,
@@ -796,6 +797,23 @@ impl FocusOrchestrator {
                 Some(e) => format!("{}/{} ({})", provider.name, model_name, e),
                 None => format!("{}/{}", provider.name, model_name),
             };
+            let perm = self.permission_level();
+            let eff_read_only = match perm {
+                crate::types::PermissionLevel::ReadOnly => true,
+                crate::types::PermissionLevel::FullAccess => false,
+                crate::types::PermissionLevel::WorkspaceDefault => role_mode.read_only,
+            };
+            let eff_allow_shell = match perm {
+                crate::types::PermissionLevel::ReadOnly => false,
+                crate::types::PermissionLevel::FullAccess => true,
+                crate::types::PermissionLevel::WorkspaceDefault => role_mode.allow_shell,
+            };
+            let eff_guardrails = match perm {
+                crate::types::PermissionLevel::FullAccess => false,
+                _ => g.enforce_high_stakes,
+            };
+            let eff_outside = perm == crate::types::PermissionLevel::FullAccess;
+
             let req = ByokRequest {
                 provider,
                 model: model_name,
@@ -804,11 +822,12 @@ impl FocusOrchestrator {
                 system_prompt: sys_prompt,
                 history,
                 user_images: effective_images,
-                read_only: role_mode.read_only,
-                allow_shell: role_mode.allow_shell,
-                allow_dispatch: mode == InteractionMode::Steward && role_mode.allow_dispatch,
-                enforce_guardrails: g.enforce_high_stakes,
-                protect_existing_tests: g.protect_existing_tests,
+                read_only: eff_read_only,
+                allow_shell: eff_allow_shell,
+                allow_dispatch: mode == InteractionMode::Steward && role_mode.allow_dispatch && !eff_read_only,
+                enforce_guardrails: eff_guardrails,
+                protect_existing_tests: g.protect_existing_tests && !eff_outside,
+                allow_outside_workspace: eff_outside,
                 max_steps: g.max_agent_steps.clamp(8, 60),
                 token_cap_tau: g.task_token_hard_cap_tau,
                 steer_queue: Some(Arc::clone(&self.steer_queue)),

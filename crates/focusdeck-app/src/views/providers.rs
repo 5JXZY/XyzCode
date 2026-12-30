@@ -125,10 +125,17 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                         let resp = if self.prov_preset_idx == i { btn_primary(ui, p, pr.name) } else { btn_secondary(ui, p, pr.name) };
                         if resp.clicked() {
                             self.prov_preset_idx = i;
-                            self.prov_name = pr.name.into();
-                            self.prov_base_url = pr.base_url.into();
-                            self.prov_model = pr.default_model.into();
-                            self.prov_fast_model = pr.fast_model.into();
+                            if pr.kind == focusdeck_core::types::ProviderKind::Custom {
+                                self.prov_name.clear();
+                                self.prov_base_url.clear();
+                                self.prov_model.clear();
+                                self.prov_fast_model.clear();
+                            } else {
+                                self.prov_name = pr.name.into();
+                                self.prov_base_url = pr.base_url.into();
+                                self.prov_model = pr.default_model.into();
+                                self.prov_fast_model = pr.fast_model.into();
+                            }
                         }
                     }
                 });
@@ -189,19 +196,18 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     ui.checkbox(&mut self.prov_is_default, "设为默认主力提供商");
                     ui.add_space(8.0);
-                    // XyzCode Reasoning Effort selector
-                    ui.label(RichText::new("推理深度:").color(p.fg_muted).size(11.6));
+                    // XyzCode Custom Reasoning Effort selector (6 levels)
+                    ui.label(RichText::new("思考强度:").color(p.fg_muted).size(11.6));
                     let cur_eff = self.orch.reasoning_effort();
-                    for (eff, lbl) in [
-                        (ReasoningEffort::Auto, "默认"),
-                        (ReasoningEffort::Low, "Low"),
-                        (ReasoningEffort::Medium, "Medium"),
-                        (ReasoningEffort::High, "High"),
-                    ] {
-                        let r = if cur_eff == eff { btn_primary(ui, p, lbl) } else { btn_ghost(ui, p, lbl) };
-                        if r.clicked() {
-                            let _ = self.orch.set_reasoning_effort(eff);
-                            self.set_toast(format!("推理深度档位已设为：{}", eff.label()));
+                    for eff in ReasoningEffort::all() {
+                        let r = if cur_eff == *eff {
+                            btn_primary(ui, p, eff.short_label())
+                        } else {
+                            btn_ghost(ui, p, eff.short_label())
+                        };
+                        if r.on_hover_text(eff.desc()).clicked() {
+                            let _ = self.orch.set_reasoning_effort(*eff);
+                            self.set_toast(format!("思考强度已设为：{}（{}）", eff.short_label(), eff.desc()));
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

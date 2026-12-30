@@ -568,6 +568,11 @@ pub fn btn_ghost(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response 
 }
 
 
+fn is_example_placeholder_value(s: &str) -> bool {
+    let t = s.trim();
+    t.contains("example.com") || t == "default-model" || t.starts_with("例如：")
+}
+
 pub fn studio_text_input(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -598,6 +603,24 @@ pub fn studio_text_input(
                     .desired_width(width),
             )
         });
+    let resp = out.inner;
+    // Smart auto-overwrite on focus:
+    // 1. Dummy example URLs/placeholders clear automatically on focus so users never backspace them.
+    // 2. Pre-filled URLs/endpoints auto-select-all on focus (like a browser address bar) so typing/pasting replaces cleanly!
+    if resp.gained_focus() {
+        if is_example_placeholder_value(value) {
+            value.clear();
+        } else if !password && !value.is_empty() && (value.starts_with("http://") || value.starts_with("https://")) {
+            let char_len = value.chars().count();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(char_len),
+                )));
+                state.store(ui.ctx(), id);
+            }
+        }
+    }
     if has_focus {
         ui.painter().rect_stroke(
             out.response.rect.expand(1.5),
@@ -613,7 +636,7 @@ pub fn studio_text_input(
             egui::StrokeKind::Inside,
         );
     }
-    out.inner
+    resp
 }
 
 pub fn studio_multiline_input(

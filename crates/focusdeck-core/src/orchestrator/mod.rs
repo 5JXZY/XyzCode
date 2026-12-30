@@ -15,7 +15,7 @@ mod plugins;
 mod review;
 mod workers;
 
-use crate::agent::{detect_env_provider_keys, discover_cli_drivers};
+use crate::agent::detect_env_provider_keys;
 use crate::arena::{
     adopt_arena_winner as arena_adopt_winner, inspect_contender_metrics, load_arena_leaderboard,
     load_arena_races, ArenaLiveMetrics, ArenaModelStat, ArenaRace,
@@ -68,8 +68,8 @@ use crate::pet_retention::check_warm_return;
 use crate::store::FocusStore;
 use crate::types::{
     provider_presets, ChatMessage, CliDriverInfo, ComputeSpec, CustomWorkflow, DeadEndEntry,
-    DecoupledTelemetry, InteractionMode, LedgerEntry, NotifyChannelConfig, PlanStep,
-    PortableSettings, ProviderConfig, ProviderKind, ReasoningEffort, ToolCallRecord,
+    DecoupledTelemetry, InteractionMode, LedgerEntry, NotifyChannelConfig, PermissionLevel,
+    PlanStep, PortableSettings, ProviderConfig, ProviderKind, ReasoningEffort, ToolCallRecord,
     COORDINATOR_SESSION_ID,
 };
 use anyhow::Result;
@@ -220,7 +220,9 @@ impl FocusOrchestrator {
             let _ = store.set_meta("context_bank_seeded", "1");
         }
 
-        let drivers = discover_cli_drivers();
+        // Lightweight startup: do NOT spawn 5x synchronous `where.exe` CLI probes on the UI startup thread!
+        // Background startup task populates `cli_drivers` cleanly within ~50ms.
+        let drivers = Vec::new();
         let vault = Arc::new(Mutex::new(SecretsVault::open_locked(&dir)));
         let now_local = chrono::Local::now();
         let initial_wellness = store
@@ -347,21 +349,43 @@ impl FocusOrchestrator {
 
     pub fn reasoning_effort(&self) -> ReasoningEffort {
         match self.store.get_meta("reasoning_effort").as_deref() {
+            Some("off") | Some("none") => ReasoningEffort::Off,
             Some("low") => ReasoningEffort::Low,
             Some("medium") => ReasoningEffort::Medium,
             Some("high") => ReasoningEffort::High,
+            Some("max") | Some("xhigh") => ReasoningEffort::Max,
             _ => ReasoningEffort::Auto,
         }
     }
 
     pub fn set_reasoning_effort(&self, effort: ReasoningEffort) -> Result<()> {
         let s = match effort {
+            ReasoningEffort::Off => "off",
             ReasoningEffort::Auto => "auto",
             ReasoningEffort::Low => "low",
             ReasoningEffort::Medium => "medium",
             ReasoningEffort::High => "high",
+            ReasoningEffort::Max => "max",
         };
         self.store.set_meta("reasoning_effort", s)
+    }
+
+    /// Active execution permission level (`WorkspaceDefault` | `FullAccess` | `ReadOnly`).
+    pub fn permission_level(&self) -> PermissionLevel {
+        self.store
+            .get_meta("permission_level")
+            .as_deref()
+            .map(PermissionLevel::from_str_lossy)
+            .unwrap_or_default()
+    }
+
+    pub fn set_permission_level(&self, level: PermissionLevel) -> Result<()> {
+        self.store.set_meta("permission_level", level.as_str())?;
+        // Keep high-stakes guardrail aligned cleanly with WorkspaceDefault vs FullAccess
+        let mut g = self.store.get_guardrails();
+        g.enforce_high_stakes = level != PermissionLevel::FullAccess;
+        let _ = self.store.save_guardrails(&g);
+        Ok(())
     }
 
     pub fn save_provider(
@@ -447,6 +471,15 @@ impl FocusOrchestrator {
         target.updated_at = Utc::now().to_rfc3339();
         self.store.upsert_provider(&target)?;
         Ok(target)
+    }
+
+    /// Refreshes local CLI driver discovery off the UI thread and updates the cached list.
+    pub fn refresh_cli_drivers(&self) -> Vec<CliDriverInfo> {
+        let found = crate::agent::discover_cli_drivers();
+        if let Ok(mut g) = self.cli_drivers.lock() {
+            *g = found.clone();
+        }
+        found
     }
 
     /// Zero-network startup probe returning ready local model sources: `(source_kind, label)`

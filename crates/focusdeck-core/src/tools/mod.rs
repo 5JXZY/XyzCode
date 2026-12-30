@@ -102,10 +102,22 @@ fn canonicalize_with_existing_ancestor(p: &Path) -> PathBuf {
 }
 
 pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String> {
+    confine_path_with_policy(root, raw, false)
+}
+
+/// Resolves a filesystem path according to active permission policy:
+/// - `allow_outside_workspace == false` (WorkspaceDefault): strictly confines inside `root`, rejecting `..` escapes.
+/// - `allow_outside_workspace == true` (FullAccess): allows absolute or relative paths anywhere on disk while
+///   STILL enforcing the encrypted Vault / storage privacy fence.
+pub fn confine_path_with_policy(
+    root: &Path,
+    raw: &str,
+    allow_outside_workspace: bool,
+) -> Result<(PathBuf, String), String> {
     if let Some(fence_reason) = check_storage_privacy_fence(raw) {
         return Err(fence_reason);
     }
-    if raw.contains("..") {
+    if !allow_outside_workspace && raw.contains("..") {
         return Err(format!("路径越界拦截：禁止使用 `..` 逃逸工作区 ({})", raw));
     }
     let clean_root = strip_win_verbatim(&std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
@@ -117,6 +129,13 @@ pub fn confine_path(root: &Path, raw: &str) -> Result<(PathBuf, String), String>
     };
     if let Some(fence_reason) = check_storage_privacy_fence(&candidate.to_string_lossy()) {
         return Err(fence_reason);
+    }
+    if allow_outside_workspace {
+        let display = candidate
+            .strip_prefix(&clean_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| candidate.to_string_lossy().replace('\\', "/"));
+        return Ok((candidate, display));
     }
     let rel = candidate
         .strip_prefix(&clean_root)
@@ -482,12 +501,35 @@ pub fn execute_workspace_tool(
     enforce_guardrails: bool,
     protect_existing_tests: bool,
 ) -> ToolRunOutcome {
+    execute_workspace_tool_with_policy(
+        cwd,
+        name,
+        args,
+        read_only,
+        allow_shell,
+        enforce_guardrails,
+        protect_existing_tests,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_workspace_tool_with_policy(
+    cwd: &Path,
+    name: &str,
+    args: &Value,
+    read_only: bool,
+    allow_shell: bool,
+    enforce_guardrails: bool,
+    protect_existing_tests: bool,
+    allow_outside_workspace: bool,
+) -> ToolRunOutcome {
     match name {
-        "read_file" => fs::run_read_file(cwd, args),
-        "glob_files" => fs::run_glob_files(cwd, args),
-        "grep_files" => fs::run_grep_files(cwd, args),
-        "write_file" => fs::run_write_file(cwd, args, read_only, protect_existing_tests),
-        "edit_file" => fs::run_edit_file(cwd, args, read_only, protect_existing_tests),
+        "read_file" => fs::run_read_file_with_policy(cwd, args, allow_outside_workspace),
+        "glob_files" => fs::run_glob_files_with_policy(cwd, args, allow_outside_workspace),
+        "grep_files" => fs::run_grep_files_with_policy(cwd, args, allow_outside_workspace),
+        "write_file" => fs::run_write_file_with_policy(cwd, args, read_only, protect_existing_tests, allow_outside_workspace),
+        "edit_file" => fs::run_edit_file_with_policy(cwd, args, read_only, protect_existing_tests, allow_outside_workspace),
         "inspect_image" => vision::run_inspect_image(cwd, args),
         "browser_fetch" => browser::run_browser_fetch(args),
         "browser_inspect" => browser::run_browser_inspect(cwd, args),

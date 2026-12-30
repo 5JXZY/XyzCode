@@ -127,9 +127,9 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             kind: ProviderKind::Custom,
             name: "自定义端点",
             tagline: "任意 vLLM / LiteLLM / OneAPI OpenAI 兼容网关",
-            base_url: "https://api.example.com/v1",
-            default_model: "default-model",
-            fast_model: "default-model",
+            base_url: "",
+            default_model: "",
+            fast_model: "",
             requires_key: false,
         },
     ]
@@ -138,38 +138,139 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
+    Off,
     #[default]
     Auto,
     Low,
     Medium,
     High,
+    Max,
 }
 
 impl ReasoningEffort {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Off,
+            Self::Auto,
+            Self::Low,
+            Self::Medium,
+            Self::High,
+            Self::Max,
+        ]
+    }
+
     pub fn as_api_str(&self) -> Option<&'static str> {
         match self {
+            ReasoningEffort::Off => Some("none"),
             ReasoningEffort::Auto => None,
             ReasoningEffort::Low => Some("low"),
             ReasoningEffort::Medium => Some("medium"),
             ReasoningEffort::High => Some("high"),
+            ReasoningEffort::Max => Some("xhigh"),
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            ReasoningEffort::Off => "关闭",
+            ReasoningEffort::Auto => "自动",
+            ReasoningEffort::Low => "轻量",
+            ReasoningEffort::Medium => "标准",
+            ReasoningEffort::High => "深度",
+            ReasoningEffort::Max => "极限",
         }
     }
 
     pub fn label(&self) -> &'static str {
         match self {
-            ReasoningEffort::Auto => "推理:默认",
-            ReasoningEffort::Low => "推理:低",
-            ReasoningEffort::Medium => "推理:中",
-            ReasoningEffort::High => "推理:高",
+            ReasoningEffort::Off => "思考:关闭",
+            ReasoningEffort::Auto => "思考:自动",
+            ReasoningEffort::Low => "思考:轻量",
+            ReasoningEffort::Medium => "思考:标准",
+            ReasoningEffort::High => "思考:深度",
+            ReasoningEffort::Max => "思考:极限",
+        }
+    }
+
+    pub fn desc(&self) -> &'static str {
+        match self {
+            ReasoningEffort::Off => "关闭深度思考，最低延迟极速响应",
+            ReasoningEffort::Auto => "由模型按任务复杂度自适应决定",
+            ReasoningEffort::Low => "轻度推理，兼顾响应速度与准确度",
+            ReasoningEffort::Medium => "均衡思考深度，适合日常开发与分析",
+            ReasoningEffort::High => "深度推理，适合复杂架构、排错与审查",
+            ReasoningEffort::Max => "拉满思考预算，攻克高难度复杂问题",
         }
     }
 
     pub fn next(&self) -> Self {
         match self {
+            ReasoningEffort::Off => ReasoningEffort::Auto,
             ReasoningEffort::Auto => ReasoningEffort::Low,
             ReasoningEffort::Low => ReasoningEffort::Medium,
             ReasoningEffort::Medium => ReasoningEffort::High,
-            ReasoningEffort::High => ReasoningEffort::Auto,
+            ReasoningEffort::High => ReasoningEffort::Max,
+            ReasoningEffort::Max => ReasoningEffort::Off,
+        }
+    }
+}
+
+/// First-class Workspace vs Full-Access vs Read-Only execution permission level selectable right in the chat bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    /// Default safe workspace mode: file access confined to current workspace + high-stakes command guard.
+    #[default]
+    WorkspaceDefault,
+    /// Full autonomous access: allows cross-directory read/write & bypasses high-stakes confirmation prompts
+    /// (still respects encrypted Vault & private key fence).
+    FullAccess,
+    /// Strict read-only planning & analysis mode: blocks file writes and shell execution.
+    ReadOnly,
+}
+
+impl PermissionLevel {
+    pub fn all() -> &'static [Self] {
+        &[Self::WorkspaceDefault, Self::FullAccess, Self::ReadOnly]
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::WorkspaceDefault => "workspace_default",
+            Self::FullAccess => "full_access",
+            Self::ReadOnly => "read_only",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim() {
+            "full_access" | "full" => Self::FullAccess,
+            "read_only" | "readonly" => Self::ReadOnly,
+            _ => Self::WorkspaceDefault,
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            Self::WorkspaceDefault => "工作区",
+            Self::FullAccess => "完全权限",
+            Self::ReadOnly => "仅只读",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::WorkspaceDefault => "默认工作区权限",
+            Self::FullAccess => "完全权限（全自主放行）",
+            Self::ReadOnly => "仅只读（安全规划模式）",
+        }
+    }
+
+    pub fn desc(&self) -> &'static str {
+        match self {
+            Self::WorkspaceDefault => "读写严格限定当前工作区，高危命令需拍板确认",
+            Self::FullAccess => "允许跨目录读写与免确认执行命令（仍守密钥保险箱底线）",
+            Self::ReadOnly => "仅阅读检索与分析，禁止修改任何文件或运行 Shell",
         }
     }
 }

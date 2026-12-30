@@ -6,7 +6,7 @@ use crate::capabilities::builtin_capability_packs;
 use crate::mcp_client::{call_external_mcp_tool, load_external_mcp_servers};
 use crate::modes::RoleModeDef;
 use crate::tools::{
-    confine_path, execute_sandboxed_shell_with_env, execute_workspace_tool,
+    confine_path, execute_sandboxed_shell_with_env, execute_workspace_tool_with_policy,
     shell::DEFAULT_SHELL_TIMEOUT_SECS, ImageAttachment,
 };
 use crate::types::{ArtifactRef, PlanStep, ToolCallRecord};
@@ -483,6 +483,7 @@ where
     let allow_shell = req.allow_shell;
     let enforce_guardrails = req.enforce_guardrails;
     let protect_existing_tests = req.protect_existing_tests;
+    let allow_outside_workspace = req.allow_outside_workspace;
     let vault = req.vault.clone();
 
     let out = tokio::task::spawn_blocking(move || {
@@ -513,7 +514,7 @@ where
                 );
             }
         }
-        execute_workspace_tool(
+        execute_workspace_tool_with_policy(
             &cwd,
             &tool_name,
             &parsed_args,
@@ -521,6 +522,7 @@ where
             allow_shell,
             enforce_guardrails,
             protect_existing_tests,
+            allow_outside_workspace,
         )
     })
     .await

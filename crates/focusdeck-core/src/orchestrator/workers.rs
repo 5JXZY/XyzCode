@@ -431,6 +431,8 @@ impl FocusOrchestrator {
                 sys_p.push_str("\n\n");
                 sys_p.push_str(&mcp_block);
             }
+            let perm = self.permission_level();
+            let eff_outside = perm == crate::types::PermissionLevel::FullAccess;
             let req = ByokRequest {
                 provider,
                 model,
@@ -439,11 +441,12 @@ impl FocusOrchestrator {
                 system_prompt: sys_p,
                 history: vec![("user".into(), full_prompt)],
                 user_images: vec![],
-                read_only: fix_boundary.read_only,
-                allow_shell: fix_boundary.allow_shell,
+                read_only: fix_boundary.read_only || perm == crate::types::PermissionLevel::ReadOnly,
+                allow_shell: fix_boundary.allow_shell && perm != crate::types::PermissionLevel::ReadOnly,
                 allow_dispatch: false,
-                enforce_guardrails: g.enforce_high_stakes,
-                protect_existing_tests: g.protect_existing_tests,
+                enforce_guardrails: if eff_outside { false } else { g.enforce_high_stakes },
+                protect_existing_tests: g.protect_existing_tests && !eff_outside,
+                allow_outside_workspace: eff_outside,
                 max_steps: g.max_agent_steps.clamp(12, 60),
                 token_cap_tau: task.token_cap_tau,
                 steer_queue: None,

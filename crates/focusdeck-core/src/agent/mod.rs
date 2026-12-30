@@ -42,6 +42,8 @@ pub struct ByokRequest {
     pub allow_dispatch: bool,
     pub enforce_guardrails: bool,
     pub protect_existing_tests: bool,
+    /// When true (`PermissionLevel::FullAccess`), FS tools may read/write paths outside `cwd` (still respecting Vault privacy fence).
+    pub allow_outside_workspace: bool,
     pub max_steps: usize,
     pub token_cap_tau: u64,
     /// Optional mid-flight Steer queue drained safely between tool rounds without aborting!

@@ -46,6 +46,16 @@ impl eframe::App for FocusDeckApp {
         } else if self.bg_refresh_needed.swap(false, Ordering::SeqCst) {
             self.refresh_workspace_views();
         }
+        if let Ok(mut slot) = self.startup_bg_slot.lock() {
+            if let Some(probe) = slot.take() {
+                self.diff_cache = probe.diff_cache;
+                self.file_entries = probe.file_entries;
+                self.worktrees = probe.worktrees;
+                self.flat_files = probe.flat_files;
+                self.rules_report = probe.rules_report;
+                self.startup_ready_sources = probe.ready_sources;
+            }
+        }
         if let Ok(mut slot) = self.bg_pr_draft_ready.lock() {
             if let Some(draft) = slot.take() {
                 self.pr_draft_modal = Some(draft);
@@ -54,12 +64,13 @@ impl eframe::App for FocusDeckApp {
         self.poll_github_radar_background(ctx);
         let p = self.palette;
         let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);
-        let tasks = self.orch.store.list_tasks();
+        self.sync_frame_cache(is_busy);
+        let tasks = self.frame_cache.tasks.clone();
         let active_workers = tasks.iter().filter(|t| t.status.is_active()).count();
-        let unread_l2 = self.orch.store.list_outbox(true);
-        let providers = self.orch.store.list_providers();
-        let channels = self.orch.store.list_notify_channels();
-        let roi = self.orch.compute_roi();
+        let unread_l2 = self.frame_cache.unread_l2.clone();
+        let providers = self.frame_cache.providers.clone();
+        let channels = self.frame_cache.channels.clone();
+        let roi = self.frame_cache.roi.clone();
 
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.show_dispatch_modal = !self.show_dispatch_modal;

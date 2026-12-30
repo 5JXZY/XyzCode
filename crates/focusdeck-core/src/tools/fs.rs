@@ -1,15 +1,19 @@
 //! L0 FS-Direct Workspace Tools (`read_file`, `glob_files`, `grep_files`, `write_file`, `edit_file`).
 //! Pure Rust direct filesystem I/O: 0 shell spawns, 0 VM wakeups, strict workspace confinement & existing-test lock.
 
-use super::{confine_path, err_outcome, ToolRunOutcome};
+use super::{confine_path_with_policy, err_outcome, ToolRunOutcome};
 use crate::goldmines::check_existing_test_lock;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
 pub fn run_read_file(cwd: &Path, args: &Value) -> ToolRunOutcome {
+    run_read_file_with_policy(cwd, args, false)
+}
+
+pub fn run_read_file_with_policy(cwd: &Path, args: &Value, allow_outside: bool) -> ToolRunOutcome {
     let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-    let (full, rel) = match confine_path(cwd, raw_path) {
+    let (full, rel) = match confine_path_with_policy(cwd, raw_path, allow_outside) {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
@@ -68,13 +72,23 @@ pub fn run_read_file(cwd: &Path, args: &Value) -> ToolRunOutcome {
 }
 
 pub fn run_glob_files(cwd: &Path, args: &Value) -> ToolRunOutcome {
+    run_glob_files_with_policy(cwd, args, false)
+}
+
+pub fn run_glob_files_with_policy(cwd: &Path, args: &Value, allow_outside: bool) -> ToolRunOutcome {
     let dir = args.get("dir").and_then(|v| v.as_str()).unwrap_or(".");
     let pat = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-    let (base, _) = match confine_path(cwd, dir) {
+    let (base, _) = match confine_path_with_policy(cwd, dir, allow_outside) {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
-    let (clean_root, _) = confine_path(cwd, ".").unwrap_or_else(|_| (cwd.to_path_buf(), String::new()));
+    let clean_root = if allow_outside {
+        base.clone()
+    } else {
+        confine_path_with_policy(cwd, ".", false)
+            .map(|(p, _)| p)
+            .unwrap_or_else(|_| cwd.to_path_buf())
+    };
     let mut found = Vec::new();
     walk_dir_files(&base, &clean_root, &mut found, 350);
     if !pat.is_empty() {
@@ -96,16 +110,26 @@ pub fn run_glob_files(cwd: &Path, args: &Value) -> ToolRunOutcome {
 }
 
 pub fn run_grep_files(cwd: &Path, args: &Value) -> ToolRunOutcome {
+    run_grep_files_with_policy(cwd, args, false)
+}
+
+pub fn run_grep_files_with_policy(cwd: &Path, args: &Value, allow_outside: bool) -> ToolRunOutcome {
     let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
     if query.is_empty() {
         return err_outcome("query 不能为空".into());
     }
     let dir = args.get("dir").and_then(|v| v.as_str()).unwrap_or(".");
-    let (base, _) = match confine_path(cwd, dir) {
+    let (base, _) = match confine_path_with_policy(cwd, dir, allow_outside) {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
-    let (clean_root, _) = confine_path(cwd, ".").unwrap_or_else(|_| (cwd.to_path_buf(), String::new()));
+    let clean_root = if allow_outside {
+        base.clone()
+    } else {
+        confine_path_with_policy(cwd, ".", false)
+            .map(|(p, _)| p)
+            .unwrap_or_else(|_| cwd.to_path_buf())
+    };
     let mut files = Vec::new();
     walk_dir_files(&base, &clean_root, &mut files, 350);
     let q_lower = query.to_lowercase();
@@ -154,12 +178,22 @@ pub fn run_write_file(
     read_only: bool,
     protect_existing_tests: bool,
 ) -> ToolRunOutcome {
+    run_write_file_with_policy(cwd, args, read_only, protect_existing_tests, false)
+}
+
+pub fn run_write_file_with_policy(
+    cwd: &Path,
+    args: &Value,
+    read_only: bool,
+    protect_existing_tests: bool,
+    allow_outside: bool,
+) -> ToolRunOutcome {
     if read_only {
         return err_outcome("当前阶段处于只读边界（打破致命三角），禁止写入文件。".into());
     }
     let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-    let (full, rel) = match confine_path(cwd, raw_path) {
+    let (full, rel) = match confine_path_with_policy(cwd, raw_path, allow_outside) {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };
@@ -199,6 +233,16 @@ pub fn run_edit_file(
     read_only: bool,
     protect_existing_tests: bool,
 ) -> ToolRunOutcome {
+    run_edit_file_with_policy(cwd, args, read_only, protect_existing_tests, false)
+}
+
+pub fn run_edit_file_with_policy(
+    cwd: &Path,
+    args: &Value,
+    read_only: bool,
+    protect_existing_tests: bool,
+    allow_outside: bool,
+) -> ToolRunOutcome {
     if read_only {
         return err_outcome("当前阶段处于只读边界，禁止编辑文件。".into());
     }
@@ -208,7 +252,7 @@ pub fn run_edit_file(
     if target.is_empty() {
         return err_outcome("edit_file 的 target 不能为空（如需整文件写入请用 write_file）".into());
     }
-    let (full, rel) = match confine_path(cwd, raw_path) {
+    let (full, rel) = match confine_path_with_policy(cwd, raw_path, allow_outside) {
         Ok(v) => v,
         Err(e) => return err_outcome(e),
     };

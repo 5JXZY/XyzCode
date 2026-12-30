@@ -14,7 +14,9 @@ use focusdeck_core::tools::{
     desktop::{paste_clipboard_image_attachment, run_desktop_screenshot},
     load_image_attachment,
 };
-use focusdeck_core::types::{ComputeProfile, ComputeSpec, InteractionMode};
+use focusdeck_core::types::{
+    ComputeProfile, ComputeSpec, InteractionMode, PermissionLevel, ReasoningEffort,
+};
 
 /// Shared quiet pill button used across the composer bottom bar (eliminates repeated styling boilerplate).
 fn composer_quiet_pill(
@@ -977,14 +979,71 @@ impl FocusDeckApp {
                 });
 
             let bar_w = ui.available_width();
-            // 3. Clean Restrained Execution Controls: Keep active PII visible + single `⋯` param menu;
-            //    full active parameters stay scannable at a glance on the bottom telemetry strip!
+            // 3. Direct First-Class Selectors: Custom Thinking Intensity + Permission Level right beside Model!
             let cur_effort = self.orch.reasoning_effort();
+            let cur_perm = self.orch.permission_level();
             let cur_spec = self.orch.default_compute_spec();
             let cur_steps = self.orch.max_agent_steps();
             let pii_on = self.orch.pii_shield_enabled();
 
-            if (pii_on || bar_w > 300.0)
+            // 3a. Custom Thinking / Reasoning Intensity Picker (关闭/自动/轻量/标准/深度/极限)
+            ui.menu_button(
+                RichText::new(format!("思考:{} ▾", cur_effort.short_label()))
+                    .color(if cur_effort == ReasoningEffort::Auto { p.fg_muted } else { p.accent_fg })
+                    .size(10.8),
+                |ui| {
+                    ui.set_min_width(210.0);
+                    ui.label(RichText::new("模型思考强度（实时生效）").color(p.fg_subtle).size(10.4));
+                    ui.separator();
+                    for eff in ReasoningEffort::all() {
+                        let sel = *eff == cur_effort;
+                        let lbl = format!("{} {} — {}", if sel { "●" } else { "○" }, eff.short_label(), eff.desc());
+                        if ui.selectable_label(sel, RichText::new(lbl).size(11.0)).clicked() {
+                            let _ = self.orch.set_reasoning_effort(*eff);
+                            self.set_toast(format!("模型思考强度已设为：{}（{}）", eff.short_label(), eff.desc()));
+                            ui.close_menu();
+                        }
+                    }
+                },
+            )
+            .response
+            .on_hover_text("自定义模型思考强度（关闭极速 / 自动 / 轻量 / 标准 / 深度 / 极限）");
+
+            // 3b. Direct Permission Picker (默认工作区 / 完全权限 / 仅只读)
+            let perm_col = match cur_perm {
+                PermissionLevel::FullAccess => p.warning_fg,
+                PermissionLevel::ReadOnly => p.accent_fg,
+                PermissionLevel::WorkspaceDefault => p.fg_muted,
+            };
+            ui.menu_button(
+                RichText::new(format!("{} ▾", cur_perm.short_label()))
+                    .color(perm_col)
+                    .size(10.8),
+                |ui| {
+                    ui.set_min_width(236.0);
+                    ui.label(RichText::new("执行权限范围（实时生效）").color(p.fg_subtle).size(10.4));
+                    ui.separator();
+                    for lvl in PermissionLevel::all() {
+                        let sel = *lvl == cur_perm;
+                        let lbl = format!("{} {}", if sel { "●" } else { "○" }, lvl.label());
+                        if ui
+                            .selectable_label(sel, RichText::new(lbl).strong().size(11.2))
+                            .on_hover_text(lvl.desc())
+                            .clicked()
+                        {
+                            let _ = self.orch.set_permission_level(*lvl);
+                            self.set_toast(format!("执行权限已切换：{} — {}", lvl.label(), lvl.desc()));
+                            ui.close_menu();
+                        }
+                        ui.label(RichText::new(format!("   {}", lvl.desc())).color(p.fg_subtle).size(10.0));
+                        ui.add_space(2.0);
+                    }
+                },
+            )
+            .response
+            .on_hover_text(format!("当前执行权限：{}（{}）", cur_perm.label(), cur_perm.desc()));
+
+            if (pii_on || bar_w > 340.0)
                 && composer_quiet_pill(
                     ui,
                     p,
@@ -999,13 +1058,7 @@ impl FocusDeckApp {
             }
 
             ui.menu_button(RichText::new("⋯").color(p.fg_muted).strong().size(11.6), |ui| {
-                ui.label(RichText::new("执行参数").color(p.fg_subtle).size(10.4));
-                if ui.button(format!("推理深度：{}（切换）", cur_effort.label())).clicked() {
-                    let next_eff = cur_effort.next();
-                    let _ = self.orch.set_reasoning_effort(next_eff);
-                    self.set_toast(format!("推理深度已切换为：{}", next_eff.label()));
-                    ui.close_menu();
-                }
+                ui.label(RichText::new("高级执行参数").color(p.fg_subtle).size(10.4));
                 if ui.button(format!("算力档位：{}（切换）", cur_spec.profile.label())).clicked() {
                     let next_prof = match cur_spec.profile {
                         ComputeProfile::FsDirect => ComputeProfile::LocalShell,
@@ -1034,7 +1087,7 @@ impl FocusDeckApp {
                     self.set_toast(format!("每轮最大自主步数已设为：{} 步", next_steps));
                     ui.close_menu();
                 }
-                if !pii_on && bar_w <= 300.0 && ui.button("隐私脱敏护盾设置").clicked() {
+                if !pii_on && bar_w <= 340.0 && ui.button("隐私脱敏护盾设置").clicked() {
                     self.open_exclusive_composer_popover("pii");
                     ui.close_menu();
                 }
@@ -1179,7 +1232,7 @@ impl FocusDeckApp {
 
     fn render_composer_telemetry_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(4.0);
-        let spd = self.orch.model_speed_snapshot();
+        let spd = self.frame_cache.speed_snap.clone();
         let used_s = focusdeck_core::types::format_compact_tokens(spd.context_tokens);
         let win_s = focusdeck_core::types::format_compact_tokens(spd.context_window);
         let ctx_col = if spd.context_pct >= 85 {
@@ -1239,12 +1292,8 @@ impl FocusDeckApp {
                 );
             }
             if ui.available_width() > 220.0 {
-                let eff_s = match self.orch.reasoning_effort() {
-                    focusdeck_core::types::ReasoningEffort::Auto => "推理:自动",
-                    focusdeck_core::types::ReasoningEffort::Low => "推理:低",
-                    focusdeck_core::types::ReasoningEffort::Medium => "推理:中",
-                    focusdeck_core::types::ReasoningEffort::High => "推理:高",
-                };
+                let eff_s = self.orch.reasoning_effort().label();
+                let perm_s = self.orch.permission_level().short_label();
                 let prof_s = match self.orch.default_compute_spec().profile {
                     ComputeProfile::FsDirect => "L0直连",
                     ComputeProfile::LocalShell => "L1终端",
@@ -1253,7 +1302,7 @@ impl FocusDeckApp {
                 };
                 ui.label(RichText::new("·").color(p.border_strong).size(10.4));
                 ui.label(
-                    RichText::new(format!("{} · {} · {}步", eff_s, prof_s, self.orch.max_agent_steps()))
+                    RichText::new(format!("{} · {} · {} · {}步", eff_s, perm_s, prof_s, self.orch.max_agent_steps()))
                         .color(p.fg_subtle)
                         .size(10.2),
                 );

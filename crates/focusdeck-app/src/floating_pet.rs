@@ -33,7 +33,7 @@ impl FocusDeckApp {
         unread_l2: &[OutboxItem],
     ) {
         let unread_l2_count = unread_l2.len();
-        let st = self.orch.companion_state();
+        let st = self.frame_cache.comp_state.clone();
         let mode = if self.snapshot_force_floating_overlay {
             FloatingPetMode::WindowCorner
         } else if self.snapshot_out.is_some() {
@@ -49,7 +49,6 @@ impl FocusDeckApp {
 
         let is_busy = self.orch.coordinator_busy.load(Ordering::SeqCst);
         let time_secs = ctx.input(|i| i.time);
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
         let (live_action, live_bubble, show_heart, evolve_flash, focus_rem) = self
             .orch
@@ -70,6 +69,15 @@ impl FocusDeckApp {
                 )
             })
             .unwrap_or((CompanionAction::Idle, None, false, false, None));
+
+        // Lightweight repaint scheduling: smooth when animating, ultra-low-power when idle!
+        if is_busy || show_heart || evolve_flash || active_workers > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(66));
+        } else if focus_rem.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(900));
+        }
 
         match mode {
             FloatingPetMode::Off => {}

@@ -31,10 +31,15 @@ use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
+};
 
 pub struct FocusStore {
     conn: Mutex<Connection>,
+    /// Monotonic lock-free revision bumped on mutations so UI frames skip redundant SQLite queries (0% idle CPU!).
+    rev: AtomicU64,
 }
 
 impl FocusStore {
@@ -321,7 +326,17 @@ impl FocusStore {
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
+            rev: AtomicU64::new(1),
         })
+    }
+
+    /// Lock-free monotonic write revision for zero-SQLite-overhead UI frame caching.
+    pub fn revision(&self) -> u64 {
+        self.rev.load(Ordering::Relaxed)
+    }
+
+    pub fn bump_revision(&self) {
+        self.rev.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Unified poison-safe SQLite lock helper (zero `.unwrap()` in production!).
@@ -360,6 +375,7 @@ impl FocusStore {
             "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, value],
         )?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -413,6 +429,7 @@ impl FocusStore {
              ON CONFLICT(id) DO UPDATE SET json=excluded.json, is_default=excluded.is_default, updated_at=excluded.updated_at",
             params![p.id, serde_json::to_string(p)?, if p.is_default { 1 } else { 0 }, p.updated_at],
         )?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -440,6 +457,7 @@ impl FocusStore {
     pub fn delete_provider(&self, id: &str) -> Result<()> {
         let conn = self.lock_conn();
         conn.execute("DELETE FROM providers WHERE id = ?1", params![id])?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -476,6 +494,7 @@ impl FocusStore {
             ],
         )?;
         conn.execute("DELETE FROM chat_messages_fts WHERE message_id = ?1", params![msg.id])?;
+        self.bump_revision();
         if !msg.content.trim().is_empty() {
             conn.execute(
                 "INSERT INTO chat_messages_fts(message_id, session_id, content) VALUES(?1, ?2, ?3)",
@@ -650,6 +669,7 @@ impl FocusStore {
              ON CONFLICT(id) DO UPDATE SET status=excluded.status, json=excluded.json, updated_at=excluded.updated_at",
             params![task.id, task.status.as_str(), serde_json::to_string(task)?, task.updated_at],
         )?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -690,6 +710,7 @@ impl FocusStore {
              ON CONFLICT(id) DO UPDATE SET status=excluded.status, json=excluded.json, updated_at=excluded.updated_at",
             params![item.id, lvl, item.status, serde_json::to_string(item)?, item.updated_at],
         )?;
+        self.bump_revision();
         Ok(())
     }
 

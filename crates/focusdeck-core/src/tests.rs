@@ -2740,6 +2740,7 @@ fn test_v22_ssd_artifact_sanitization_live_tool_sync_and_step_limit() {
         allow_dispatch: false,
         enforce_guardrails: true,
         protect_existing_tests: true,
+        allow_outside_workspace: false,
         max_steps: 1, // Deliberately trigger step_limit after 1 tool round
         token_cap_tau: 0,
         steer_queue: None,
@@ -2894,6 +2895,7 @@ fn test_v22_inverted_url_normalization_http400_downgrade_200_error_and_binary_fs
         allow_dispatch: false,
         enforce_guardrails: true,
         protect_existing_tests: true,
+        allow_outside_workspace: false,
         max_steps: 2,
         token_cap_tau: 0,
         steer_queue: None,
@@ -3216,6 +3218,7 @@ fn test_v23_logic_audit_hardening() {
             allow_dispatch: false,
             enforce_guardrails: true,
             protect_existing_tests: true,
+            allow_outside_workspace: false,
             max_steps: 2,
             token_cap_tau: 50_000,
             steer_queue: None,
@@ -6599,6 +6602,34 @@ fn test_v35_l2_diff_undo_merge_turn_prompt_and_report_export_e2e() {
     let html_path = orch.export_clean_executive_report(Some("a3"), true).expect("html export");
     let html_txt = fs::read_to_string(&html_path).unwrap();
     assert!(html_txt.contains("<!DOCTYPE html>") && html_txt.contains("&lt;script&gt;"));
+
+    // 6. Custom ReasoningEffort (Off/Max) & PermissionLevel (WorkspaceDefault vs FullAccess vs ReadOnly)
+    use crate::tools::confine_path_with_policy;
+    use crate::types::{PermissionLevel, ReasoningEffort};
+    orch.set_reasoning_effort(ReasoningEffort::Off).unwrap();
+    assert_eq!(orch.reasoning_effort(), ReasoningEffort::Off);
+    assert_eq!(ReasoningEffort::Off.as_api_str(), Some("none"));
+    orch.set_reasoning_effort(ReasoningEffort::Max).unwrap();
+    assert_eq!(orch.reasoning_effort(), ReasoningEffort::Max);
+    assert_eq!(ReasoningEffort::Max.as_api_str(), Some("xhigh"));
+
+    let outside_file = state.join("outside_probe.txt");
+    fs::write(&outside_file, "ok").unwrap();
+    let outside_str = outside_file.to_string_lossy().to_string();
+    assert!(
+        confine_path_with_policy(&repo, &outside_str, false).is_err(),
+        "WorkspaceDefault must block outside paths"
+    );
+    assert!(
+        confine_path_with_policy(&repo, &outside_str, true).is_ok(),
+        "FullAccess must allow outside paths"
+    );
+    orch.set_permission_level(PermissionLevel::FullAccess).unwrap();
+    assert_eq!(orch.permission_level(), PermissionLevel::FullAccess);
+    orch.set_permission_level(PermissionLevel::ReadOnly).unwrap();
+    assert_eq!(orch.permission_level(), PermissionLevel::ReadOnly);
+    orch.set_permission_level(PermissionLevel::WorkspaceDefault).unwrap();
+    assert_eq!(orch.permission_level(), PermissionLevel::WorkspaceDefault);
 
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&state);

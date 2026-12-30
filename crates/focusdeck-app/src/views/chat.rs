@@ -276,9 +276,9 @@ impl FocusDeckApp {
             hairline_divider(ui, p);
         }
 
-        // Inner padded chat stream + optional `/side` drawer + bottom-docked Minimalist Composer
-        let active_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, true, 120);
-        let all_msgs = self.orch.store.list_messages(COORDINATOR_SESSION_ID, false, 160);
+        // Inner padded chat stream + optional `/side` drawer + bottom-docked Minimalist Composer (zero SQLite per frame!)
+        let active_msgs = self.frame_cache.active_msgs.clone();
+        let all_msgs = self.frame_cache.all_msgs.clone();
         let archived_hidden_count = all_msgs.len().saturating_sub(active_msgs.len());
         let msgs = if self.show_archived_chat || active_msgs.is_empty() {
             all_msgs
