@@ -54,7 +54,6 @@ pub enum NavIcon {
     Bell,      // Attention / L2 拍板台
     List,      // Workers / 受管会话池
     Shield,    // 7 大金矿 & 体检
-    Grid,      // 职业包 & 工作流
     Broadcast, // 14 渠道提醒
     Sliders,   // 模型 & CLI & 护栏
     GitBranch, // Inspector: Changes
@@ -81,9 +80,19 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
             painter.line_segment([egui::pos2(c.x, c.y + 5.2), egui::pos2(c.x + 6.0, c.y + 1.8)], s);
         }
         NavIcon::Bell => {
-            painter.circle_stroke(egui::pos2(c.x, c.y - 0.8), 4.4, s);
-            painter.line_segment([egui::pos2(c.x - 5.5, c.y + 3.8), egui::pos2(c.x + 5.5, c.y + 3.8)], s);
-            painter.circle_filled(egui::pos2(c.x, c.y + 5.8), 1.3, color);
+            // Architectural Lucide-style notification bell (dome + flared rim + clapper)
+            let bell = vec![
+                egui::pos2(c.x - 4.2, c.y + 2.8),
+                egui::pos2(c.x - 3.6, c.y - 2.0),
+                egui::pos2(c.x - 1.8, c.y - 4.6),
+                egui::pos2(c.x + 1.8, c.y - 4.6),
+                egui::pos2(c.x + 3.6, c.y - 2.0),
+                egui::pos2(c.x + 4.2, c.y + 2.8),
+            ];
+            painter.add(egui::Shape::line(bell, s));
+            painter.line_segment([egui::pos2(c.x - 5.6, c.y + 3.0), egui::pos2(c.x + 5.6, c.y + 3.0)], s);
+            painter.line_segment([egui::pos2(c.x, c.y - 6.0), egui::pos2(c.x, c.y - 4.6)], s);
+            painter.circle_filled(egui::pos2(c.x, c.y + 5.2), 1.35, color);
         }
         NavIcon::List => {
             for dy in [-4.0_f32, 0.0, 4.0] {
@@ -102,17 +111,20 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
             ];
             painter.add(egui::Shape::closed_line(pts, s));
         }
-        NavIcon::Grid => {
-            for (dx, dy) in [(-3.2_f32, -3.2_f32), (3.2, -3.2), (-3.2, 3.2), (3.2, 3.2)] {
-                let r = egui::Rect::from_center_size(egui::pos2(c.x + dx, c.y + dy), Vec2::splat(4.6));
-                painter.rect_stroke(r, CornerRadius::same(1), s, egui::StrokeKind::Middle);
-            }
-        }
         NavIcon::Broadcast => {
-            painter.circle_filled(c, 1.8, color);
-            painter.circle_stroke(c, 4.5, s);
-            painter.line_segment([egui::pos2(c.x - 6.8, c.y - 2.0), egui::pos2(c.x - 6.8, c.y + 2.0)], s);
-            painter.line_segment([egui::pos2(c.x + 6.8, c.y - 2.0), egui::pos2(c.x + 6.8, c.y + 2.0)], s);
+            // Clean Lucide-style radar beacon with symmetric dual signal arcs `((·))`
+            painter.circle_filled(c, 1.75, color);
+            for r in [3.9_f32, 6.4_f32] {
+                let mut left_arc = Vec::with_capacity(5);
+                let mut right_arc = Vec::with_capacity(5);
+                for k in 0..=4 {
+                    let t = -0.68_f32 + (k as f32) * 0.34_f32; // -39 deg .. +39 deg
+                    right_arc.push(egui::pos2(c.x + r * t.cos(), c.y + r * t.sin()));
+                    left_arc.push(egui::pos2(c.x - r * t.cos(), c.y + r * t.sin()));
+                }
+                painter.add(egui::Shape::line(right_arc, s));
+                painter.add(egui::Shape::line(left_arc, s));
+            }
         }
         NavIcon::Sliders => {
             for (dy, kx) in [(-3.8_f32, -2.0_f32), (0.0, 2.5), (3.8, -1.0)] {
@@ -146,10 +158,23 @@ pub fn paint_icon(painter: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: 
             painter.line_segment([egui::pos2(c.x + 0.5, c.y + 2.0), egui::pos2(c.x + 3.8, c.y + 2.0)], s);
         }
         NavIcon::Brain => {
-            painter.circle_stroke(c, 5.4, s);
-            painter.circle_filled(egui::pos2(c.x - 1.8, c.y - 1.0), 1.1, color);
-            painter.circle_filled(egui::pos2(c.x + 1.8, c.y - 1.0), 1.1, color);
-            painter.line_segment([egui::pos2(c.x - 2.0, c.y + 2.0), egui::pos2(c.x + 2.0, c.y + 2.0)], s);
+            // Crisp Knowledge Book / Memory Vault icon (open twin pages + center spine)
+            let left_page = vec![
+                egui::pos2(c.x, c.y - 4.0),
+                egui::pos2(c.x - 5.6, c.y - 5.0),
+                egui::pos2(c.x - 5.6, c.y + 3.8),
+                egui::pos2(c.x, c.y + 4.8),
+            ];
+            let right_page = vec![
+                egui::pos2(c.x, c.y - 4.0),
+                egui::pos2(c.x + 5.6, c.y - 5.0),
+                egui::pos2(c.x + 5.6, c.y + 3.8),
+                egui::pos2(c.x, c.y + 4.8),
+            ];
+            painter.add(egui::Shape::closed_line(left_page, s));
+            painter.add(egui::Shape::closed_line(right_page, s));
+            painter.line_segment([egui::pos2(c.x - 3.8, c.y - 1.2), egui::pos2(c.x - 1.6, c.y - 0.8)], s);
+            painter.line_segment([egui::pos2(c.x + 1.6, c.y - 0.8), egui::pos2(c.x + 3.8, c.y - 1.2)], s);
         }
         NavIcon::Copy => {
             let back = egui::Rect::from_center_size(egui::pos2(c.x - 1.6, c.y - 1.6), Vec2::splat(7.2));
@@ -207,14 +232,12 @@ pub fn surface_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&m
         });
 }
 
-/// Fresh Seafoam Mist Editorial Banner Card (`#EAFBF5` + crisp mint border, zero garish yellow!).
+/// Theme-Harmonized Editorial Accent Banner Card (adapts seamlessly to all 5 palettes!).
 pub fn lime_banner_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let fill = if p.is_dark { p.accent_surface } else { Color32::from_rgb(234, 251, 245) };
-    let stroke_col = if p.is_dark { p.accent_border } else { Color32::from_rgb(183, 233, 220) };
     Frame::NONE
-        .fill(fill)
+        .fill(p.accent_surface)
         .corner_radius(CornerRadius::same(14))
-        .stroke(Stroke::new(1.0_f32, stroke_col))
+        .stroke(Stroke::new(1.0_f32, p.accent_border))
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.vertical(|ui| {
@@ -236,7 +259,7 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Signature Fresh Seafoam-Teal Accent Button (`#0D9488`) with 60fps spring hover/press elevation.
+/// Theme-Adaptive Accent Button (derives live from `p.accent` across all 5 palettes!) with 60fps elevation.
 pub fn btn_accent(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     let painter = ui.painter();
     let lg0 = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), Color32::WHITE);
@@ -252,26 +275,23 @@ pub fn btn_accent(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response
         let pressed = resp.is_pointer_button_down_on();
         let press_t = ui.ctx().animate_bool_with_time(resp.id.with("p"), pressed, 0.07);
         let draw_rect = rect.translate(Vec2::new(0.0, press_t * 0.9 - hover_t * 0.4 * (1.0 - press_t)));
-        let (idle_bg, hov_bg, prs_bg, fg) = if p.is_dark {
-            (
-                Color32::from_rgb(20, 184, 166),
-                Color32::from_rgb(45, 212, 191),
-                Color32::from_rgb(13, 148, 136),
-                Color32::from_rgb(6, 20, 19),
-            )
+        let idle_bg = p.accent;
+        let hov_bg = if p.is_dark {
+            lerp_color(p.accent, Color32::WHITE, 0.14)
         } else {
-            (
-                Color32::from_rgb(13, 148, 136),
-                Color32::from_rgb(15, 118, 110),
-                Color32::from_rgb(17, 94, 89),
-                Color32::WHITE,
-            )
+            lerp_color(p.accent, Color32::BLACK, 0.12)
         };
+        let prs_bg = lerp_color(p.accent, Color32::BLACK, 0.22);
+        let fg = if p.is_dark { p.primary_fg } else { Color32::WHITE };
         let bg = lerp_color(lerp_color(idle_bg, hov_bg, hover_t), prs_bg, press_t);
-        let sh_alpha = ((if p.is_dark { 52.0 } else { 30.0 } + hover_t * 20.0) * (1.0 - press_t * 0.8)) as u8;
+        let sh_alpha = ((if p.is_dark { 50.0 } else { 28.0 } + hover_t * 18.0) * (1.0 - press_t * 0.8)) as u8;
         if sh_alpha > 2 {
             let sh = draw_rect.translate(Vec2::new(0.0, 1.5 + hover_t * 0.7));
-            pnt.rect_filled(sh, CornerRadius::same(9), Color32::from_rgba_unmultiplied(13, 148, 136, sh_alpha));
+            pnt.rect_filled(
+                sh,
+                CornerRadius::same(9),
+                Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), sh_alpha),
+            );
         }
         pnt.rect_filled(draw_rect, CornerRadius::same(9), bg);
         pnt.line_segment(
@@ -508,6 +528,12 @@ pub fn btn_secondary(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respo
         let bdr = lerp_color(p.border, p.border_strong, hover_t.max(press_t));
         pnt.rect_filled(draw_rect, CornerRadius::same(9), fill);
         pnt.rect_stroke(draw_rect, CornerRadius::same(9), Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
+        if p.is_dark {
+            pnt.line_segment(
+                [egui::pos2(draw_rect.left() + 8.0, draw_rect.top() + 1.0), egui::pos2(draw_rect.right() - 8.0, draw_rect.top() + 1.0)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, ((14.0 + hover_t * 10.0) * (1.0 - press_t * 0.5)) as u8)),
+            );
+        }
         let lg = pnt.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.2), p.fg);
         pnt.galley(egui::pos2(draw_rect.center().x - lg.size().x / 2.0, draw_rect.center().y - lg.size().y / 2.0), lg, p.fg);
     }
@@ -752,6 +778,7 @@ pub fn kpi_tile(
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if tone != Tone::Neutral {
                         let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                         ui.painter().circle_filled(dr.center(), 2.8, accent);

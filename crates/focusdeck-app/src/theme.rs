@@ -176,22 +176,22 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            shell: Color32::from_rgb(11, 15, 20),          // #0B0F14 deep crisp midnight slate
-            canvas: Color32::from_rgb(17, 22, 29),         // #11161D clean obsidian-slate canvas
-            tab_strip: Color32::from_rgb(14, 19, 25),      // #0E1319 seamless header
-            card: Color32::from_rgb(22, 29, 38),           // #161D26 crisp dark slate card
-            card_elevated: Color32::from_rgb(28, 37, 48),  // #1C2530 elevated slate surface
-            card_selected: Color32::from_rgb(20, 44, 46),  // #142C2E fresh seafoam-tinted active
-            input_bg: Color32::from_rgb(18, 24, 33),       // #121821 crisp recessed input
-            hover_bg: Color32::from_rgb(26, 35, 46),       // #1A232E clean slate hover
+            shell: Color32::from_rgb(11, 15, 21),          // #0B0F15 deep crisp midnight slate
+            canvas: Color32::from_rgb(17, 23, 32),         // #111720 clean obsidian-slate canvas
+            tab_strip: Color32::from_rgb(14, 19, 27),      // #0E131B seamless header
+            card: Color32::from_rgb(22, 30, 41),           // #161E29 crisp dark slate card
+            card_elevated: Color32::from_rgb(29, 39, 52),  // #1D2734 elevated slate surface
+            card_selected: Color32::from_rgb(22, 46, 50),  // #162E32 fresh seafoam-tinted active
+            input_bg: Color32::from_rgb(16, 22, 31),       // #10161F crisp recessed input
+            hover_bg: Color32::from_rgb(28, 38, 50),       // #1C2632 clean slate hover
 
-            border: Color32::from_rgb(34, 45, 59),         // #222D3B fine cool hairline
-            border_strong: Color32::from_rgb(49, 64, 84),  // #314054 crisp outline
-            divider: Color32::from_rgb(29, 39, 51),        // #1D2733 pane seam
+            border: Color32::from_rgb(38, 50, 68),         // #263244 crisp cool hairline
+            border_strong: Color32::from_rgb(56, 73, 96),  // #384960 refined tactile outline
+            divider: Color32::from_rgb(31, 42, 56),        // #1F2A38 pane seam
 
             fg: Color32::from_rgb(241, 245, 249),          // #F1F5F9 pure glacier white ink
-            fg_muted: Color32::from_rgb(148, 163, 184),    // #94A3B8 cool slate secondary
-            fg_subtle: Color32::from_rgb(100, 116, 139),   // #64748B quiet metadata
+            fg_muted: Color32::from_rgb(152, 168, 190),    // #98A8BE legible cool slate secondary
+            fg_subtle: Color32::from_rgb(106, 122, 144),   // #6A7A90 quiet metadata
 
             primary_bg: Color32::from_rgb(20, 184, 166),   // #14B8A6 fresh luminous seafoam-teal CTA
             primary_fg: Color32::from_rgb(6, 20, 19),      // #061413 sharp dark ink on teal
@@ -295,36 +295,44 @@ impl Palette {
     /// 「北欧晴岚 · Nordic Cobalt」— Swiss Alabaster Light with Refined Cobalt Accent.
     pub fn nordic_mist() -> Self {
         let mut p = Self::light();
-        p.shell = Color32::from_rgb(243, 246, 252);
-        p.tab_strip = Color32::from_rgb(248, 250, 255);
-        p.card_selected = Color32::from_rgb(235, 242, 255);
-        p.accent = Color32::from_rgb(37, 99, 235);
-        p.accent_surface = Color32::from_rgb(239, 246, 255);
-        p.accent_border = Color32::from_rgb(191, 219, 254);
+        p.shell = Color32::from_rgb(242, 245, 251);        // #F2F5FB Swiss alabaster blue-mist
+        p.tab_strip = Color32::from_rgb(248, 250, 254);
+        p.card_elevated = Color32::from_rgb(238, 242, 250);
+        p.card_selected = Color32::from_rgb(255, 255, 255); // Crisp elevated porcelain active row
+        p.hover_bg = Color32::from_rgb(232, 239, 252);
+        p.border = Color32::from_rgb(225, 232, 244);
+        p.border_strong = Color32::from_rgb(200, 212, 232);
+        p.divider = Color32::from_rgb(232, 238, 248);
+        p.accent = Color32::from_rgb(37, 99, 235);          // #2563EB crisp Nordic cobalt
+        p.accent_surface = Color32::from_rgb(238, 244, 255);
+        p.accent_border = Color32::from_rgb(191, 214, 254);
         p.accent_fg = Color32::from_rgb(29, 78, 216);
         p
     }
 
-    /// 「黑曜暖金 · Obsidian Amber」— Calm Late-Night Carbon Dark with Champagne Amber Accent.
+    /// 「黑曜暖金 · Obsidian Amber」— Warm Leica-Stone Carbon Dark with Champagne Amber Accent.
     pub fn obsidian_amber() -> Self {
         let mut p = Self::dark();
-        p.shell = Color32::from_rgb(13, 13, 16);
-        p.canvas = Color32::from_rgb(19, 19, 23);
-        p.tab_strip = Color32::from_rgb(16, 16, 20);
-        p.card = Color32::from_rgb(24, 24, 29);
-        p.card_elevated = Color32::from_rgb(32, 32, 38);
-        p.card_selected = Color32::from_rgb(44, 36, 20);
-        p.input_bg = Color32::from_rgb(20, 20, 25);
-        p.hover_bg = Color32::from_rgb(30, 30, 36);
-        p.border = Color32::from_rgb(42, 42, 50);
-        p.border_strong = Color32::from_rgb(58, 58, 68);
-        p.divider = Color32::from_rgb(34, 34, 42);
-        p.primary_bg = Color32::from_rgb(245, 158, 11);
-        p.primary_fg = Color32::from_rgb(20, 14, 4);
+        p.shell = Color32::from_rgb(14, 13, 12);           // #0E0D0C warm obsidian stone
+        p.canvas = Color32::from_rgb(21, 20, 19);          // #151413 velvety warm carbon canvas
+        p.tab_strip = Color32::from_rgb(17, 16, 15);
+        p.card = Color32::from_rgb(28, 26, 24);            // #1C1A18 tactile dark stone card
+        p.card_elevated = Color32::from_rgb(36, 33, 30);
+        p.card_selected = Color32::from_rgb(46, 37, 22);   // Warm champagne-tinted active row
+        p.input_bg = Color32::from_rgb(22, 20, 19);
+        p.hover_bg = Color32::from_rgb(35, 32, 29);
+        p.border = Color32::from_rgb(48, 44, 40);          // Warm hairline (zero cold blue cast!)
+        p.border_strong = Color32::from_rgb(68, 62, 55);
+        p.divider = Color32::from_rgb(40, 36, 32);
+        p.fg = Color32::from_rgb(246, 243, 238);           // #F6F3EE warm ivory ink
+        p.fg_muted = Color32::from_rgb(168, 161, 152);
+        p.fg_subtle = Color32::from_rgb(120, 113, 105);
+        p.primary_bg = Color32::from_rgb(245, 158, 11);    // #F59E0B champagne amber CTA
+        p.primary_fg = Color32::from_rgb(22, 15, 4);
         p.primary_hover = Color32::from_rgb(251, 191, 36);
         p.accent = Color32::from_rgb(245, 158, 11);
-        p.accent_surface = Color32::from_rgb(46, 35, 16);
-        p.accent_border = Color32::from_rgb(112, 82, 26);
+        p.accent_surface = Color32::from_rgb(44, 34, 17);
+        p.accent_border = Color32::from_rgb(112, 82, 28);
         p.accent_fg = Color32::from_rgb(252, 211, 77);
         p
     }
@@ -332,11 +340,16 @@ impl Palette {
     /// 「新西兰青岚 · Meadow Breeze」— Fresh Dewy Sage Mist Light with Deep Pine Emerald.
     pub fn meadow_breeze() -> Self {
         let mut p = Self::light();
-        p.shell = Color32::from_rgb(241, 247, 243);
+        p.shell = Color32::from_rgb(240, 246, 242);        // #F0F6F2 dewy alpine sage mist
         p.tab_strip = Color32::from_rgb(247, 251, 248);
-        p.card_selected = Color32::from_rgb(230, 245, 236);
-        p.accent = Color32::from_rgb(5, 150, 105);
-        p.accent_surface = Color32::from_rgb(236, 253, 245);
+        p.card_elevated = Color32::from_rgb(235, 244, 239);
+        p.card_selected = Color32::from_rgb(255, 255, 255); // Crisp elevated porcelain active row
+        p.hover_bg = Color32::from_rgb(229, 242, 234);
+        p.border = Color32::from_rgb(222, 235, 227);
+        p.border_strong = Color32::from_rgb(196, 218, 205);
+        p.divider = Color32::from_rgb(230, 240, 234);
+        p.accent = Color32::from_rgb(5, 150, 105);         // #059669 deep pine emerald
+        p.accent_surface = Color32::from_rgb(234, 251, 243);
         p.accent_border = Color32::from_rgb(167, 243, 208);
         p.accent_fg = Color32::from_rgb(4, 120, 87);
         p

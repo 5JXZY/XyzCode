@@ -158,37 +158,47 @@ impl FocusDeckApp {
                                 Tone::Brand
                             },
                         );
-                        for m in focusdeck_core::pet_brain::PetDelegationMode::all() {
-                            let sel = *m == pet_mode;
-                            let resp = if sel {
-                                btn_primary(ui, p, m.short_label())
-                            } else {
-                                btn_secondary(ui, p, m.short_label())
-                            };
-                            if resp.on_hover_text(m.desc()).clicked() && !sel {
-                                let _ = self.orch.set_pet_delegation_mode(*m);
-                                if *m != focusdeck_core::pet_brain::PetDelegationMode::Advisor {
-                                    let orch = Arc::clone(&self.orch);
-                                    let toast = Arc::clone(&self.toast);
-                                    let ctx_c = ctx.clone();
-                                    let lbl = m.short_label();
-                                    self.rt.spawn_blocking(move || {
-                                        let acted = orch.pet_sweep_unread_l2();
-                                        let msg = if acted.is_empty() {
-                                            format!("🐾 已切换「{}」，后续绿灯 L2 交付将自动代批并记账", lbl)
+                        Frame::NONE
+                            .fill(p.card_elevated)
+                            .corner_radius(CornerRadius::same(10))
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .inner_margin(Margin::same(2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for m in focusdeck_core::pet_brain::PetDelegationMode::all() {
+                                        let sel = *m == pet_mode;
+                                        let resp = if sel {
+                                            btn_primary(ui, p, m.short_label())
                                         } else {
-                                            format!("🐾 已切换「{}」，并自动代批 {} 项绿灯交付！", lbl, acted.len())
+                                            btn_ghost(ui, p, m.short_label())
                                         };
-                                        if let Ok(mut t) = toast.lock() {
-                                            *t = Some(msg);
+                                        if resp.on_hover_text(m.desc()).clicked() && !sel {
+                                            let _ = self.orch.set_pet_delegation_mode(*m);
+                                            if *m != focusdeck_core::pet_brain::PetDelegationMode::Advisor {
+                                                let orch = Arc::clone(&self.orch);
+                                                let toast = Arc::clone(&self.toast);
+                                                let ctx_c = ctx.clone();
+                                                let lbl = m.short_label();
+                                                self.rt.spawn_blocking(move || {
+                                                    let acted = orch.pet_sweep_unread_l2();
+                                                    let msg = if acted.is_empty() {
+                                                        format!("🐾 已切换「{}」，后续绿灯 L2 交付将自动代批并记账", lbl)
+                                                    } else {
+                                                        format!("🐾 已切换「{}」，并自动代批 {} 项绿灯交付！", lbl, acted.len())
+                                                    };
+                                                    if let Ok(mut t) = toast.lock() {
+                                                        *t = Some(msg);
+                                                    }
+                                                    ctx_c.request_repaint();
+                                                });
+                                            } else {
+                                                self.set_toast("已切回 Lv.1 参谋模式：宠物仅提供建议，由你亲自拍板");
+                                            }
                                         }
-                                        ctx_c.request_repaint();
-                                    });
-                                } else {
-                                    self.set_toast("已切回 Lv.1 参谋模式：宠物仅提供建议，由你亲自拍板");
-                                }
-                            }
-                        }
+                                    }
+                                });
+                            });
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let ledger_lbl = format!(
                                 "红线({}) · 账本({}) {}",

@@ -146,8 +146,8 @@ pub fn chrome_nav_row(
         }
         let mapped_icon = match monogram {
             "FD" => NavIcon::Layers,
-            "WK" => NavIcon::List,
-            "WF" => NavIcon::Grid,
+            "WK" => NavIcon::Bell,
+            "WF" => NavIcon::Brain,
             "NT" => NavIcon::Broadcast,
             "AI" => NavIcon::Sliders,
             _ => NavIcon::Folder,
@@ -345,15 +345,11 @@ pub fn chrome_send_circle_btn(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> 
     resp
 }
 
-/// Apple iMessage / Arc-crafted right-aligned Seafoam-frosted user bubble with subtle directional corner (`se: 5`).
+/// Theme-Adaptive right-aligned user bubble with directional corner (`se: 5`) across all 5 palettes.
 pub fn chrome_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
         let max_w = (ui.available_width() * 0.80).max(160.0);
-        let bubble_fill = if p.is_dark {
-            Color32::from_rgb(20, 44, 43)
-        } else {
-            p.accent_surface
-        };
+        let bubble_fill = p.accent_surface;
         let bubble_shadow = egui::Shadow {
             offset: [0, 1],
             blur: 6,
@@ -361,7 +357,7 @@ pub fn chrome_user_bubble(ui: &mut egui::Ui, p: &Palette, text: &str) {
             color: if p.is_dark {
                 Color32::from_rgba_unmultiplied(0, 0, 0, 48)
             } else {
-                Color32::from_rgba_unmultiplied(13, 148, 136, 14)
+                Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 14)
             },
         };
         Frame::NONE
@@ -443,7 +439,8 @@ pub fn theme_toggle_pill(ui: &mut egui::Ui, p: &Palette, dark_mode: bool) -> egu
             }
         } else {
             pnt.circle_filled(c, 4.8, col);
-            pnt.circle_filled(egui::pos2(c.x + 2.4, c.y - 1.6), 4.1, if resp.hovered() { p.hover_bg } else { p.shell });
+            let cutout = lerp_color(p.shell, p.hover_bg, hover_t);
+            pnt.circle_filled(egui::pos2(c.x + 2.4, c.y - 1.6), 4.1, cutout);
         }
     }
     resp.on_hover_text(if dark_mode { "切换到浅色主题" } else { "切换到深色主题" })
