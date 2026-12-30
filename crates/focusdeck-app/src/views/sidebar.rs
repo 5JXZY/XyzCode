@@ -1,5 +1,6 @@
 //! Column 1 (44px XyzCode App Rail) and Column 2 (234px Agents & Projects/Worktrees Sidebar).
 
+use crate::i18n::tr;
 use crate::state::{FocusDeckApp, InspectorTab, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
@@ -170,6 +171,43 @@ impl FocusDeckApp {
                     if theme_toggle_pill(ui, p, self.dark_mode).clicked() {
                         self.toggle_theme(ctx);
                     }
+                    ui.add_space(6.0);
+                    let (lr, lresp) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), Sense::click());
+                    let lresp = lresp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!(
+                            "{} · {}",
+                            self.ui_lang.native_name(),
+                            self.theme_preset.name(self.ui_lang)
+                        ));
+                    let active_l = self.show_appearance_popover;
+                    ui.painter().rect_filled(
+                        lr,
+                        CornerRadius::same(7),
+                        if active_l {
+                            p.accent
+                        } else if lresp.hovered() {
+                            p.hover_bg
+                        } else {
+                            p.card_elevated
+                        },
+                    );
+                    ui.painter().rect_stroke(
+                        lr,
+                        CornerRadius::same(7),
+                        Stroke::new(1.0_f32, if active_l { p.accent } else { p.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        lr.center(),
+                        egui::Align2::CENTER_CENTER,
+                        self.ui_lang.short_badge(),
+                        egui::FontId::proportional(10.4),
+                        if active_l { Color32::WHITE } else { p.fg_muted },
+                    );
+                    if lresp.clicked() {
+                        self.show_appearance_popover = !self.show_appearance_popover;
+                    }
                 });
             });
 
@@ -225,7 +263,7 @@ impl FocusDeckApp {
                         ui,
                         p,
                         &mut self.sidebar_search,
-                        "搜索历史与记忆...",
+                        tr(self.ui_lang, "nav.search_hint"),
                         false,
                         f32::INFINITY,
                     );
@@ -261,7 +299,8 @@ impl FocusDeckApp {
                         .max_height(list_h)
                         .show(ui, |ui| {
                             // --- SECTION 1: Workspace Pillars ---
-                            ui.label(RichText::new("工作台").color(p.fg_subtle).strong().size(11.0));
+                            let lang = self.ui_lang;
+                            ui.label(RichText::new(tr(lang, "nav.workbench")).color(p.fg_subtle).strong().size(11.0));
                             ui.add_space(4.0);
 
                             let coord_sub = if is_busy {
@@ -272,14 +311,18 @@ impl FocusDeckApp {
                                 "空闲待命"
                             };
                             let coord_dot = if is_busy || active_workers > 0 { Some(p.warning) } else { None };
-                            let mode_meta = if self.orch.mode() == InteractionMode::Direct { "直聊" } else { "管家" };
+                            let mode_meta = if self.orch.mode() == InteractionMode::Direct {
+                                tr(lang, "comp.direct").trim_end_matches(" ▾")
+                            } else {
+                                tr(lang, "comp.steward").trim_end_matches(" ▾")
+                            };
                             if chrome_nav_row(
                                 ui,
                                 p,
                                 "FD",
                                 p.warning_surface,
                                 p.warning_fg,
-                                "对话工作台",
+                                tr(lang, "nav.chat"),
                                 coord_sub,
                                 mode_meta,
                                 coord_dot,
@@ -311,7 +354,7 @@ impl FocusDeckApp {
                                 "WK",
                                 p.purple_surface,
                                 p.purple_fg,
-                                "任务与拍板",
+                                tr(lang, "nav.cockpit"),
                                 &task_sub,
                                 &task_badge,
                                 if !unread_l2.is_empty() {
@@ -340,7 +383,7 @@ impl FocusDeckApp {
                                 "WF",
                                 p.orange_surface,
                                 p.orange_fg,
-                                "知识与模板",
+                                tr(lang, "nav.knowledge"),
                                 &know_sub,
                                 "",
                                 None,
@@ -377,7 +420,7 @@ impl FocusDeckApp {
                                 "NT",
                                 p.success_surface,
                                 p.success_fg,
-                                "提醒与雷达",
+                                tr(lang, "nav.alerts"),
                                 &ch_sub,
                                 &ntf_badge,
                                 if unread_ntf > 0 || gh_act > 0 { Some(p.orange) } else { None },
@@ -408,9 +451,9 @@ impl FocusDeckApp {
                                 "AI",
                                 p.accent_surface,
                                 p.accent_fg,
-                                "模型与插件",
+                                tr(lang, "nav.models"),
                                 &set_sub,
-                                if providers.is_empty() { "待配置" } else { "" },
+                                if providers.is_empty() { tr(lang, "nav.setup") } else { "" },
                                 if providers.is_empty() { Some(p.warning) } else if gw_on { Some(p.success) } else { None },
                                 in_settings,
                             ) {
@@ -445,7 +488,7 @@ impl FocusDeckApp {
 
                             // --- SECTION 2: Workspace Projects ---
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("工作区").color(p.fg_subtle).strong().size(11.0));
+                                ui.label(RichText::new(tr(lang, "nav.workspace")).color(p.fg_subtle).strong().size(11.0));
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     if btn_ghost(ui, p, "+").on_hover_text("打开/切换本地工作区目录").clicked() {
                                         if let Some(dir) = rfd::FileDialog::new()
@@ -457,7 +500,7 @@ impl FocusDeckApp {
                                             self.set_toast(format!("已切换工作区: {}", dir.display()));
                                         }
                                     }
-                                    if btn_ghost(ui, p, "分支")
+                                    if btn_ghost(ui, p, tr(lang, "nav.branch"))
                                         .on_hover_text("新建隔离 Git Worktree 分支（独立并行分支 + 初始化脚本）")
                                         .clicked()
                                     {

@@ -1,6 +1,7 @@
 //! L2 Focus Cockpit (Task Oracle Radar + Speculative Next-Move Queue + Pyramid Decisions + F2 Drift Guard)
 //! & Workers Review Pool.
 
+use crate::i18n::tr;
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
@@ -28,8 +29,8 @@ impl FocusDeckApp {
         page_header(
             ui,
             p,
-            "专注拍板台",
-            "核心 L2 交付集中拍板放行 · 零打扰后台并发推进 · 耗时预言与提前出招",
+            tr(self.ui_lang, "cockpit.title"),
+            tr(self.ui_lang, "cockpit.sub"),
             |_| {},
         );
 

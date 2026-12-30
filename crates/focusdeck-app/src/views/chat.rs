@@ -1,5 +1,6 @@
 //! Split workspace container + Center-Left Chat <-> Raw Terminal dual-mode pane & XyzCode Composer.
 
+use crate::i18n::tr;
 use crate::state::{FocusDeckApp, LeftPaneMode, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
@@ -110,16 +111,17 @@ impl FocusDeckApp {
                             self.sidebar_open = true;
                             self.save_ui_prefs();
                         }
+                        let lang = self.ui_lang;
                         if chrome_pane_tab(
                             ui,
                             p,
-                            "对话",
+                            tr(lang, "tab.chat"),
                             Some(if is_busy { p.warning } else { p.success }),
                             self.left_pane_mode == LeftPaneMode::Chat,
                         ) {
                             self.left_pane_mode = LeftPaneMode::Chat;
                         }
-                        if chrome_pane_tab(ui, p, ">_ 终端", None, self.left_pane_mode == LeftPaneMode::Terminal) {
+                        if chrome_pane_tab(ui, p, tr(lang, "tab.term"), None, self.left_pane_mode == LeftPaneMode::Terminal) {
                             self.left_pane_mode = LeftPaneMode::Terminal;
                         }
                         if l2_count > 0
@@ -132,7 +134,7 @@ impl FocusDeckApp {
                                 self.inspector_open = true;
                                 self.save_ui_prefs();
                             }
-                            if !split_visible && btn_ghost(ui, p, "分屏").on_hover_text("打开代码 Diff 与混合审阅分屏").clicked() {
+                            if !split_visible && btn_ghost(ui, p, tr(lang, "tab.split")).on_hover_text("打开代码 Diff 与混合审阅分屏").clicked() {
                                 self.split_diff_open = true;
                                 self.save_ui_prefs();
                                 if pane_w < 720.0 {
@@ -156,13 +158,13 @@ impl FocusDeckApp {
                             }
                             let tool_btn = if self.show_expert_strip {
                                 ui.add(
-                                    egui::Button::new(RichText::new("工具 ●").color(p.accent_fg).strong().size(10.8))
+                                    egui::Button::new(RichText::new(format!("{} ●", tr(lang, "tab.tools"))).color(p.accent_fg).strong().size(10.8))
                                         .fill(p.accent_surface)
                                         .stroke(Stroke::new(1.0_f32, p.accent_border))
                                         .corner_radius(CornerRadius::same(6)),
                                 )
                             } else {
-                                btn_ghost(ui, p, "工具")
+                                btn_ghost(ui, p, tr(lang, "tab.tools"))
                             };
                             if tool_btn
                                 .on_hover_text("展开/收起专家工具栏（角色模式 / 规则 / 代码骨架）")
@@ -535,12 +537,13 @@ impl FocusDeckApp {
 
                         // Serene, Spacious Editorial Welcome Hero on fresh Turn 0 (zero visual bloat!)
                         if is_fresh_welcome {
+                            let lang = self.ui_lang;
                             let top_pad = if self.show_composer_lenses || self.show_composer_vocab {
                                 8.0
                             } else if no_providers && self.show_byok_quick_form {
-                                18.0
+                                14.0
                             } else {
-                                ((feed_h - 270.0) * 0.42).clamp(28.0, 136.0)
+                                ((feed_h - 330.0) * 0.36).clamp(18.0, 108.0)
                             };
                             ui.add_space(top_pad);
                             ui.vertical_centered(|ui| {
@@ -558,32 +561,42 @@ impl FocusDeckApp {
                                     ui.add_space(12.0);
                                 }
                                 ui.label(
-                                    RichText::new("你好，今天想推进什么？")
+                                    RichText::new(lang.time_greeting())
                                         .color(p.fg)
                                         .strong()
-                                        .size(22.5),
+                                        .size(22.0),
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("直接说出想法，或点下方入口快速起步")
+                                    RichText::new(tr(lang, "hero.sub"))
                                         .color(p.fg_muted)
                                         .size(12.2),
                                 );
                                 ui.add_space(10.0);
-                                // Quiet 1-line Steward & Profession Status Pill (at-a-glance clarity!)
+                                // Quiet 1-line Steward, Profession & Appearance Status Pill
                                 let cur_prof = self.orch.resolved_profession();
                                 let mode_zh = if self.orch.mode() == focusdeck_core::types::InteractionMode::Steward {
-                                    "常驻管家"
+                                    tr(lang, "comp.steward").trim_end_matches(" ▾")
                                 } else {
-                                    "单线直聊"
+                                    tr(lang, "comp.direct").trim_end_matches(" ▾")
                                 };
                                 ui.horizontal(|ui| {
-                                    ui.add_space(((col_w - 280.0).max(0.0)) * 0.5);
+                                    ui.add_space(((col_w - 340.0).max(0.0)) * 0.5);
                                     if btn_ghost(ui, p, &format!("{} · {}", mode_zh, cur_prof.name))
                                         .on_hover_text("点击切换 27 种职业场景与工作台")
                                         .clicked()
                                     {
                                         self.show_intent_launchpad = true;
+                                    }
+                                    if btn_ghost(
+                                        ui,
+                                        p,
+                                        &format!("{} · {}", lang.short_badge(), self.theme_preset.name(lang)),
+                                    )
+                                    .on_hover_text("一键切换 5 国语言与 5 套精选配色")
+                                    .clicked()
+                                    {
+                                        self.show_appearance_popover = !self.show_appearance_popover;
                                     }
                                     if l2_count > 0 {
                                         if btn_accent(ui, p, &format!("● {} 项待拍板 →", l2_count))
@@ -593,27 +606,27 @@ impl FocusDeckApp {
                                             self.tab = MainTab::Cockpit;
                                         }
                                     } else {
-                                        pill_badge(ui, p, "零待拍板", Tone::Success);
+                                        pill_badge(ui, p, tr(lang, "hero.zero_pending"), Tone::Success);
                                     }
                                 });
                             });
-                            ui.add_space(20.0);
+                            ui.add_space(18.0);
 
                             // 3 Equal-Height Calm Starter Cards
                             let starters = [
                                 (
-                                    "◈ 梳理当前项目",
-                                    "快速读懂目录架构、核心模块与代码入口",
+                                    tr(lang, "starter.arch.t"),
+                                    tr(lang, "starter.arch.d"),
                                     "starter_arch",
                                 ),
                                 (
-                                    "✦ 审阅代码改动",
-                                    "零成本分包检查安全隐患、缺陷与影响简报",
+                                    tr(lang, "starter.review.t"),
+                                    tr(lang, "starter.review.d"),
                                     "starter_review",
                                 ),
                                 (
-                                    "★ 切换职业场景",
-                                    "27 种职业自适应 · 含 AI 视频 / 研发 / 法务",
+                                    tr(lang, "starter.intent.t"),
+                                    tr(lang, "starter.intent.d"),
                                     "starter_intent",
                                 ),
                             ];
@@ -680,7 +693,74 @@ impl FocusDeckApp {
                                     }
                                 }
                             });
-                            ui.add_space(18.0);
+                            ui.add_space(12.0);
+
+                            // Gentle, dismissible 3-Step Quick-Start Guide Strip (disappears once completed or dismissed!)
+                            let s1_done = !no_providers || !self.selected_cli.is_empty();
+                            let s2_done = !self.chat_input.trim().is_empty() || self.orch.profession_id() != "fullstack";
+                            let s3_done = self.visited_cockpit_once;
+                            let all_done = s1_done && s2_done && s3_done;
+                            if !self.guide_dismissed && !all_done {
+                                Frame::NONE
+                                    .fill(p.tab_strip)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                                            ui.label(
+                                                RichText::new(tr(lang, "guide.title"))
+                                                    .color(p.fg_subtle)
+                                                    .strong()
+                                                    .size(10.8),
+                                            );
+                                            let steps = [
+                                                (s1_done, tr(lang, "guide.step1"), 1u8),
+                                                (s2_done, tr(lang, "guide.step2"), 2u8),
+                                                (s3_done, tr(lang, "guide.step3"), 3u8),
+                                            ];
+                                            for (done, label, idx) in steps {
+                                                let prefix = if done { "✓ " } else { "○ " };
+                                                let r = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(format!("{}{}", prefix, label))
+                                                                .color(if done { p.success_fg } else { p.fg_muted })
+                                                                .size(10.8),
+                                                        )
+                                                        .fill(if done { p.success_surface } else { p.card })
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            if done { p.success.gamma_multiply(0.35) } else { p.border },
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(6)),
+                                                    )
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                                if r.clicked() {
+                                                    match idx {
+                                                        1 => self.show_byok_quick_form = true,
+                                                        2 => self.show_intent_launchpad = true,
+                                                        _ => {
+                                                            self.visited_cockpit_once = true;
+                                                            self.tab = MainTab::Cockpit;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                if btn_ghost(ui, p, "×")
+                                                    .on_hover_text("收起新手引导")
+                                                    .clicked()
+                                                {
+                                                    self.guide_dismissed = true;
+                                                    let _ = self.orch.store.set_meta("ui_guide_dismissed", "1");
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(10.0);
+                            }
                         }
 
                         // Framed whisper BYOK / Auto-Detected Local Source bar (zero-friction TTFV!)
@@ -699,10 +779,10 @@ impl FocusDeckApp {
                                         ui.allocate_ui(Vec2::new(ui.available_width(), 24.0), |ui| {
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                                if btn_ghost(ui, p, "更多模型 →").clicked() {
+                                                if btn_ghost(ui, p, tr(self.ui_lang, "byok.more_models")).clicked() {
                                                     self.tab = MainTab::Providers;
                                                 }
-                                                if btn_secondary(ui, p, "快捷填入 Key").clicked() {
+                                                if btn_secondary(ui, p, tr(self.ui_lang, "byok.quick_key")).clicked() {
                                                     self.show_byok_quick_form = true;
                                                 }
                                                 if let Some((ref src_kind, ref src_lbl)) = ready_first {
@@ -737,7 +817,7 @@ impl FocusDeckApp {
                                                     let msg_txt = if let Some((_, ref lbl)) = ready_first {
                                                         format!("检测到本机已就绪：{} · 点右侧一键启用", lbl)
                                                     } else {
-                                                        "尚未连接模型 API Key · 可在下方切换模型或快捷填入".into()
+                                                        tr(self.ui_lang, "byok.no_key").into()
                                                     };
                                                     ui.add(
                                                         egui::Label::new(

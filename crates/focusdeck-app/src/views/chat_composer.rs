@@ -1,6 +1,7 @@
 //! Floating Elevated Pill Composer, `@`/`/`/`#` Autocomplete Strips, Speculative Queue,
 //! `/side` Drawer, Cognitive Lens & Pro Vocabulary Popovers, and Bottom Telemetry Strip.
 
+use crate::i18n::tr;
 use crate::state::{FocusDeckApp, MainTab};
 use crate::theme::Palette;
 use crate::widgets::{
@@ -867,11 +868,7 @@ impl FocusDeckApp {
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    let hint = if self.orch.mode() == InteractionMode::Direct {
-                        "Enter 发送 · Shift+Enter 换行 · @ 引用文件 · # 上下文银行 (K=1 直聊)"
-                    } else {
-                        "Enter 发送 · Shift+Enter 换行 · @ 引用文件 · # 上下文银行 · Ctrl+K 拆单"
-                    };
+                    let hint = tr(self.ui_lang, "comp.hint");
                     let can_enter_send = !self.chat_input.trim().is_empty() || !self.pending_images.is_empty();
                     let enter_send = focused
                         && can_enter_send
@@ -945,9 +942,10 @@ impl FocusDeckApp {
             let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
             let all_provs = self.frame_cache.providers.clone();
             let active_prov = all_provs.iter().find(|x| x.is_default).or_else(|| all_provs.first());
+            let lang = self.ui_lang;
             let active_model = active_prov
                 .map(|x| truncate_chars(&x.default_model, if compact_bar { 10 } else { 14 }))
-                .unwrap_or_else(|| "选择模型".into());
+                .unwrap_or_else(|| tr(lang, "comp.model").into());
             let active_prov_id = active_prov.map(|x| x.id.clone()).unwrap_or_default();
             egui::ComboBox::from_id_salt("xyz_model_combo")
                 .width(if compact_bar { 82.0 } else { 108.0 })
@@ -995,7 +993,7 @@ impl FocusDeckApp {
 
             // 3a. Custom Thinking / Reasoning Intensity Picker (关闭/自动/轻量/标准/深度/极限)
             ui.menu_button(
-                RichText::new(format!("思考:{} ▾", cur_effort.short_label()))
+                RichText::new(format!("{}:{} ▾", tr(lang, "comp.think"), cur_effort.short_label()))
                     .color(if cur_effort == ReasoningEffort::Auto { p.fg_muted } else { p.accent_fg })
                     .size(10.8),
                 |ui| {
@@ -1054,7 +1052,11 @@ impl FocusDeckApp {
                 && composer_quiet_pill(
                     ui,
                     p,
-                    if pii_on { "脱敏●" } else { "脱敏" },
+                    &if pii_on {
+                        format!("{}●", tr(lang, "comp.pii"))
+                    } else {
+                        tr(lang, "comp.pii").to_string()
+                    },
                     pii_on || self.show_pii_popover,
                     10.6,
                 )
@@ -1172,7 +1174,11 @@ impl FocusDeckApp {
 
                 // Mode toggle
                 let cur_mode = self.orch.mode();
-                let mode_lbl = if cur_mode == InteractionMode::Steward { "管家 ▾" } else { "直聊 ▾" };
+                let mode_lbl = if cur_mode == InteractionMode::Steward {
+                    tr(lang, "comp.steward")
+                } else {
+                    tr(lang, "comp.direct")
+                };
                 let mode_col = if cur_mode == InteractionMode::Steward { Some(p.warning_fg) } else { None };
                 if chrome_icon_action(ui, p, NavIcon::Shield, mode_lbl, mode_col)
                     .on_hover_text("切换：常驻管家（自动拆单隔离） / 单线直聊（零开销快答）")
@@ -1209,7 +1215,7 @@ impl FocusDeckApp {
                     (Some(t), Some(b)) if t != b => format!("✦ {} +1 ▾", truncate_chars(t, 4)),
                     (Some(t), _) => format!("✦ {} ▾", truncate_chars(t, 5)),
                     (None, Some(b)) => format!("✦ {} ▾", truncate_chars(b, 5)),
-                    (None, None) => "✦ 思维 ▾".into(),
+                    (None, None) => tr(lang, "comp.lens").into(),
                 };
                 if composer_quiet_pill(ui, p, &lens_btn_lbl, self.show_composer_lenses || has_any_lens, 11.0)
                     .on_hover_text("直接在对话框选择 9 大经典思维法、黄金搭档、记复利或做消融体检")

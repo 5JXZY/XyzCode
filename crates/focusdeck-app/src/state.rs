@@ -1,6 +1,9 @@
 //! XyzCodeApp state container, persisted UI preferences, workspace refresh & local `/` command router.
 
-use crate::theme::{apply_studio_theme, install_studio_fonts, load_brand_logo_textures, Palette};
+use crate::i18n::UiLanguage;
+use crate::theme::{
+    apply_studio_theme, install_studio_fonts, load_brand_logo_textures, Palette, ThemePreset,
+};
 use eframe::egui;
 use focusdeck_core::companion::{EvolutionStage, GeneAxis};
 use focusdeck_core::context_bank::BankCategory;
@@ -135,6 +138,12 @@ pub(crate) struct FocusDeckApp {
     pub(crate) logo_light_tex: Option<egui::TextureHandle>,
     pub(crate) logo_dark_tex: Option<egui::TextureHandle>,
     pub(crate) dark_mode: bool,
+    pub(crate) ui_lang: UiLanguage,
+    pub(crate) theme_preset: ThemePreset,
+    pub(crate) show_first_run_setup: bool,
+    pub(crate) show_appearance_popover: bool,
+    pub(crate) guide_dismissed: bool,
+    pub(crate) visited_cockpit_once: bool,
     pub(crate) palette: Palette,
     pub(crate) tab: MainTab,
     pub(crate) left_pane_mode: LeftPaneMode,
@@ -449,17 +458,53 @@ impl FocusDeckApp {
         };
         let orch = FocusOrchestrator::open(state_override, None).expect("open focusdeck store");
 
-        // Default to Fresh Editorial Ivory Light (`skillry.dev` aesthetic) unless user explicitly toggled Dark
+        // Language, 5-Theme Preset & First-Run Setup persistence (+ headless snapshot overrides)
+        let saved_lang = orch
+            .store
+            .get_meta("ui_language")
+            .map(|v| UiLanguage::from_code(&v))
+            .unwrap_or_else(UiLanguage::detect_system_default);
+        let ui_lang = match std::env::var("FOCUSDECK_SNAPSHOT_LANG").ok() {
+            Some(v) if !v.trim().is_empty() => UiLanguage::from_code(&v),
+            _ => saved_lang,
+        };
         let saved_dark = orch
             .store
             .get_meta("ui_dark_mode")
             .map(|v| v == "1")
             .unwrap_or(false);
-        let dark_mode = match std::env::var("FOCUSDECK_SNAPSHOT_LIGHT").ok().as_deref() {
-            Some("1") => false,
-            Some("0") => true,
-            _ => saved_dark,
+        let saved_preset = orch
+            .store
+            .get_meta("ui_theme_preset")
+            .and_then(|v| ThemePreset::from_id(&v))
+            .unwrap_or(if saved_dark {
+                ThemePreset::GlacierNight
+            } else {
+                ThemePreset::PorcelainMint
+            });
+        let theme_preset = if let Ok(v) = std::env::var("FOCUSDECK_SNAPSHOT_THEME") {
+            ThemePreset::from_id(&v).unwrap_or(saved_preset)
+        } else {
+            match std::env::var("FOCUSDECK_SNAPSHOT_LIGHT").ok().as_deref() {
+                Some("1") => ThemePreset::PorcelainMint,
+                Some("0") => ThemePreset::GlacierNight,
+                _ => saved_preset,
+            }
         };
+        let dark_mode = theme_preset.is_dark();
+        let onboarding_done = orch
+            .store
+            .get_meta("ui_onboarding_done")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let snap_onboarding =
+            std::env::var("FOCUSDECK_SNAPSHOT_ONBOARDING").ok().as_deref() == Some("1");
+        let show_first_run_setup = snap_onboarding || (!is_snapshot_mode && !onboarding_done);
+        let guide_dismissed = orch
+            .store
+            .get_meta("ui_guide_dismissed")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         let saved_split_ratio = orch
             .store
             .get_meta("ui_split_ratio")
@@ -485,7 +530,7 @@ impl FocusDeckApp {
             .map(|v| v != "0")
             .unwrap_or(snap_insp_env);
 
-        let palette = Palette::from_dark(dark_mode);
+        let palette = theme_preset.palette();
         apply_studio_theme(&cc.egui_ctx, &palette);
         let (logo_light_tex, logo_dark_tex) = load_brand_logo_textures(&cc.egui_ctx);
         let snap_brain = std::env::var("FOCUSDECK_SNAPSHOT_TAB").ok().as_deref() == Some("brain");
@@ -963,6 +1008,12 @@ impl FocusDeckApp {
             logo_light_tex,
             logo_dark_tex,
             dark_mode,
+            ui_lang,
+            theme_preset,
+            show_first_run_setup,
+            show_appearance_popover: false,
+            guide_dismissed,
+            visited_cockpit_once: initial_tab == MainTab::Cockpit,
             palette,
             tab: initial_tab,
             left_pane_mode,
@@ -1279,17 +1330,40 @@ impl FocusDeckApp {
 
     pub(crate) fn save_ui_prefs(&self) {
         let _ = self.orch.store.set_meta("ui_dark_mode", if self.dark_mode { "1" } else { "0" });
+        let _ = self.orch.store.set_meta("ui_theme_preset", self.theme_preset.id());
+        let _ = self.orch.store.set_meta("ui_language", self.ui_lang.code());
         let _ = self.orch.store.set_meta("ui_split_ratio", &format!("{:.3}", self.split_ratio));
         let _ = self.orch.store.set_meta("ui_sidebar_open", if self.sidebar_open { "1" } else { "0" });
         let _ = self.orch.store.set_meta("ui_split_diff_open", if self.split_diff_open { "1" } else { "0" });
         let _ = self.orch.store.set_meta("ui_inspector_open", if self.inspector_open { "1" } else { "0" });
     }
 
-    pub(crate) fn toggle_theme(&mut self, ctx: &egui::Context) {
-        self.dark_mode = !self.dark_mode;
-        self.palette = Palette::from_dark(self.dark_mode);
+    pub(crate) fn set_ui_language(&mut self, lang: UiLanguage) {
+        self.ui_lang = lang;
+        let _ = self.orch.store.set_meta("ui_language", lang.code());
+    }
+
+    pub(crate) fn apply_theme_preset(&mut self, ctx: &egui::Context, preset: ThemePreset) {
+        self.theme_preset = preset;
+        self.dark_mode = preset.is_dark();
+        self.palette = preset.palette();
         apply_studio_theme(ctx, &self.palette);
         self.save_ui_prefs();
+    }
+
+    pub(crate) fn complete_first_run_setup(&mut self) {
+        self.show_first_run_setup = false;
+        let _ = self.orch.store.set_meta("ui_onboarding_done", "1");
+        self.save_ui_prefs();
+    }
+
+    pub(crate) fn toggle_theme(&mut self, ctx: &egui::Context) {
+        let next = if self.dark_mode {
+            ThemePreset::PorcelainMint
+        } else {
+            ThemePreset::GlacierNight
+        };
+        self.apply_theme_preset(ctx, next);
     }
 
     pub(crate) fn open_command_palette(&mut self) {

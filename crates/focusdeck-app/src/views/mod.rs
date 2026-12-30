@@ -135,7 +135,11 @@ impl eframe::App for FocusDeckApp {
         }
         // Layered single-step Esc dismissal: topmost modal -> composer popover / side drawer -> cancel live generation!
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            if self.show_cmd_palette {
+            if self.show_first_run_setup {
+                self.complete_first_run_setup();
+            } else if self.show_appearance_popover {
+                self.show_appearance_popover = false;
+            } else if self.show_cmd_palette {
                 self.show_cmd_palette = false;
             } else if self.plugin_pending_risk.is_some() {
                 self.plugin_pending_risk = None;
@@ -569,12 +573,21 @@ impl eframe::App for FocusDeckApp {
             self.render_companion_hall_modal(ctx, &p);
         }
 
+        if self.tab == MainTab::Cockpit {
+            self.visited_cockpit_once = true;
+        }
         self.render_digest_modal(ctx, &p);
         self.render_pr_draft_modal(ctx, &p);
         self.render_repo_map_modal(ctx, &p);
         self.render_artifact_reader_modal(ctx, &p);
         self.render_intent_launchpad_modal(ctx, &p);
         self.render_plugin_risk_modal(ctx, &p);
+        if self.show_appearance_popover {
+            self.render_appearance_popover(ctx, &p);
+        }
+        if self.show_first_run_setup {
+            self.render_first_run_setup_modal(ctx, &p);
+        }
 
         // Toggleable Bottom-Right Floating Desktop Electronic Egg Pet (with Micro-Command Popover!)
         self.render_floating_desktop_egg(ctx, &p, active_workers, &unread_l2);

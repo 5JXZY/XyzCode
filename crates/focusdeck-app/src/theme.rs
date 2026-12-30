@@ -9,6 +9,105 @@ use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontF
 use std::fs;
 use std::sync::Arc;
 
+/// 5 Curated Editorial Color Palettes (Light & Dark, zero muddy hues, instant 1-frame live switching).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreset {
+    #[default]
+    PorcelainMint,
+    GlacierNight,
+    NordicMist,
+    ObsidianAmber,
+    MeadowBreeze,
+}
+
+impl ThemePreset {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::PorcelainMint,
+            Self::GlacierNight,
+            Self::NordicMist,
+            Self::ObsidianAmber,
+            Self::MeadowBreeze,
+        ]
+    }
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::PorcelainMint => "porcelain_mint",
+            Self::GlacierNight => "glacier_night",
+            Self::NordicMist => "nordic_mist",
+            Self::ObsidianAmber => "obsidian_amber",
+            Self::MeadowBreeze => "meadow_breeze",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s.trim() {
+            "porcelain_mint" => Some(Self::PorcelainMint),
+            "glacier_night" => Some(Self::GlacierNight),
+            "nordic_mist" => Some(Self::NordicMist),
+            "obsidian_amber" => Some(Self::ObsidianAmber),
+            "meadow_breeze" => Some(Self::MeadowBreeze),
+            _ => None,
+        }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        matches!(self, Self::GlacierNight | Self::ObsidianAmber)
+    }
+
+    pub fn name(&self, lang: crate::i18n::UiLanguage) -> &'static str {
+        use crate::i18n::UiLanguage as L;
+        match (self, lang) {
+            (Self::PorcelainMint, L::En) => "Porcelain Mint",
+            (Self::PorcelainMint, L::Ja) => "ポーセリンミント",
+            (Self::PorcelainMint, L::Ko) => "포슬린 민트",
+            (Self::PorcelainMint, _) => "晴空瓷白",
+
+            (Self::GlacierNight, L::En) => "Glacier Night",
+            (Self::GlacierNight, L::Ja) => "グレイシャーナイト",
+            (Self::GlacierNight, L::Ko) => "글래시어 나이트",
+            (Self::GlacierNight, _) => "星夜冰川",
+
+            (Self::NordicMist, L::En) => "Nordic Cobalt",
+            (Self::NordicMist, L::Ja) => "ノルディックブルー",
+            (Self::NordicMist, L::Ko) => "노르딕 코발트",
+            (Self::NordicMist, _) => "北欧晴岚",
+
+            (Self::ObsidianAmber, L::En) => "Obsidian Amber",
+            (Self::ObsidianAmber, L::Ja) => "オブシディアン琥珀",
+            (Self::ObsidianAmber, L::Ko) => "옵시디언 앰버",
+            (Self::ObsidianAmber, _) => "黑曜暖金",
+
+            (Self::MeadowBreeze, L::En) => "Meadow Breeze",
+            (Self::MeadowBreeze, L::Ja) => "メドウグリーン",
+            (Self::MeadowBreeze, L::Ko) => "메도우 브리즈",
+            (Self::MeadowBreeze, _) => "新西兰青岚",
+        }
+    }
+
+    /// Two preview swatch colors `(surface_bg, accent)` for the setup picker & switcher.
+    pub fn swatch(&self) -> (Color32, Color32) {
+        match self {
+            Self::PorcelainMint => (Color32::from_rgb(244, 247, 250), Color32::from_rgb(13, 148, 136)),
+            Self::GlacierNight => (Color32::from_rgb(17, 22, 29), Color32::from_rgb(20, 184, 166)),
+            Self::NordicMist => (Color32::from_rgb(245, 248, 255), Color32::from_rgb(37, 99, 235)),
+            Self::ObsidianAmber => (Color32::from_rgb(16, 17, 20), Color32::from_rgb(245, 158, 11)),
+            Self::MeadowBreeze => (Color32::from_rgb(242, 248, 244), Color32::from_rgb(5, 150, 105)),
+        }
+    }
+
+    pub fn palette(&self) -> Palette {
+        match self {
+            Self::PorcelainMint => Palette::light(),
+            Self::GlacierNight => Palette::dark(),
+            Self::NordicMist => Palette::nordic_mist(),
+            Self::ObsidianAmber => Palette::obsidian_amber(),
+            Self::MeadowBreeze => Palette::meadow_breeze(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub is_dark: bool,
@@ -192,6 +291,56 @@ impl Palette {
     pub fn from_dark(dark: bool) -> Self {
         if dark { Self::dark() } else { Self::light() }
     }
+
+    /// 「北欧晴岚 · Nordic Cobalt」— Swiss Alabaster Light with Refined Cobalt Accent.
+    pub fn nordic_mist() -> Self {
+        let mut p = Self::light();
+        p.shell = Color32::from_rgb(243, 246, 252);
+        p.tab_strip = Color32::from_rgb(248, 250, 255);
+        p.card_selected = Color32::from_rgb(235, 242, 255);
+        p.accent = Color32::from_rgb(37, 99, 235);
+        p.accent_surface = Color32::from_rgb(239, 246, 255);
+        p.accent_border = Color32::from_rgb(191, 219, 254);
+        p.accent_fg = Color32::from_rgb(29, 78, 216);
+        p
+    }
+
+    /// 「黑曜暖金 · Obsidian Amber」— Calm Late-Night Carbon Dark with Champagne Amber Accent.
+    pub fn obsidian_amber() -> Self {
+        let mut p = Self::dark();
+        p.shell = Color32::from_rgb(13, 13, 16);
+        p.canvas = Color32::from_rgb(19, 19, 23);
+        p.tab_strip = Color32::from_rgb(16, 16, 20);
+        p.card = Color32::from_rgb(24, 24, 29);
+        p.card_elevated = Color32::from_rgb(32, 32, 38);
+        p.card_selected = Color32::from_rgb(44, 36, 20);
+        p.input_bg = Color32::from_rgb(20, 20, 25);
+        p.hover_bg = Color32::from_rgb(30, 30, 36);
+        p.border = Color32::from_rgb(42, 42, 50);
+        p.border_strong = Color32::from_rgb(58, 58, 68);
+        p.divider = Color32::from_rgb(34, 34, 42);
+        p.primary_bg = Color32::from_rgb(245, 158, 11);
+        p.primary_fg = Color32::from_rgb(20, 14, 4);
+        p.primary_hover = Color32::from_rgb(251, 191, 36);
+        p.accent = Color32::from_rgb(245, 158, 11);
+        p.accent_surface = Color32::from_rgb(46, 35, 16);
+        p.accent_border = Color32::from_rgb(112, 82, 26);
+        p.accent_fg = Color32::from_rgb(252, 211, 77);
+        p
+    }
+
+    /// 「新西兰青岚 · Meadow Breeze」— Fresh Dewy Sage Mist Light with Deep Pine Emerald.
+    pub fn meadow_breeze() -> Self {
+        let mut p = Self::light();
+        p.shell = Color32::from_rgb(241, 247, 243);
+        p.tab_strip = Color32::from_rgb(247, 251, 248);
+        p.card_selected = Color32::from_rgb(230, 245, 236);
+        p.accent = Color32::from_rgb(5, 150, 105);
+        p.accent_surface = Color32::from_rgb(236, 253, 245);
+        p.accent_border = Color32::from_rgb(167, 243, 208);
+        p.accent_fg = Color32::from_rgb(4, 120, 87);
+        p
+    }
 }
 
 pub fn apply_studio_theme(ctx: &egui::Context, p: &Palette) {
@@ -287,6 +436,22 @@ pub fn install_studio_fonts(ctx: &egui::Context) {
             fonts.font_data.insert("studio_cjk".into(), Arc::new(FontData::from_owned(bytes)));
             fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "studio_cjk".into());
             fonts.families.entry(FontFamily::Monospace).or_default().push("studio_cjk".into());
+            break;
+        }
+    }
+
+    // Dedicated Hangul / Japanese Kana fallback so 5-language UI (한국어 / 日本語) never shows tofu □□□
+    let kr_candidates = [
+        "C:\\Windows\\Fonts\\malgun.ttf",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansKR-Regular.otf",
+        "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
+    ];
+    for path in kr_candidates {
+        if let Ok(bytes) = fs::read(path) {
+            fonts.font_data.insert("studio_kr".into(), Arc::new(FontData::from_owned(bytes)));
+            fonts.families.entry(FontFamily::Proportional).or_default().push("studio_kr".into());
+            fonts.families.entry(FontFamily::Monospace).or_default().push("studio_kr".into());
             break;
         }
     }

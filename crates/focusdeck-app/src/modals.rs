@@ -405,6 +405,8 @@ impl FocusDeckApp {
                     ("digest", "生成零 Token 工作日报", "/digest", "rb digest"),
                     ("export_settings", "导出无密便携配置 (settings.json)", "JSON", "pz settings dotfiles"),
                     ("toggle_mode", "切换模式：常驻管家 K≥3 ↔ 单线直聊 K=1", "/mode", "gj zl ms mode steward"),
+                    ("open_appearance", "切换语言与 5 套精选配色（简/繁/EN/日/韩）", "LANG", "yy lang theme ps color appearance"),
+                    ("open_first_run", "重新打开首次引导向导（语言 · 配色 · 场景）", "SETUP", "yd guide setup onboarding"),
                     ("toggle_theme", "切换明暗主题：晴空瓷白 ↔ 星夜冰川（含双主题徽标）", "/theme", "zt ma theme dark light"),
                     ("open_workers", "打开后台隔离任务池", "Ctrl 7", "rwc ht workers"),
                     ("open_goldmines", "打开质量与安全体检", "AUDIT", "tj zl audit"),
@@ -580,6 +582,12 @@ impl FocusDeckApp {
                         "open_github_radar" => {
                             self.tab = MainTab::Notify;
                             self.notify_show_github = true;
+                        }
+                        "open_appearance" => {
+                            self.show_appearance_popover = true;
+                        }
+                        "open_first_run" => {
+                            self.show_first_run_setup = true;
                         }
                         "open_providers" => self.tab = MainTab::Providers,
                         "open_workers" => self.tab = MainTab::Workers,
