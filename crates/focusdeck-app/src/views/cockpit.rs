@@ -9,7 +9,7 @@ use crate::widgets::{
     collapsible_section, empty_state, hairline_divider, kpi_tile, page_header, pill_badge,
     studio_text_input, tinted_card, truncate_chars, Tone,
 };
-use eframe::egui::{self, Align, CornerRadius, Rect, RichText, Sense, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
 use focusdeck_core::oracle::{
     format_eta_range, speculative_combo_presets, MoveCondition, MoveStatus, OracleRiskLevel,
 };
@@ -124,6 +124,192 @@ impl FocusDeckApp {
             });
 
             ui.add_space(12.0);
+
+            // ================================================================
+            // 0. PET SQLITE DELEGATION BAR (3-Tier Autopilot + Learned Tastes + Audit Ledger)
+            // ================================================================
+            let pet_mode = self.frame_cache.pet_delegation;
+            let pet_nick = self.frame_cache.comp_state.nickname.clone();
+            let pet_tastes = self.orch.pet_taste_rules();
+            let pet_logs = self.orch.pet_decision_log();
+            Frame::NONE
+                .fill(p.card)
+                .corner_radius(CornerRadius::same(12))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if pet_mode == focusdeck_core::pet_brain::PetDelegationMode::Advisor {
+                        p.border
+                    } else {
+                        p.accent_border
+                    },
+                ))
+                .inner_margin(Margin::symmetric(14, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("🐾 {} 代批托管", pet_nick),
+                            if pet_mode == focusdeck_core::pet_brain::PetDelegationMode::Advisor {
+                                Tone::Neutral
+                            } else {
+                                Tone::Brand
+                            },
+                        );
+                        for m in focusdeck_core::pet_brain::PetDelegationMode::all() {
+                            let sel = *m == pet_mode;
+                            let resp = if sel {
+                                btn_primary(ui, p, m.short_label())
+                            } else {
+                                btn_secondary(ui, p, m.short_label())
+                            };
+                            if resp.on_hover_text(m.desc()).clicked() && !sel {
+                                let _ = self.orch.set_pet_delegation_mode(*m);
+                                if *m != focusdeck_core::pet_brain::PetDelegationMode::Advisor {
+                                    let orch = Arc::clone(&self.orch);
+                                    let toast = Arc::clone(&self.toast);
+                                    let ctx_c = ctx.clone();
+                                    let lbl = m.short_label();
+                                    self.rt.spawn_blocking(move || {
+                                        let acted = orch.pet_sweep_unread_l2();
+                                        let msg = if acted.is_empty() {
+                                            format!("🐾 已切换「{}」，后续绿灯 L2 交付将自动代批并记账", lbl)
+                                        } else {
+                                            format!("🐾 已切换「{}」，并自动代批 {} 项绿灯交付！", lbl, acted.len())
+                                        };
+                                        if let Ok(mut t) = toast.lock() {
+                                            *t = Some(msg);
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.set_toast("已切回 Lv.1 参谋模式：宠物仅提供建议，由你亲自拍板");
+                                }
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let ledger_lbl = format!(
+                                "红线({}) · 账本({}) {}",
+                                pet_tastes.len(),
+                                pet_logs.len(),
+                                if self.show_pet_ledger { "▴" } else { "▾" }
+                            );
+                            if btn_ghost(ui, p, &ledger_lbl)
+                                .on_hover_text("查看宠物从 SQLite 学到的个人拍板红线与自动代批记录")
+                                .clicked()
+                            {
+                                self.show_pet_ledger = !self.show_pet_ledger;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(pet_mode.desc())
+                            .color(p.fg_muted)
+                            .size(11.0),
+                    );
+
+                    if self.show_pet_ledger {
+                        ui.add_space(8.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(8.0);
+                        ui.columns(2, |cols| {
+                            // Left: Learned User Taste Rules (Hard Redlines)
+                            cols[0].label(
+                                RichText::new("记住的个人拍板红线（命中即拦截请示）")
+                                    .color(p.fg)
+                                    .strong()
+                                    .size(11.4),
+                            );
+                            cols[0].add_space(4.0);
+                            cols[0].horizontal(|ui| {
+                                let te = studio_text_input(
+                                    ui,
+                                    p,
+                                    &mut self.pet_taste_input,
+                                    "例：不要引入 Python 依赖 / 保持 UI 极简",
+                                    false,
+                                    (ui.available_width() - 96.0).max(120.0),
+                                );
+                                let add_now = (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                    || btn_secondary(ui, p, "+ 记住").clicked();
+                                if add_now && !self.pet_taste_input.trim().is_empty() {
+                                    let txt = std::mem::take(&mut self.pet_taste_input);
+                                    if let Ok(Some(r)) = self.orch.add_pet_taste_rule(&txt, "手动设定") {
+                                        self.set_toast(format!("🐾 宠物已记住你的红线：「{}」", r.rule));
+                                    }
+                                }
+                            });
+                            cols[0].add_space(5.0);
+                            if pet_tastes.is_empty() {
+                                cols[0].label(
+                                    RichText::new("暂无红线；你每次打回 L2 并写理由时，宠物会自动学习。")
+                                        .color(p.fg_subtle)
+                                        .size(10.6),
+                                );
+                            } else {
+                                for r in pet_tastes.iter().take(5) {
+                                    cols[0].horizontal(|ui| {
+                                        ui.label(RichText::new("•").color(p.accent).size(11.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&r.rule).color(p.fg_muted).size(10.8),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            if btn_ghost(ui, p, "×").clicked() {
+                                                let _ = self.orch.remove_pet_taste_rule(&r.id);
+                                            }
+                                        });
+                                    });
+                                }
+                            }
+
+                            // Right: Transparent Pet Decision Audit Ledger
+                            cols[1].label(
+                                RichText::new("宠物代批审计账本（每次自动放行均可回滚）")
+                                    .color(p.fg)
+                                    .strong()
+                                    .size(11.4),
+                            );
+                            cols[1].add_space(4.0);
+                            if pet_logs.is_empty() {
+                                cols[1].label(
+                                    RichText::new("开启 Lv.2 / Lv.3 后，每次代批放行或拦截请示都会记账在此。")
+                                        .color(p.fg_subtle)
+                                        .size(10.6),
+                                );
+                            } else {
+                                for rec in pet_logs.iter().take(5) {
+                                    let (badge, tone) = match rec.action.as_str() {
+                                        "auto_approved" => ("自动放行", Tone::Success),
+                                        "escalated" => ("拦截请示", Tone::Orange),
+                                        _ => ("记住红线", Tone::Brand),
+                                    };
+                                    cols[1].horizontal_wrapped(|ui| {
+                                        pill_badge(ui, p, badge, tone);
+                                        ui.label(
+                                            RichText::new(truncate_chars(&rec.title, 18))
+                                                .color(p.fg)
+                                                .strong()
+                                                .size(10.8),
+                                        );
+                                        ui.label(
+                                            RichText::new(truncate_chars(&rec.reason, 36))
+                                                .color(p.fg_subtle)
+                                                .size(10.4),
+                                        );
+                                    });
+                                }
+                            }
+                        });
+                    }
+                });
+
+            ui.add_space(10.0);
 
             // ================================================================
             // 1. PRIORITY FIRST: L2 STEWARD APPROVAL QUEUE (待你拍板置顶，一眼即达!)

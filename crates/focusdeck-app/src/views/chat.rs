@@ -610,7 +610,99 @@ impl FocusDeckApp {
                                     }
                                 });
                             });
-                            ui.add_space(18.0);
+                            ui.add_space(14.0);
+
+                            // Pet SQLite Memory Soul Relay Card (shows on fresh session whenever SQLite remembers prior progress!)
+                            let pet_relay = self.frame_cache.pet_relay.clone();
+                            let pet_nick = self.frame_cache.comp_state.nickname.clone();
+                            let pet_mode = self.frame_cache.pet_delegation;
+                            if pet_relay.has_history && !self.pet_relay_dismissed {
+                                Frame::NONE
+                                    .fill(p.card)
+                                    .corner_radius(CornerRadius::same(12))
+                                    .stroke(Stroke::new(1.0_f32, p.accent_border))
+                                    .inner_margin(Margin::symmetric(13, 9))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.allocate_ui(Vec2::new(ui.available_width(), 26.0), |ui| {
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                if btn_ghost(ui, p, "×")
+                                                    .on_hover_text("暂收记忆接力条")
+                                                    .clicked()
+                                                {
+                                                    self.pet_relay_dismissed = true;
+                                                }
+                                                if btn_ghost(ui, p, pet_mode.short_label())
+                                                    .on_hover_text(format!("宠物拍板委托档位（点击前往拍板台切换）：{}", pet_mode.desc()))
+                                                    .clicked()
+                                                {
+                                                    self.tab = MainTab::Cockpit;
+                                                }
+                                                if btn_primary(ui, p, "▶ 继续上次")
+                                                    .on_hover_text("自动携带 SQLite 上次进度与个人红线继续推进")
+                                                    .clicked()
+                                                {
+                                                    self.chat_input = pet_relay.continue_prompt.clone();
+                                                }
+                                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    pill_badge(
+                                                        ui,
+                                                        p,
+                                                        &format!("🐾 {} · SQLite", pet_nick),
+                                                        Tone::Brand,
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&pet_relay.relay_summary_line)
+                                                                .color(p.fg)
+                                                                .strong()
+                                                                .size(11.3),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&pet_relay.relay_summary_line);
+                                                });
+                                            });
+                                        });
+                                        if !pet_relay.frequent_phrases.is_empty() {
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                                ui.label(
+                                                    RichText::new("你常说：")
+                                                        .color(p.fg_subtle)
+                                                        .size(10.6),
+                                                );
+                                                for ph in &pet_relay.frequent_phrases {
+                                                    let lbl = if ph.count >= 2 {
+                                                        format!("{} ({})", ph.text, ph.count)
+                                                    } else {
+                                                        ph.text.clone()
+                                                    };
+                                                    let chip = ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(&lbl)
+                                                                    .color(p.fg_muted)
+                                                                    .size(10.6),
+                                                            )
+                                                            .fill(p.tab_strip)
+                                                            .stroke(Stroke::new(1.0_f32, p.border))
+                                                            .corner_radius(CornerRadius::same(6)),
+                                                        )
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .on_hover_text("点击填入；发出时宠物自动附带 SQLite 防失忆上下文");
+                                                    if chip.clicked() {
+                                                        self.chat_input = ph.text.clone();
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.add_space(12.0);
+                            }
 
                             // 3 Equal-Height Calm Starter Cards
                             let starters = [

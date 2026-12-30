@@ -187,6 +187,9 @@ impl FocusOrchestrator {
                         item.action_note = Some(note.to_string());
                         item.updated_at = Utc::now().to_rfc3339();
                         self.store.save_outbox(&item)?;
+                        if !note.trim().is_empty() {
+                            let _ = self.add_pet_taste_rule(note, &format!("L2 打回学习: {}", task.title));
+                        }
                         task.rework_count += 1;
                         task.escalated = true;
                         task.status = TaskStatus::Reworking;
@@ -228,6 +231,7 @@ impl FocusOrchestrator {
                             let why = if note.trim().is_empty() {
                                 "拍板台主动止损废弃该实验分支"
                             } else {
+                                let _ = self.add_pet_taste_rule(note, &format!("L2 止损学习: {}", task.title));
                                 note.trim()
                             };
                             let _ = self.store.archive_branch_as_dead_end(&bid, &wt.branch, why);

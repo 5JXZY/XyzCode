@@ -572,6 +572,27 @@ impl FocusOrchestrator {
             let _ = self.store.bump_bank_use(&bid);
         }
 
+        // Pet SQLite Anti-Amnesia Bridge: when user sends a short continuation ("继续"/"进展到哪了")
+        // across sessions, silently inject previous SQLite anchor context & learned taste constraints!
+        let pet_brief = self.pet_session_relay_brief();
+        let pet_tastes = self.pet_taste_rules();
+        if let Some(bridge) = crate::pet_brain::build_anti_amnesia_injection(
+            content,
+            &pet_brief,
+            &pet_tastes,
+        ) {
+            enriched_prompt = format!("{}\n\n{}", bridge, enriched_prompt);
+            if let Ok(mut rt) = self.companion_rt.lock() {
+                rt.trigger_action(
+                    CompanionAction::Thinking,
+                    Some("🐾 已从 SQLite 召回上次进度与你的红线，无缝接上！".into()),
+                    0,
+                    false,
+                    7,
+                );
+            }
+        }
+
         // v3.0 Privacy Shield (PII Vault): redact confidential entities locally BEFORE cloud LLM call!
         let (redacted_prompt, pii_redacted_n) = self.redact_with_pii_shield(&enriched_prompt);
         if pii_redacted_n > 0 {

@@ -678,7 +678,7 @@ impl FocusOrchestrator {
         task.updated_at = Utc::now().to_rfc3339();
         let _ = self.store.save_task(&task);
 
-        let _ = self.emit_l2_card(
+        if let Ok(l2_item) = self.emit_l2_card(
             if passed { "delivery" } else { "decision" },
             Some(task.id.clone()),
             &headline,
@@ -687,7 +687,11 @@ impl FocusOrchestrator {
             ckpt.map(|c| c.id),
             budget_tripped,
             blocked_hs.is_some(),
-        );
+        ) {
+            if self.pet_delegation_mode() != crate::pet_brain::PetDelegationMode::Advisor {
+                let _ = self.pet_evaluate_and_act_l2(&l2_item.id);
+            }
+        }
 
         // Task Oracle: self-calibrate EWMA against pre-run prediction & evaluate Speculative Next-Move Queue!
         let actual_secs = started.elapsed().as_secs().max(1);

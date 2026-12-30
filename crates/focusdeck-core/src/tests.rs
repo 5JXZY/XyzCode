@@ -6680,3 +6680,151 @@ fn test_v35_l2_diff_undo_merge_turn_prompt_and_report_export_e2e() {
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn test_pet_sqlite_memory_soul_relay_anti_amnesia_and_3tier_autopilot() {
+    use crate::pet_brain::{
+        build_anti_amnesia_injection, evaluate_l2_for_pet_delegation, is_short_continuation_prompt,
+        PetAutoDecisionVerdict, PetDelegationMode,
+    };
+    use crate::types::{ChatMessage, ComputeSpec, OutboxItem, OutboxLevel, Task, TaskStatus, TokenLedger};
+
+    let state = make_temp_dir("xyz_pet_brain_state");
+    let ws = make_temp_dir("xyz_pet_brain_ws");
+    let orch = FocusOrchestrator::open(Some(state.clone()), Some(ws.clone())).unwrap();
+
+    // 1. Seed cross-session SQLite history + archive with `/new-part`
+    let mk = |id: &str, turn: u32, role: &str, text: &str| ChatMessage {
+        id: id.into(),
+        session_id: COORDINATOR_SESSION_ID.into(),
+        turn,
+        role: role.into(),
+        content: text.into(),
+        mode: InteractionMode::Steward,
+        tool_calls: vec![],
+        dispatched_task_ids: vec![],
+        model_label: None,
+        reasoning_summary: None,
+        plan_steps: vec![],
+        artifacts: vec![],
+        turn_metrics: None,
+        compacted: true, // archived from prior session!
+        created_at: Utc::now().to_rfc3339(),
+    };
+    orch.store.append_message(&mk("pm1", 1, "user", "查缺补漏并优化代码")).unwrap();
+    orch.store.append_message(&mk("pm2", 2, "assistant", "已收敛 12 处冗余状态")).unwrap();
+    orch.store.append_message(&mk("pm3", 3, "user", "查缺补漏并优化代码")).unwrap();
+    orch.store.append_message(&mk("pm4", 4, "user", "重构支付状态机并补齐单测")).unwrap();
+    orch.store.append_message(&mk("pm5", 5, "assistant", "已完成支付状态机核心改造，测试 94/94 通过")).unwrap();
+
+    // 2. Relay Brief remembers archived history & ranks frequent phrases
+    let brief = orch.pet_session_relay_brief();
+    assert!(brief.has_history);
+    assert!(brief.total_messages_remembered >= 5);
+    assert!(brief.last_user_topic.contains("支付状态机"));
+    assert!(brief.last_assistant_outcome.contains("94/94"));
+    assert_eq!(brief.frequent_phrases[0].text, "查缺补漏并优化代码");
+    assert_eq!(brief.frequent_phrases[0].count, 2);
+
+    // 3. Anti-Amnesia Bridge fires for short continuation prompts, ignores unrelated long prompts
+    assert!(is_short_continuation_prompt("继续"));
+    assert!(is_short_continuation_prompt("这个进展到哪里了？"));
+    assert!(is_short_continuation_prompt("continue"));
+    assert!(!is_short_continuation_prompt(
+        "请帮我全新设计一个面向医疗影像三维重建的分布式 WebGPU 渲染管线架构方案并给出接口定义"
+    ));
+
+    // 4. Learn user taste rule from manual rejection note
+    let learned = orch
+        .add_pet_taste_rule("不要引入 Python 脚本，必须纯 Rust 零依赖", "manual_rework")
+        .unwrap()
+        .expect("should distill taste rule");
+    assert!(!learned.red_flags.is_empty());
+    let tastes = orch.pet_taste_rules();
+    assert_eq!(tastes.len(), 1);
+    let inj = build_anti_amnesia_injection("继续", &brief, &tastes).expect("bridge should fire");
+    assert!(inj.contains("支付状态机"));
+    assert!(inj.contains("不要引入 Python"));
+
+    // 5. 3-Tier Pet Delegation safety gates & real auto-approve on clean green L2 delivery
+    let now = Utc::now().to_rfc3339();
+    let t_green = Task {
+        id: "t_pet_green".into(),
+        session_id: "s_pet_green".into(),
+        title: "优化纯 Rust 缓存命中率".into(),
+        cwd: ws.to_string_lossy().to_string(),
+        prompt: "optimize cache".into(),
+        acceptance_criteria: "tests pass".into(),
+        expected_files: vec![],
+        check_commands: vec![],
+        status: TaskStatus::NeedsReview,
+        rework_count: 0,
+        escalated: false,
+        defect_history: vec![],
+        token_ledger: TokenLedger::default(),
+        token_cap_tau: 100_000,
+        routed_model: "test".into(),
+        compute_spec: ComputeSpec::default(),
+        worktree: None,
+        last_summary: "纯 Rust 实现，94/94 测试通过".into(),
+        last_diagnosis: None,
+        live_heartbeat: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    orch.store.save_task(&t_green).unwrap();
+    let l2_green = OutboxItem {
+        id: "out_pet_green".into(),
+        task_id: Some(t_green.id.clone()),
+        level: OutboxLevel::L2,
+        kind: "delivery".into(),
+        title: "验真通过：优化纯 Rust 缓存命中率".into(),
+        summary: "纯 Rust 改动，94/94 测试全绿".into(),
+        diagnosis: None,
+        checkpoint_id: None,
+        base_tree_sha: None,
+        budget_fuse_tripped: false,
+        high_stakes_blocked: false,
+        status: "unread".into(),
+        action_note: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    orch.store.save_outbox(&l2_green).unwrap();
+
+    // Lv.1 Advisor only recommends, does NOT auto-approve
+    assert!(matches!(
+        evaluate_l2_for_pet_delegation(PetDelegationMode::Advisor, &l2_green, Some(&t_green), None, &tastes),
+        PetAutoDecisionVerdict::AdviseOnly { .. }
+    ));
+    assert!(orch.pet_evaluate_and_act_l2(&l2_green.id).is_none());
+
+    // Taste red-flag violation MUST escalate even under Lv.3 FullAutopilot!
+    let mut l2_taste_hit = l2_green.clone();
+    l2_taste_hit.id = "out_pet_taste".into();
+    l2_taste_hit.summary = "新增了一个 Python 脚本用于批量格式化".into();
+    assert!(matches!(
+        evaluate_l2_for_pet_delegation(PetDelegationMode::FullAutopilot, &l2_taste_hit, Some(&t_green), None, &tastes),
+        PetAutoDecisionVerdict::Escalate { .. }
+    ));
+
+    // High-stakes blocked MUST escalate even under Lv.3 FullAutopilot!
+    let mut l2_hs = l2_green.clone();
+    l2_hs.id = "out_pet_hs".into();
+    l2_hs.high_stakes_blocked = true;
+    assert!(matches!(
+        evaluate_l2_for_pet_delegation(PetDelegationMode::FullAutopilot, &l2_hs, Some(&t_green), None, &tastes),
+        PetAutoDecisionVerdict::Escalate { .. }
+    ));
+
+    // Lv.2 GreenAutoApprove auto-approves the clean green L2 card & writes audit log!
+    orch.set_pet_delegation_mode(PetDelegationMode::GreenAutoApprove).unwrap();
+    let acted = orch.pet_sweep_unread_l2();
+    assert_eq!(acted.len(), 1);
+    assert_eq!(orch.store.get_outbox(&l2_green.id).unwrap().status, "acted");
+    assert_eq!(orch.store.get_task(&t_green.id).unwrap().status, TaskStatus::Done);
+    assert!(orch.pet_decision_log().iter().any(|r| r.action == "auto_approved" && r.outbox_id == l2_green.id));
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&state);
+}

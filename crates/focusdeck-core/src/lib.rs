@@ -22,6 +22,7 @@ pub mod modes;
 pub mod notify;
 pub mod oracle;
 pub mod orchestrator;
+pub mod pet_brain;
 pub mod pet_dex;
 pub mod pet_ecosystem;
 pub mod pet_metaverse;

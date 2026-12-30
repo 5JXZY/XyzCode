@@ -800,4 +800,208 @@ impl FocusOrchestrator {
     }
 
     // ========================================================================
+    // Pet SQLite Memory Soul · Anti-Amnesia Relay · 3-Tier Autonomous Delegation
+    // ========================================================================
+
+    pub fn pet_delegation_mode(&self) -> crate::pet_brain::PetDelegationMode {
+        self.store
+            .get_meta(crate::pet_brain::META_PET_DELEGATION_MODE)
+            .map(|s| crate::pet_brain::PetDelegationMode::from_id(&s))
+            .unwrap_or_default()
+    }
+
+    pub fn set_pet_delegation_mode(
+        &self,
+        mode: crate::pet_brain::PetDelegationMode,
+    ) -> anyhow::Result<()> {
+        self.store
+            .set_meta(crate::pet_brain::META_PET_DELEGATION_MODE, mode.id())?;
+        if let Ok(mut rt) = self.companion_rt.lock() {
+            rt.trigger_action(
+                CompanionAction::Celebrating,
+                Some(format!("已切换委托模式：{} — {}", mode.short_label(), mode.desc())),
+                0,
+                false,
+                7,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn pet_taste_rules(&self) -> Vec<crate::pet_brain::PetTasteRule> {
+        self.store
+            .get_meta(crate::pet_brain::META_PET_TASTE_RULES)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add_pet_taste_rule(
+        &self,
+        note: &str,
+        source: &str,
+    ) -> anyhow::Result<Option<crate::pet_brain::PetTasteRule>> {
+        let Some(new_rule) = crate::pet_brain::distill_taste_rule_from_note(note, source) else {
+            return Ok(None);
+        };
+        let mut rules = self.pet_taste_rules();
+        if rules.iter().any(|r| r.rule.eq_ignore_ascii_case(&new_rule.rule)) {
+            return Ok(None);
+        }
+        rules.insert(0, new_rule.clone());
+        rules.truncate(24);
+        let json = serde_json::to_string(&rules)?;
+        self.store
+            .set_meta(crate::pet_brain::META_PET_TASTE_RULES, &json)?;
+        // Also persist into Epistemic Brain Constraint layer so LLM reasoning obeys it too
+        let bank_id = self.active_memory_bank_id();
+        let _ = self.epistemic_retain(
+            Some(&bank_id),
+            crate::epistemic_memory::MemoryFactType::Constraint,
+            &format!("[宠物已记住主人红线] {}", new_rule.rule),
+            source,
+            vec!["scope:pet_taste".into()],
+            None,
+            None,
+            None,
+        );
+        self.append_pet_decision_log(crate::pet_brain::PetDecisionRecord {
+            id: format!("pdec_{}", &uuid::Uuid::new_v4().to_string()[..8]),
+            outbox_id: String::new(),
+            title: "记住主人拍板口味".into(),
+            action: "learned_taste".into(),
+            reason: new_rule.rule.clone(),
+            mode: self.pet_delegation_mode(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        });
+        Ok(Some(new_rule))
+    }
+
+    pub fn remove_pet_taste_rule(&self, id: &str) -> anyhow::Result<()> {
+        let mut rules = self.pet_taste_rules();
+        rules.retain(|r| r.id != id);
+        let json = serde_json::to_string(&rules)?;
+        self.store
+            .set_meta(crate::pet_brain::META_PET_TASTE_RULES, &json)
+    }
+
+    pub fn pet_decision_log(&self) -> Vec<crate::pet_brain::PetDecisionRecord> {
+        self.store
+            .get_meta(crate::pet_brain::META_PET_DECISION_LOG)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn append_pet_decision_log(&self, rec: crate::pet_brain::PetDecisionRecord) {
+        let mut log = self.pet_decision_log();
+        log.insert(0, rec);
+        log.truncate(40);
+        if let Ok(json) = serde_json::to_string(&log) {
+            let _ = self
+                .store
+                .set_meta(crate::pet_brain::META_PET_DECISION_LOG, &json);
+        }
+    }
+
+    /// <5ms zero-token SQLite Relay Brief for fresh sessions / `/new-part`.
+    pub fn pet_session_relay_brief(&self) -> crate::pet_brain::PetSessionRelayBrief {
+        let all_msgs = self
+            .store
+            .list_messages(crate::types::COORDINATOR_SESSION_ID, false, 180);
+        let tasks = self.store.list_tasks();
+        let unread_l2 = self.store.list_outbox(true);
+        let tastes = self.pet_taste_rules();
+        crate::pet_brain::build_session_relay_brief(&all_msgs, &tasks, &unread_l2, &tastes)
+    }
+
+    pub fn pet_advise_l2(
+        &self,
+        item: &crate::types::OutboxItem,
+        task: Option<&crate::types::Task>,
+        drift: Option<&crate::types::WorkspaceDriftReport>,
+    ) -> crate::pet_brain::PetAutoDecisionVerdict {
+        let mode = self.pet_delegation_mode();
+        let tastes = self.pet_taste_rules();
+        crate::pet_brain::evaluate_l2_for_pet_delegation(mode, item, task, drift, &tastes)
+    }
+
+    /// Evaluates a single unread L2 outbox card and, under Lv.2 / Lv.3 when all safety gates pass,
+    /// automatically approves & merges it with a full audit log entry + 15s Undo Merge safety net.
+    pub fn pet_evaluate_and_act_l2(self: &std::sync::Arc<Self>, outbox_id: &str) -> Option<String> {
+        let mode = self.pet_delegation_mode();
+        if mode == crate::pet_brain::PetDelegationMode::Advisor {
+            return None;
+        }
+        let item = self.store.get_outbox(outbox_id)?;
+        if item.status != "unread" {
+            return None;
+        }
+        let task = item.task_id.as_deref().and_then(|tid| self.store.get_task(tid));
+        let drift = self.check_outbox_drift(outbox_id);
+        let verdict = self.pet_advise_l2(&item, task.as_ref(), drift.as_ref());
+        match verdict {
+            crate::pet_brain::PetAutoDecisionVerdict::Approve { reason } => {
+                let note = format!("[🐾 {}] {}", mode.short_label(), reason);
+                match self.act_outbox(outbox_id, "approve", &note) {
+                    Ok(msg) => {
+                        self.append_pet_decision_log(crate::pet_brain::PetDecisionRecord {
+                            id: format!("pdec_{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                            outbox_id: item.id.clone(),
+                            title: item.title.clone(),
+                            action: "auto_approved".into(),
+                            reason: reason.clone(),
+                            mode,
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                        if let Ok(mut rt) = self.companion_rt.lock() {
+                            rt.trigger_action(
+                                CompanionAction::Celebrating,
+                                Some(format!("🐾 已按{}替主人自动拍板「{}」", mode.short_label(), item.title)),
+                                15,
+                                false,
+                                10,
+                            );
+                        }
+                        Some(format!("🐾 宠物已自动代批：{}", msg))
+                    }
+                    Err(e) => {
+                        self.append_pet_decision_log(crate::pet_brain::PetDecisionRecord {
+                            id: format!("pdec_{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                            outbox_id: item.id.clone(),
+                            title: item.title.clone(),
+                            action: "escalated".into(),
+                            reason: format!("自动合并遇阻，已交还主人：{}", e),
+                            mode,
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                        Some(format!("🐾 自动代批遇阻已交还主人：{}", e))
+                    }
+                }
+            }
+            crate::pet_brain::PetAutoDecisionVerdict::Escalate { reason } => {
+                self.append_pet_decision_log(crate::pet_brain::PetDecisionRecord {
+                    id: format!("pdec_{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                    outbox_id: item.id.clone(),
+                    title: item.title.clone(),
+                    action: "escalated".into(),
+                    reason: reason.clone(),
+                    mode,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                });
+                None
+            }
+            crate::pet_brain::PetAutoDecisionVerdict::AdviseOnly { .. } => None,
+        }
+    }
+
+    /// Sweeps all currently unread L2 cards immediately (e.g. when user switches into Lv.2 / Lv.3).
+    pub fn pet_sweep_unread_l2(self: &std::sync::Arc<Self>) -> Vec<String> {
+        let unread = self.store.list_outbox(true);
+        let mut results = Vec::new();
+        for it in unread {
+            if let Some(msg) = self.pet_evaluate_and_act_l2(&it.id) {
+                results.push(msg);
+            }
+        }
+        results
+    }
 }

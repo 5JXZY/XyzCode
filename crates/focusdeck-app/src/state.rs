@@ -95,6 +95,8 @@ pub(crate) struct UiFrameCache {
     pub(crate) has_habits: bool,
     pub(crate) tel: DecoupledTelemetry,
     pub(crate) wl_ratio: f64,
+    pub(crate) pet_relay: focusdeck_core::pet_brain::PetSessionRelayBrief,
+    pub(crate) pet_delegation: focusdeck_core::pet_brain::PetDelegationMode,
 }
 
 impl Default for UiFrameCache {
@@ -128,6 +130,8 @@ impl Default for UiFrameCache {
             has_habits: false,
             tel: DecoupledTelemetry::default(),
             wl_ratio: 0.0,
+            pet_relay: focusdeck_core::pet_brain::PetSessionRelayBrief::default(),
+            pet_delegation: focusdeck_core::pet_brain::PetDelegationMode::Advisor,
         }
     }
 }
@@ -144,6 +148,9 @@ pub(crate) struct FocusDeckApp {
     pub(crate) show_appearance_popover: bool,
     pub(crate) guide_dismissed: bool,
     pub(crate) visited_cockpit_once: bool,
+    pub(crate) pet_relay_dismissed: bool,
+    pub(crate) pet_taste_input: String,
+    pub(crate) show_pet_ledger: bool,
     pub(crate) palette: Palette,
     pub(crate) tab: MainTab,
     pub(crate) left_pane_mode: LeftPaneMode,
@@ -594,6 +601,41 @@ impl FocusDeckApp {
         let snap_vocab = std::env::var("FOCUSDECK_SNAPSHOT_VOCAB").ok().as_deref() == Some("1");
         let snap_vocab_upgrade = std::env::var("FOCUSDECK_SNAPSHOT_VOCAB_UPGRADE").ok().as_deref() == Some("1");
         let snap_cockpit_l2 = std::env::var("FOCUSDECK_SNAPSHOT_COCKPIT_L2").ok().as_deref() == Some("1");
+        let snap_pet_brain = std::env::var("FOCUSDECK_SNAPSHOT_PET_BRAIN").ok().as_deref() == Some("1");
+        if snap_pet_brain {
+            use focusdeck_core::types::ChatMessage;
+            let now = chrono::Utc::now().to_rfc3339();
+            for (i, (r, txt)) in [
+                ("user", "查缺补漏并优化代码"),
+                ("assistant", "已完成全面体检与核心热路径收敛。"),
+                ("user", "查缺补漏并优化代码"),
+                ("user", "把宠物升级为 SQLite 记忆灵魂与全权代批管家"),
+                ("assistant", "已完成 pet_brain.rs 与 3 档安全代批闭环，95/95 单测全绿。"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let _ = orch.store.append_message(&ChatMessage {
+                    id: format!("snap_pb_{}", i),
+                    session_id: COORDINATOR_SESSION_ID.into(),
+                    turn: (i + 1) as u32,
+                    role: (*r).into(),
+                    content: (*txt).into(),
+                    mode: InteractionMode::Steward,
+                    tool_calls: vec![],
+                    dispatched_task_ids: vec![],
+                    model_label: None,
+                    reasoning_summary: None,
+                    plan_steps: vec![],
+                    artifacts: vec![],
+                    turn_metrics: None,
+                    compacted: true,
+                    created_at: now.clone(),
+                });
+            }
+            let _ = orch.add_pet_taste_rule("不要引入 Python 脚本，保持纯 Rust 零依赖", "人工打回学习");
+            let _ = orch.set_pet_delegation_mode(focusdeck_core::pet_brain::PetDelegationMode::GreenAutoApprove);
+        }
         if snap_vocab || snap_vocab_upgrade {
             let _ = orch.set_profession_id("frontend");
         }
@@ -1014,6 +1056,9 @@ impl FocusDeckApp {
             show_appearance_popover: false,
             guide_dismissed,
             visited_cockpit_once: initial_tab == MainTab::Cockpit,
+            pet_relay_dismissed: false,
+            pet_taste_input: String::new(),
+            show_pet_ledger: snap_pet_brain && initial_tab == MainTab::Cockpit,
             palette,
             tab: initial_tab,
             left_pane_mode,
@@ -1318,6 +1363,8 @@ impl FocusDeckApp {
         self.frame_cache.has_habits = !self.orch.list_habit_candidates().is_empty();
         self.frame_cache.tel = self.orch.get_decoupled_telemetry();
         self.frame_cache.wl_ratio = (self.frame_cache.speed_snap.context_pct as f64) / 100.0;
+        self.frame_cache.pet_relay = self.orch.pet_session_relay_brief();
+        self.frame_cache.pet_delegation = self.orch.pet_delegation_mode();
         self.frame_cache.store_rev = cur_rev;
         self.frame_cache.refreshed_at = std::time::Instant::now();
     }
