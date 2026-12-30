@@ -21,7 +21,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/Release-v3.5.0-0D9488?style=flat-square" alt="v3.5.0" /></a>
+  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-0D9488?style=flat-square" alt="v1.0.0" /></a>
   <img src="https://img.shields.io/badge/Binary-9.58%20MB%20Native-10B981?style=flat-square" alt="9.58 MB" />
   <img src="https://img.shields.io/badge/100%25-Pure%20Rust-DEA584?style=flat-square&logo=rust" alt="Pure Rust" />
   <img src="https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-3B82F6?style=flat-square" alt="Multi-OS" />
@@ -41,7 +41,7 @@
 
 ## 한눈에 보는 성능 및 기능 비교
 
-| 항목 | **XyzCode v3.5 (100% Pure Rust)** | 기존 Electron AI IDE | CLI 전용 에이전트 |
+| 항목 | **XyzCode v1.0 (100% Pure Rust)** | 기존 Electron AI IDE | CLI 전용 에이전트 |
 | :--- | :--- | :--- | :--- |
 | **데스크톱 실행 파일** | **9.58 MB** (CLI 포함 ZIP **7.73 MB**) | 350 – 600 MB | 20 – 80 MB (GUI 없음) |
 | **외부 런타임 의존성** | **없음** (단일 네이티브 바이너리) | Chromium + Node.js | Node / Python |

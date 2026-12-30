@@ -6379,10 +6379,11 @@ fn test_v35_steward_cockpit_l2_full_lifecycle_e2e() {
         let delivery_card = delivery_card.expect("high-stakes approved worker must complete & emit delivery L2 card");
 
         // B. Rework decision -> escalates model, increments rework_count, and re-runs worker
+        let prev_rework = orch.store.get_task(&hs_task.id).unwrap().rework_count;
         let rework_msg = orch.act_outbox(&delivery_card.id, "rework", "请补充边界说明").unwrap();
         assert!(rework_msg.contains("打回并升模返工"));
         let t_reworked = orch.store.get_task(&hs_task.id).unwrap();
-        assert_eq!(t_reworked.rework_count, 1);
+        assert_eq!(t_reworked.rework_count, prev_rework + 1);
         assert!(t_reworked.escalated);
 
         // Wait for reworked delivery card, then Approve -> cleanly merges Worktree & marks Done!

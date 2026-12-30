@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version label (e.g. v3.5.0)'
+        description: 'Release version label (e.g. v1.0.0)'
         required: false
-        default: 'v3.5.0'
+        default: 'v1.0.0'
 
 permissions:
   contents: write
@@ -86,7 +86,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else
-            echo "VERSION=${{ github.event.inputs.version || 'v3.5.0' }}" >> "$GITHUB_OUTPUT"
+            echo "VERSION=${{ github.event.inputs.version || 'v1.0.0' }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run Full Workspace Test Suite (0 Warnings)

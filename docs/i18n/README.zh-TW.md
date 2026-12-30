@@ -21,7 +21,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/版本-v3.5.0-0D9488?style=flat-square" alt="v3.5.0" /></a>
+  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/版本-v1.0.0-0D9488?style=flat-square" alt="v1.0.0" /></a>
   <img src="https://img.shields.io/badge/單檔體積-9.58%20MB-10B981?style=flat-square" alt="9.58 MB" />
   <img src="https://img.shields.io/badge/100%25-純%20Rust%20原創-DEA584?style=flat-square&logo=rust" alt="純 Rust" />
   <img src="https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-3B82F6?style=flat-square" alt="多平台" />
@@ -41,7 +41,7 @@
 
 ## 核心亮點與一眼看懂的數據對比
 
-| 指標 | **XyzCode v3.5（純 Rust）** | 傳統 Electron AI IDE | 純命令列 Agent |
+| 指標 | **XyzCode v1.0（純 Rust）** | 傳統 Electron AI IDE | 純命令列 Agent |
 | :--- | :--- | :--- | :--- |
 | **桌面端安裝體積** | **9.58 MB**（含 CLI 壓縮包 **7.73 MB**） | 350 – 600 MB | 20 – 80 MB（無介面） |
 | **外部環境依賴** | **零依賴**（原生單檔啟動） | 內嵌 Chromium + Node | 需 Node / Python |

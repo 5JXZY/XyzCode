@@ -1,4 +1,4 @@
-# XyzCode v3.5.0 全平台爆款宣发文案包（直接复制即发）
+# XyzCode v1.0.0 全平台爆款宣发文案包（直接复制即发）
 
 > 目标仓库：`https://github.com/ZackO2o/XyzCode`
 > 配套实机配图均已就绪于 `docs/assets/`：
@@ -123,10 +123,10 @@
 
 ---
 
-## 7. GitHub Release Notes (`v3.5.0`)
+## 7. GitHub Release Notes (`v1.0.0`)
 
 ```markdown
-## XyzCode v3.5.0 — Ultra-Lightweight Native Pure-Rust Release
+## XyzCode v1.0.0 — Ultra-Lightweight Native Pure-Rust Release
 
 ### Highlights
 - **9.58 MB Native Desktop Binary** (`5.88 MB` CLI, `7.73 MB` portable Windows ZIP) — 100% Pure Rust (`egui` GPU + `tokio` + SQLite WAL/FTS5), zero Electron/Node/Python.

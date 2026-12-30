@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "v3.5.0",
+    [string]$Version = "v1.0.0",
     [string]$Target = "",
     [switch]$SkipBuild
 )

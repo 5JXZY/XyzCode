@@ -677,6 +677,7 @@ pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutc
     }
 }
 
+#[cfg(target_os = "windows")]
 fn run_ps_action(script: &str, ok_msg: String) -> ToolRunOutcome {
     match run_ps_utf8_bounded(script, true, 12) {
         Ok((true, _, _)) => ToolRunOutcome {

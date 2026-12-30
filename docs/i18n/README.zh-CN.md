@@ -21,7 +21,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/版本-v3.5.0-0D9488?style=flat-square" alt="v3.5.0" /></a>
+  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/版本-v1.0.0-0D9488?style=flat-square" alt="v1.0.0" /></a>
   <img src="https://img.shields.io/badge/单文件体积-9.58%20MB-10B981?style=flat-square" alt="9.58 MB" />
   <img src="https://img.shields.io/badge/100%25-纯%20Rust%20原创-DEA584?style=flat-square&logo=rust" alt="纯 Rust" />
   <img src="https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-3B82F6?style=flat-square" alt="多平台" />
@@ -64,7 +64,7 @@
 
 ## 📊 一目了然的数据对比
 
-| 核心维度 | **XyzCode v3.5（100% 纯 Rust）** | 常见 Electron AI IDE | 纯命令行 CLI Agent |
+| 核心维度 | **XyzCode v1.0（100% 纯 Rust）** | 常见 Electron AI IDE | 纯命令行 CLI Agent |
 | :--- | :--- | :--- | :--- |
 | **桌面端体积** | **9.58 MB**（含 CLI 压缩包仅 **7.73 MB**） | 350 – 600 MB | 20 – 80 MB（无图形界面） |
 | **外部运行时依赖** | **零依赖**（单文件原生运行） | 内嵌 Chromium + Node.js | 依赖 Node / Python 环境 |
@@ -193,11 +193,11 @@ flowchart LR
 
 | 系统 | 架构 | 安装包 | 包含内容 |
 | :--- | :--- | :--- | :--- |
-| **Windows** | x64 (`x86_64`) | `XyzCode-v3.5.0-windows-x64.zip`（**7.73 MB**） | `xyzcode-studio.exe` + `xyzcode.exe` |
-| **macOS** | Apple Silicon (M1–M4) | `XyzCode-v3.5.0-macos-arm64.dmg` | `XyzCode.app` + `xyzcode` CLI |
-| **macOS** | Intel (`x64`) | `XyzCode-v3.5.0-macos-x64.dmg` | `XyzCode.app` + `xyzcode` CLI |
-| **Linux** | x64 (`x86_64`) | `XyzCode-v3.5.0-linux-x64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
-| **Linux** | ARM64 (`aarch64`) | `XyzCode-v3.5.0-linux-arm64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
+| **Windows** | x64 (`x86_64`) | `XyzCode-v1.0.0-windows-x64.zip`（**7.73 MB**） | `xyzcode-studio.exe` + `xyzcode.exe` |
+| **macOS** | Apple Silicon (M1–M4) | `XyzCode-v1.0.0-macos-arm64.dmg` | `XyzCode.app` + `xyzcode` CLI |
+| **macOS** | Intel (`x64`) | `XyzCode-v1.0.0-macos-x64.dmg` | `XyzCode.app` + `xyzcode` CLI |
+| **Linux** | x64 (`x86_64`) | `XyzCode-v1.0.0-linux-x64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
+| **Linux** | ARM64 (`aarch64`) | `XyzCode-v1.0.0-linux-arm64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
 
 ### 源码构建
 

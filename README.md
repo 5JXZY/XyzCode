@@ -21,7 +21,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/Release-v3.5.0-0D9488?style=flat-square" alt="Release v3.5.0" /></a>
+  <a href="https://github.com/ZackO2o/XyzCode/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-0D9488?style=flat-square" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/Binary-9.58%20MB%20Native-10B981?style=flat-square" alt="Binary 9.58 MB" />
   <img src="https://img.shields.io/badge/100%25-Pure%20Rust-DEA584?style=flat-square&logo=rust" alt="100% Pure Rust" />
   <img src="https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-3B82F6?style=flat-square" alt="Multi-OS" />
@@ -64,7 +64,7 @@ Modern AI coding and productivity apps ship **400–600 MB Electron bundles** th
 
 ## 📊 At-a-Glance Benchmarks
 
-| Dimension | **XyzCode v3.5 (Pure Rust)** | Typical Electron AI IDE | Pure CLI Agent |
+| Dimension | **XyzCode v1.0 (Pure Rust)** | Typical Electron AI IDE | Pure CLI Agent |
 | :--- | :--- | :--- | :--- |
 | **Desktop App Binary** | **9.58 MB** (`7.73 MB` zipped w/ CLI) | 350 – 600 MB | 20 – 80 MB (no GUI) |
 | **Runtime Dependencies** | **Zero** (single native binary) | Chromium + Node.js | Node / Python runtime |
@@ -191,17 +191,17 @@ flowchart LR
 
 ## 🚀 Quick Start & Multi-OS Downloads
 
-### Download Prebuilt Release (`v3.5.0`)
+### Download Prebuilt Release (`v1.0.0`)
 
 Grab the native package for your OS from [**GitHub Releases**](https://github.com/ZackO2o/XyzCode/releases/latest):
 
 | OS | Architecture | Package | Includes |
 | :--- | :--- | :--- | :--- |
-| **Windows** | x64 (`x86_64`) | `XyzCode-v3.5.0-windows-x64.zip` (**7.73 MB**) | `xyzcode-studio.exe` + `xyzcode.exe` |
-| **macOS** | Apple Silicon (`arm64`) | `XyzCode-v3.5.0-macos-arm64.dmg` | `XyzCode.app` + `xyzcode` CLI |
-| **macOS** | Intel (`x64`) | `XyzCode-v3.5.0-macos-x64.dmg` | `XyzCode.app` + `xyzcode` CLI |
-| **Linux** | x64 (`x86_64`) | `XyzCode-v3.5.0-linux-x64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
-| **Linux** | ARM64 (`aarch64`) | `XyzCode-v3.5.0-linux-arm64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
+| **Windows** | x64 (`x86_64`) | `XyzCode-v1.0.0-windows-x64.zip` (**7.73 MB**) | `xyzcode-studio.exe` + `xyzcode.exe` |
+| **macOS** | Apple Silicon (`arm64`) | `XyzCode-v1.0.0-macos-arm64.dmg` | `XyzCode.app` + `xyzcode` CLI |
+| **macOS** | Intel (`x64`) | `XyzCode-v1.0.0-macos-x64.dmg` | `XyzCode.app` + `xyzcode` CLI |
+| **Linux** | x64 (`x86_64`) | `XyzCode-v1.0.0-linux-x64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
+| **Linux** | ARM64 (`aarch64`) | `XyzCode-v1.0.0-linux-arm64.tar.gz` | `xyzcode-studio` + `xyzcode` + `.desktop` + `install.sh` |
 
 ### Build From Source (Pure Rust)
 
