@@ -1,20 +1,25 @@
-//! Pure-Rust Native Desktop / Computer Operations (Windows-native with strict high-stakes guardrails):
+//! Pure-Rust Cross-Platform Native Desktop / Computer Operations (Windows / macOS / Linux):
 //! - `desktop_windows`: List visible desktop windows (`PID | Process | Title`)
 //! - `desktop_screenshot`: Capture live desktop screen as PNG and attach directly to Vision model!
 //! - `desktop_clipboard`: Safe read/write OS clipboard
 //! - `desktop_action`: Guarded mouse click / keyboard input / hotkey (blocks Alt+F4, Win+R, Ctrl+Alt+Del)
 
+#[cfg(target_os = "windows")]
 use super::shell::run_child_bounded_timeout;
 use super::vision::load_image_attachment;
 use super::{err_outcome, ToolRunOutcome};
+#[cfg(target_os = "windows")]
 use base64::Engine;
 use serde_json::Value;
+#[cfg(not(target_os = "windows"))]
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use uuid::Uuid;
 
 /// Runs a Windows PowerShell snippet with forced UTF-8 output encoding and a strict wall-clock timeout
 /// (reuses shared `run_child_bounded_timeout` helper to eliminate duplicate pipe/timeout boilerplate).
+#[cfg(target_os = "windows")]
 fn run_ps_utf8_bounded(script: &str, sta: bool, timeout_secs: u64) -> Result<(bool, String, String), String> {
     let wrapped = format!(
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; {}",
@@ -84,40 +89,83 @@ pub fn translate_hotkey_to_sendkeys(raw: &str) -> String {
 
 /// Enumerates visible top-level desktop windows (`PID | Process | Window Title`).
 pub fn run_desktop_windows() -> ToolRunOutcome {
-    if !cfg!(target_os = "windows") {
-        return err_outcome("desktop_windows 当前优先支持 Windows 桌面环境".into());
-    }
-    let script = r#"Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 } | Select-Object -First 40 Id, ProcessName, MainWindowTitle | ForEach-Object { "$($_.Id) | $($_.ProcessName) | $($_.MainWindowTitle)" }"#;
-    match run_ps_utf8_bounded(script, false, 12) {
-        Ok((_, stdout, _)) => {
-            let txt = stdout.trim().to_string();
-            let count = txt.lines().filter(|l| !l.trim().is_empty()).count();
-            let out = if txt.is_empty() {
-                "当前无可见桌面顶层窗口（可能处于无桌面会话）。".into()
-            } else {
-                format!("当前可见桌面窗口 ({} 个):\n{}", count, txt)
-            };
-            let len = out.len();
-            ToolRunOutcome {
-                ok: true,
-                blocked_high_stakes: None,
-                output_for_model: out.clone(),
-                raw_output_for_human: out,
-                summary: format!("{} 个窗口", count),
-                raw_chars: len,
-                compressed_chars: len,
-                attached_images: vec![],
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 } | Select-Object -First 40 Id, ProcessName, MainWindowTitle | ForEach-Object { "$($_.Id) | $($_.ProcessName) | $($_.MainWindowTitle)" }"#;
+        match run_ps_utf8_bounded(script, false, 12) {
+            Ok((_, stdout, _)) => {
+                let txt = stdout.trim().to_string();
+                let count = txt.lines().filter(|l| !l.trim().is_empty()).count();
+                let out = if txt.is_empty() {
+                    "当前无可见桌面顶层窗口（可能处于无桌面会话）。".into()
+                } else {
+                    format!("当前可见桌面窗口 ({} 个):\n{}", count, txt)
+                };
+                let len = out.len();
+                ToolRunOutcome {
+                    ok: true,
+                    blocked_high_stakes: None,
+                    output_for_model: out.clone(),
+                    raw_output_for_human: out,
+                    summary: format!("{} 个窗口", count),
+                    raw_chars: len,
+                    compressed_chars: len,
+                    attached_images: vec![],
+                }
             }
+            Err(e) => err_outcome(format!("获取桌面窗口失败: {}", e)),
         }
-        Err(e) => err_outcome(format!("获取桌面窗口失败: {}", e)),
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"tell application "System Events" to get {unix id, name} of every process whose background only is false"#;
+        match Command::new("osascript").args(["-e", script]).output() {
+            Ok(o) if o.status.success() => {
+                let txt = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let out = format!("当前可见 macOS 窗口/应用:\n{}", txt);
+                let len = out.len();
+                ToolRunOutcome {
+                    ok: true,
+                    blocked_high_stakes: None,
+                    output_for_model: out.clone(),
+                    raw_output_for_human: out,
+                    summary: "macOS 窗口列表".into(),
+                    raw_chars: len,
+                    compressed_chars: len,
+                    attached_images: vec![],
+                }
+            }
+            Ok(o) => err_outcome(format!("获取 macOS 窗口失败: {}", String::from_utf8_lossy(&o.stderr).trim())),
+            Err(e) => err_outcome(format!("启动 osascript 失败: {}", e)),
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let res = Command::new("wmctrl").arg("-lp").output();
+        match res {
+            Ok(o) if o.status.success() => {
+                let txt = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let count = txt.lines().filter(|l| !l.trim().is_empty()).count();
+                let out = format!("当前可见 Linux 窗口 ({} 个):\n{}", count, txt);
+                let len = out.len();
+                ToolRunOutcome {
+                    ok: true,
+                    blocked_high_stakes: None,
+                    output_for_model: out.clone(),
+                    raw_output_for_human: out,
+                    summary: format!("{} 个窗口", count),
+                    raw_chars: len,
+                    compressed_chars: len,
+                    attached_images: vec![],
+                }
+            }
+            _ => err_outcome("获取 Linux 窗口列表需要安装 wmctrl（例如 sudo apt install wmctrl）".into()),
+        }
     }
 }
 
 /// Captures the live desktop screen to a PNG file and attaches it to the Vision pipeline.
 pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
-    if !cfg!(target_os = "windows") {
-        return err_outcome("desktop_screenshot 当前优先支持 Windows 桌面环境".into());
-    }
     let cap_dir = cwd.join(".focusdeck-captures");
     let _ = std::fs::create_dir_all(&cap_dir);
     let fname = args
@@ -127,84 +175,146 @@ pub fn run_desktop_screenshot(cwd: &Path, args: &Value) -> ToolRunOutcome {
         .filter(|s| s.ends_with(".png") && s.len() > 4)
         .unwrap_or_else(|| format!("screen_{}.png", &Uuid::new_v4().to_string()[..8]));
     let out_path = cap_dir.join(&fname);
-    let escaped_path = out_path.to_string_lossy().replace('\'', "''");
 
-    let script = format!(
-        "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();' -Name XyzDpi -Namespace Win32; \
-         [Win32.XyzDpi]::SetProcessDPIAware() | Out-Null; \
-         Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-         $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
-         if ($b.Width -le 0 -or $b.Height -le 0) {{ Write-Error 'NO_DESKTOP_SURFACE'; exit 2 }}; \
-         $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); \
-         $g = [System.Drawing.Graphics]::FromImage($bmp); \
-         $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); \
-         $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); \
-         $g.Dispose(); $bmp.Dispose(); \
-         Write-Output \"$($b.Width)x$($b.Height)\"",
-        escaped_path
-    );
-
-    match run_ps_utf8_bounded(&script, false, 15) {
-        Ok((true, _, _)) if out_path.exists() => {
-            match load_image_attachment(&out_path, Some(&fname)) {
-                Ok(att) => {
-                    let msg = format!(
-                        "已截取实时桌面画面 ({}x{} · {:.1} KB -> {})，并已自动附加到视觉识图上下文。",
-                        att.width,
-                        att.height,
-                        att.bytes_len as f64 / 1024.0,
-                        out_path.display()
-                    );
-                    ToolRunOutcome {
-                        ok: true,
-                        blocked_high_stakes: None,
-                        output_for_model: msg.clone(),
-                        raw_output_for_human: msg,
-                        summary: format!("截屏 {}x{}", att.width, att.height),
-                        raw_chars: 0,
-                        compressed_chars: 0,
-                        attached_images: vec![att],
-                    }
-                }
-                Err(e) => err_outcome(e),
-            }
-        }
-        Ok((_, _, stderr)) => {
-            err_outcome(format!(
+    #[cfg(target_os = "windows")]
+    let capture_res: Result<(), String> = {
+        let escaped_path = out_path.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();' -Name XyzDpi -Namespace Win32; \
+             [Win32.XyzDpi]::SetProcessDPIAware() | Out-Null; \
+             Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
+             if ($b.Width -le 0 -or $b.Height -le 0) {{ Write-Error 'NO_DESKTOP_SURFACE'; exit 2 }}; \
+             $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); \
+             $g = [System.Drawing.Graphics]::FromImage($bmp); \
+             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); \
+             $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); \
+             $g.Dispose(); $bmp.Dispose(); \
+             Write-Output \"$($b.Width)x$($b.Height)\"",
+            escaped_path
+        );
+        match run_ps_utf8_bounded(&script, false, 15) {
+            Ok((true, _, _)) if out_path.exists() => Ok(()),
+            Ok((_, _, stderr)) => Err(format!(
                 "截屏失败（若运行在锁屏或非交互式后台会话中，Windows 会禁止 GDI CopyFromScreen）: {}",
                 stderr.trim().chars().take(180).collect::<String>()
-            ))
+            )),
+            Err(e) => Err(format!("启动截屏失败: {}", e)),
         }
-        Err(e) => err_outcome(format!("启动截屏失败: {}", e)),
+    };
+    #[cfg(target_os = "macos")]
+    let capture_res: Result<(), String> = match Command::new("screencapture")
+        .args(["-x", &out_path.to_string_lossy()])
+        .output()
+    {
+        Ok(o) if o.status.success() && out_path.exists() => Ok(()),
+        Ok(o) => Err(format!("macOS screencapture 失败（请在系统设置→隐私中授予屏幕录制权限）: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => Err(format!("启动 screencapture 失败: {}", e)),
+    };
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let capture_res: Result<(), String> = {
+        let p_str = out_path.to_string_lossy().to_string();
+        let ok = Command::new("grim").arg(&p_str).status().map(|s| s.success()).unwrap_or(false)
+            || Command::new("scrot").arg(&p_str).status().map(|s| s.success()).unwrap_or(false)
+            || Command::new("import").args(["-window", "root", &p_str]).status().map(|s| s.success()).unwrap_or(false);
+        if ok && out_path.exists() {
+            Ok(())
+        } else {
+            Err("Linux 截屏需要安装 grim (Wayland) 或 scrot / ImageMagick (X11)".into())
+        }
+    };
+
+    match capture_res {
+        Ok(()) => match load_image_attachment(&out_path, Some(&fname)) {
+            Ok(att) => {
+                let msg = format!(
+                    "已截取实时桌面画面 ({}x{} · {:.1} KB -> {})，并已自动附加到视觉识图上下文。",
+                    att.width,
+                    att.height,
+                    att.bytes_len as f64 / 1024.0,
+                    out_path.display()
+                );
+                ToolRunOutcome {
+                    ok: true,
+                    blocked_high_stakes: None,
+                    output_for_model: msg.clone(),
+                    raw_output_for_human: msg,
+                    summary: format!("截屏 {}x{}", att.width, att.height),
+                    raw_chars: 0,
+                    compressed_chars: 0,
+                    attached_images: vec![att],
+                }
+            }
+            Err(e) => err_outcome(e),
+        },
+        Err(e) => err_outcome(e),
     }
 }
 
-/// XyzCode clipboard upgrade: reads an image directly from OS clipboard (Windows `Clipboard::GetImage()`)
-/// and converts it into a Vision `ImageAttachment` for instant 1-click / `Ctrl+V` multimodal paste!
+/// XyzCode clipboard upgrade: reads an image directly from OS clipboard (Windows / macOS / Linux)
+/// and converts it into a Vision `ImageAttachment` for instant 1-click / `Ctrl+Shift+V` multimodal paste!
 pub fn paste_clipboard_image_attachment(cwd: &Path) -> Result<super::vision::ImageAttachment, String> {
-    if !cfg!(target_os = "windows") {
-        return Err("剪贴板贴图当前优先支持 Windows 桌面环境".into());
-    }
     let cap_dir = cwd.join(".focusdeck-captures");
     let _ = std::fs::create_dir_all(&cap_dir);
     let fname = format!("clip_{}.png", &Uuid::new_v4().to_string()[..8]);
     let out_path = cap_dir.join(&fname);
-    let escaped = out_path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-         $img = [System.Windows.Forms.Clipboard]::GetImage(); \
-         if ($null -eq $img) {{ Write-Output 'NO_CLIPBOARD_IMAGE'; exit 3 }}; \
-         $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); \
-         $img.Dispose(); Write-Output 'OK'",
-        escaped
-    );
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
-        .output()
-        .map_err(|e| format!("读取剪贴板图片失败: {}", e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if stdout.contains("NO_CLIPBOARD_IMAGE") || !out_path.exists() {
-        return Err("剪贴板中当前没有图片（请先截图或复制一张图片）".into());
+
+    #[cfg(target_os = "windows")]
+    {
+        let escaped = out_path.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+             $img = [System.Windows.Forms.Clipboard]::GetImage(); \
+             if ($null -eq $img) {{ Write-Output 'NO_CLIPBOARD_IMAGE'; exit 3 }}; \
+             $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); \
+             $img.Dispose(); Write-Output 'OK'",
+            escaped
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+            .output()
+            .map_err(|e| format!("读取剪贴板图片失败: {}", e))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.contains("NO_CLIPBOARD_IMAGE") || !out_path.exists() {
+            return Err("剪贴板中当前没有图片（请先截图或复制一张图片）".into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let p_str = out_path.to_string_lossy().to_string();
+        let ok_pngpaste = Command::new("pngpaste").arg(&p_str).status().map(|s| s.success()).unwrap_or(false);
+        if !ok_pngpaste {
+            let esc = p_str.replace('\\', "\\\\").replace('"', "\\\"");
+            let osa = format!(
+                "set f to open for access POSIX file \"{}\" with write permission\n\
+                 try\nset img to the clipboard as «class PNGf»\nwrite img to f\nclose access f\n\
+                 on error\nclose access f\nerror \"NO_IMG\"\nend try",
+                esc
+            );
+            let _ = Command::new("osascript").args(["-e", &osa]).output();
+        }
+        if !out_path.exists() || std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) == 0 {
+            let _ = std::fs::remove_file(&out_path);
+            return Err("剪贴板中当前没有 PNG 图片（请先截图或复制一张图片）".into());
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let bytes = Command::new("wl-paste")
+            .args(["-t", "image/png"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success() && !o.stdout.is_empty())
+            .or_else(|| {
+                Command::new("xclip")
+                    .args(["-selection", "clipboard", "-t", "image/png", "-o"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success() && !o.stdout.is_empty())
+            })
+            .map(|o| o.stdout)
+            .ok_or_else(|| "剪贴板中当前没有图片（Linux 需 wl-paste 或 xclip）".to_string())?;
+        std::fs::write(&out_path, bytes).map_err(|e| format!("保存剪贴板图片失败: {}", e))?;
     }
     load_image_attachment(&out_path, Some(&fname))
 }
@@ -254,12 +364,10 @@ pub fn reveal_in_file_manager(target_path: &Path) -> Result<String, String> {
     }
 }
 
-/// Safe OS clipboard read/write (`action: "read" | "write"`).
+/// Safe OS clipboard read/write (`action: "read" | "write"` — Windows / macOS / Linux).
 pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
-    if !cfg!(target_os = "windows") {
-        return err_outcome("desktop_clipboard 当前优先支持 Windows".into());
-    }
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
+    #[cfg(target_os = "windows")]
     match action {
         "read" => match run_ps_utf8_bounded("Get-Clipboard -Raw", true, 10) {
             Ok((true, stdout, _)) => {
@@ -281,7 +389,6 @@ pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
         },
         "write" => {
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            // Pass via UTF-8 Base64 so quotes, newlines, and Chinese text NEVER get mangled by PowerShell escaping!
             let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
             let script = format!(
                 "$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{}')); Set-Clipboard -Value $t",
@@ -302,6 +409,67 @@ pub fn run_desktop_clipboard(args: &Value) -> ToolRunOutcome {
                     }
                 }
                 Ok((false, _, stderr)) => err_outcome(format!("写入剪贴板失败: {}", stderr.trim())),
+                Err(e) => err_outcome(format!("写入剪贴板失败: {}", e)),
+            }
+        }
+        _ => err_outcome("action 必须为 read 或 write".into()),
+    }
+    #[cfg(not(target_os = "windows"))]
+    match action {
+        "read" => {
+            let out = if cfg!(target_os = "macos") {
+                Command::new("pbpaste").output()
+            } else {
+                Command::new("wl-paste")
+                    .output()
+                    .or_else(|_| Command::new("xclip").args(["-o", "-selection", "clipboard"]).output())
+            };
+            match out {
+                Ok(o) if o.status.success() => {
+                    let preview: String = String::from_utf8_lossy(&o.stdout).chars().take(4_000).collect();
+                    let len = preview.len();
+                    ToolRunOutcome {
+                        ok: true,
+                        blocked_high_stakes: None,
+                        output_for_model: preview.clone(),
+                        raw_output_for_human: preview,
+                        summary: format!("读取剪贴板 ({} chars)", len),
+                        raw_chars: len,
+                        compressed_chars: len,
+                        attached_images: vec![],
+                    }
+                }
+                _ => err_outcome("读取剪贴板失败（macOS 需 pbpaste，Linux 需 wl-paste 或 xclip）".into()),
+            }
+        }
+        "write" => {
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let child_res = if cfg!(target_os = "macos") {
+                Command::new("pbcopy").stdin(Stdio::piped()).spawn()
+            } else {
+                Command::new("wl-copy")
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .or_else(|_| Command::new("xclip").args(["-selection", "clipboard"]).stdin(Stdio::piped()).spawn())
+            };
+            match child_res {
+                Ok(mut child) => {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(text.as_bytes());
+                    }
+                    let _ = child.wait();
+                    let msg = format!("已写入系统剪贴板 ({} chars)", text.chars().count());
+                    ToolRunOutcome {
+                        ok: true,
+                        blocked_high_stakes: None,
+                        output_for_model: msg.clone(),
+                        raw_output_for_human: msg,
+                        summary: "写入剪贴板".into(),
+                        raw_chars: 0,
+                        compressed_chars: 0,
+                        attached_images: vec![],
+                    }
+                }
                 Err(e) => err_outcome(format!("写入剪贴板失败: {}", e)),
             }
         }
@@ -351,10 +519,13 @@ pub fn check_foreground_sensitive_app() -> Option<String> {
 }
 
 /// Guarded computer input action (`click` / `type` / `hotkey` + `dry_run` verification mode).
+#[cfg(not(target_os = "windows"))]
+pub fn run_desktop_action(_args: &Value, _enforce_guardrails: bool) -> ToolRunOutcome {
+    err_outcome("desktop_action 键鼠模拟当前优先支持 Windows 桌面环境（截屏/剪贴板/窗口枚举已支持三端）".into())
+}
+
+#[cfg(target_os = "windows")]
 pub fn run_desktop_action(args: &Value, enforce_guardrails: bool) -> ToolRunOutcome {
-    if !cfg!(target_os = "windows") {
-        return err_outcome("desktop_action 当前优先支持 Windows".into());
-    }
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
 

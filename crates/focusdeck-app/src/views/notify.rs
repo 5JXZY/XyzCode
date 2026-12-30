@@ -143,7 +143,7 @@ impl FocusDeckApp {
                     collapsible_section(&mut cols[0], p, notify_sections[1], "一、提醒路由与免打扰策略", policy_badge, Tone::Success, false, |ui| {
 
                         let mut dirty = false;
-                        if studio_toggle_row(ui, p, "系统原生桌面弹窗", "任务待拍板或高危拦截时弹出 Windows Toast 通知", &mut pol.desktop_popup_enabled) {
+                        if studio_toggle_row(ui, p, "系统原生桌面弹窗", "任务待拍板或高危拦截时弹出系统原生桌面通知（Windows / macOS / Linux）", &mut pol.desktop_popup_enabled) {
                             dirty = true;
                         }
                         if studio_toggle_row(ui, p, "待拍板 (L2) 交付提醒", "后台 Worker 验收就绪产生 L2 卡片时推送", &mut pol.on_l2_decision) {

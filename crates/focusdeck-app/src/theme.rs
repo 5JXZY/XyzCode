@@ -276,7 +276,11 @@ pub fn install_studio_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\msyhbd.ttc",
         "C:\\Windows\\Fonts\\simhei.ttf",
         "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     ];
     for path in cjk_candidates {
         if let Ok(bytes) = fs::read(path) {
@@ -291,6 +295,9 @@ pub fn install_studio_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\CascadiaMono.ttf",
         "C:\\Windows\\Fonts\\consola.ttf",
         "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
     ];
     for path in mono_candidates {
         if let Ok(bytes) = fs::read(path) {
@@ -303,6 +310,8 @@ pub fn install_studio_fonts(ctx: &egui::Context) {
     let sym_candidates = [
         "C:\\Windows\\Fonts\\seguisym.ttf",
         "C:\\Windows\\Fonts\\seguiemj.ttf",
+        "/System/Library/Fonts/Apple Symbols.ttf",
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
     ];
     for path in sym_candidates {
         if let Ok(bytes) = fs::read(path) {
