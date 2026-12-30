@@ -165,6 +165,7 @@ pub(crate) struct FocusDeckApp {
     // Chat state
     pub(crate) chat_input: String,
     pub(crate) last_saved_draft: String,
+    pub(crate) draft_dirty_since: Option<std::time::Instant>,
     pub(crate) show_archived_chat: bool,
     pub(crate) chat_scroll_pinned_bottom: bool,
     pub(crate) editing_user_msg_id: Option<String>,
@@ -996,6 +997,7 @@ impl FocusDeckApp {
                 saved_draft.clone()
             },
             last_saved_draft: saved_draft,
+            draft_dirty_since: None,
             show_archived_chat: false,
             chat_scroll_pinned_bottom: true,
             editing_user_msg_id: None,
@@ -1352,6 +1354,30 @@ impl FocusDeckApp {
         self.flat_files = self.orch.list_workspace_files_flat(240);
         self.rules_report = self.orch.evaluate_workspace_rules(&[]);
         self.cockpit_cache_at = None;
+    }
+
+    /// Non-blocking workspace Git/FS/rules refresh off the UI thread (eliminates post-task UI stutter!).
+    pub(crate) fn refresh_workspace_views_async(&mut self, ctx: &egui::Context) {
+        let orch = Arc::clone(&self.orch);
+        let cwd = self.orch.workspace_dir();
+        let rel = self.rel_dir.clone();
+        let slot = Arc::clone(&self.startup_bg_slot);
+        let ctx_c = ctx.clone();
+        self.cockpit_cache_at = None;
+        self.rt.spawn_blocking(move || {
+            let probe = StartupProbeResult {
+                diff_cache: get_workspace_diff(&cwd),
+                file_entries: list_workspace_entries(&cwd, &rel),
+                worktrees: list_git_worktrees(&cwd),
+                flat_files: orch.list_workspace_files_flat(240),
+                rules_report: orch.evaluate_workspace_rules(&[]),
+                ready_sources: orch.detect_ready_startup_sources(),
+            };
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(probe);
+            }
+            ctx_c.request_repaint();
+        });
     }
 
     /// Runs a blocking I/O task off the UI thread, posts the resulting toast, optionally flags workspace refresh, and requests repaint.

@@ -111,7 +111,7 @@ where
                     st,
                     err_txt.chars().take(260).collect::<String>()
                 );
-                if st == 400 && !stripped_compat {
+                if (st == 400 || st == 422) && !stripped_compat {
                     if let Some(obj) = body.as_object_mut() {
                         let had_opt = obj.remove("stream_options").is_some()
                             | obj.remove("reasoning_effort").is_some();

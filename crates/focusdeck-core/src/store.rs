@@ -370,12 +370,18 @@ impl FocusStore {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.set_meta_quiet(key, value)?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    /// Writes a meta value without invalidating UI frame caches (ideal for debounced composer drafts).
+    pub fn set_meta_quiet(&self, key: &str, value: &str) -> Result<()> {
         let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, value],
         )?;
-        self.bump_revision();
         Ok(())
     }
 
@@ -571,6 +577,9 @@ impl FocusStore {
                     count += 1;
                 }
             }
+        }
+        if count > 0 {
+            self.bump_revision();
         }
         count
     }
@@ -960,6 +969,7 @@ impl FocusStore {
                 "INSERT INTO compute_telemetry(kind, profile, attach_ms, handoff_ms, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
                 params![kind, profile, attach_ms as i64, handoff_ms as i64, Utc::now().to_rfc3339()],
             );
+            self.bump_revision();
         }
     }
 
@@ -1102,6 +1112,7 @@ impl FocusStore {
              ON CONFLICT(id) DO UPDATE SET json=excluded.json",
             params![ch.id, serde_json::to_string(ch)?, ch.created_at],
         )?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -1122,6 +1133,7 @@ impl FocusStore {
     pub fn delete_notify_channel(&self, id: &str) -> Result<()> {
         let conn = self.lock_conn();
         conn.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -1143,6 +1155,7 @@ impl FocusStore {
                 entry.updated_at
             ],
         )?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -1165,6 +1178,7 @@ impl FocusStore {
     pub fn delete_bank_entry(&self, id: &str) -> Result<()> {
         let conn = self.lock_conn();
         conn.execute("DELETE FROM context_bank WHERE id = ?1", params![id])?;
+        self.bump_revision();
         Ok(())
     }
 
@@ -1195,6 +1209,7 @@ impl FocusStore {
              ON CONFLICT(phrase_key) DO UPDATE SET count = count + 1, last_seen_at = excluded.last_seen_at",
             params![key, phrase.trim(), now],
         );
+        self.bump_revision();
     }
 
     pub fn list_habit_candidates(&self, min_count: u32) -> Vec<HabitCandidate> {

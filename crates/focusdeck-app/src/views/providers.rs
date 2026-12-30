@@ -214,6 +214,19 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                         let save_lbl = if self.editing_prov_id.is_some() { "更新提供商配置" } else { "保存提供商配置" };
                         if btn_primary(ui, p, save_lbl).clicked() {
                             let preset = &presets[self.prov_preset_idx];
+                            let effective_name = if self.prov_name.trim().is_empty() {
+                                self.prov_base_url
+                                    .trim()
+                                    .trim_start_matches("https://")
+                                    .trim_start_matches("http://")
+                                    .split('/')
+                                    .next()
+                                    .filter(|h| !h.is_empty())
+                                    .map(String::from)
+                                    .unwrap_or_else(|| "自定义模型".into())
+                            } else {
+                                self.prov_name.trim().to_string()
+                            };
                             if self.prov_base_url.trim().is_empty() || self.prov_model.trim().is_empty() {
                                 self.set_toast("Base URL 与旗舰模型 ID 不能为空");
                             } else if self.editing_prov_id.is_none() && preset.requires_key && self.prov_api_key.trim().is_empty() {
@@ -222,7 +235,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                                 match self.orch.update_provider(
                                     &eid,
                                     preset.kind,
-                                    self.prov_name.clone(),
+                                    effective_name,
                                     self.prov_base_url.clone(),
                                     self.prov_api_key.clone(),
                                     self.prov_model.clone(),
@@ -239,7 +252,7 @@ impl FocusDeckApp {    pub(super) fn render_providers_view(&mut self, ui: &mut e
                             } else {
                                 match self.orch.save_provider(
                                     preset.kind,
-                                    self.prov_name.clone(),
+                                    effective_name,
                                     self.prov_base_url.clone(),
                                     self.prov_api_key.clone(),
                                     self.prov_model.clone(),

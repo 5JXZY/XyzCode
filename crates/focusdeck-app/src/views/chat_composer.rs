@@ -891,9 +891,16 @@ impl FocusDeckApp {
                         || (te.has_focus()
                             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)));
 
+                    // Debounced quiet draft save (600ms pause -> 0 disk writes while typing!)
                     if self.chat_input != self.last_saved_draft {
-                        self.last_saved_draft = self.chat_input.clone();
-                        let _ = self.orch.store.set_meta("ui_chat_draft", &self.last_saved_draft);
+                        let dirty_at = *self.draft_dirty_since.get_or_insert_with(std::time::Instant::now);
+                        if dirty_at.elapsed() >= std::time::Duration::from_millis(600) {
+                            self.last_saved_draft = self.chat_input.clone();
+                            self.draft_dirty_since = None;
+                            let _ = self.orch.store.set_meta_quiet("ui_chat_draft", &self.last_saved_draft);
+                        }
+                    } else {
+                        self.draft_dirty_since = None;
                     }
 
                     ui.add_space(5.0);
@@ -934,9 +941,9 @@ impl FocusDeckApp {
                 self.open_exclusive_composer_popover("attach");
             }
 
-            // 2. Model Switcher
+            // 2. Model Switcher (reads from zero-SQLite frame cache!)
             let drivers = self.orch.cli_drivers.lock().map(|d| d.clone()).unwrap_or_default();
-            let all_provs = self.orch.store.list_providers();
+            let all_provs = self.frame_cache.providers.clone();
             let active_prov = all_provs.iter().find(|x| x.is_default).or_else(|| all_provs.first());
             let active_model = active_prov
                 .map(|x| truncate_chars(&x.default_model, if compact_bar { 10 } else { 14 }))

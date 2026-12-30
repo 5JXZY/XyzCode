@@ -42,9 +42,20 @@ impl eframe::App for FocusDeckApp {
         let _rt_guard = self.rt.enter();
         if self.bg_workspace_reset_needed.swap(false, Ordering::SeqCst) {
             self.bg_refresh_needed.store(false, Ordering::SeqCst);
-            self.reset_workspace_view_state();
+            self.rel_dir.clear();
+            self.selected_diff_file = None;
+            self.preview_file = None;
+            self.annotate_target = None;
+            self.annotate_note.clear();
+            self.collapsed_diff_files.clear();
+            self.diff_filter.clear();
+            self.latest_review_snap = None;
+            self.ep_selected_page_slug = None;
+            self.dropped_doc_names.clear();
+            self.pending_rollback_ckpt_id = None;
+            self.refresh_workspace_views_async(ctx);
         } else if self.bg_refresh_needed.swap(false, Ordering::SeqCst) {
-            self.refresh_workspace_views();
+            self.refresh_workspace_views_async(ctx);
         }
         if let Ok(mut slot) = self.startup_bg_slot.lock() {
             if let Some(probe) = slot.take() {

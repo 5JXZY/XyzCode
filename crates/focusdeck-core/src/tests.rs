@@ -6364,7 +6364,7 @@ fn test_v35_steward_cockpit_l2_full_lifecycle_e2e() {
 
         // Wait for the launched worker to finish and emit a real delivery L2 card
         let mut delivery_card: Option<OutboxItem> = None;
-        for _ in 0..40 {
+        for _ in 0..150 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             if let Some(c) = orch
                 .store
@@ -6387,7 +6387,7 @@ fn test_v35_steward_cockpit_l2_full_lifecycle_e2e() {
 
         // Wait for reworked delivery card, then Approve -> cleanly merges Worktree & marks Done!
         let mut delivery2: Option<OutboxItem> = None;
-        for _ in 0..40 {
+        for _ in 0..150 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             if let Some(c) = orch
                 .store

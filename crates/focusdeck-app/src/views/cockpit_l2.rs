@@ -409,27 +409,17 @@ impl FocusDeckApp {
             if btn_primary(ui, p, approve_lbl).clicked() || trigger_kb_approve {
                 let oid = item.id.clone();
                 let n_clone = note.clone();
-                if item.high_stakes_blocked {
-                    match self.orch.act_outbox(&oid, "approve", &n_clone) {
-                        Ok(m) => {
-                            self.set_toast(m);
-                            self.bg_refresh_needed.store(true, Ordering::SeqCst);
-                        }
-                        Err(e) => self.set_toast(format!("放行失败: {}", e)),
-                    }
+                let start_msg = if item.high_stakes_blocked {
+                    "正在放行高危审批并分配隔离环境..."
                 } else {
-                    self.spawn_bg_io(
-                        ctx,
-                        Some("正在执行拍板放行与分支合并检查...".into()),
-                        true,
-                        move |orch| {
-                            Some(match orch.act_outbox(&oid, "approve", &n_clone) {
-                                Ok(m) => m,
-                                Err(e) => format!("拍板失败: {}", e),
-                            })
-                        },
-                    );
-                }
+                    "正在执行拍板放行与分支合并检查..."
+                };
+                self.spawn_bg_io(ctx, Some(start_msg.into()), true, move |orch| {
+                    Some(match orch.act_outbox(&oid, "approve", &n_clone) {
+                        Ok(m) => m,
+                        Err(e) => format!("拍板失败: {}", e),
+                    })
+                });
             }
             if item.budget_fuse_tripped {
                 if let Some(ref tid) = item.task_id {
